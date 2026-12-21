@@ -7,6 +7,8 @@ struct ModelOption: Equatable, Identifiable {
     var detail: String
     /// Using it may be charged to paid usage credits instead of the user's plan.
     var mayCostExtra = false
+    /// An older version of a model that is offered in a newer one too. The menus show these apart.
+    var isEarlierVersion = false
 }
 
 enum ModelCatalog {
@@ -30,32 +32,118 @@ enum ModelCatalog {
 
     /// The choices for the model menu. `listed` is what the user's Claude Code
     /// says it offers: it supplies the version of each family, and adds any
-    /// model that is newer than this app.
+    /// model that is newer than this app. Each model is there once: the newest
+    /// of each family first, then the earlier versions, newest first.
     static func options(listed: [ListedModel]) -> [ModelOption] {
         var options = families.map { family -> ModelOption in
-            guard let match = listed.first(where: { $0.value == family.id })
-                ?? listed.first(where: { withoutSuffix($0.value) == family.id }) else { return family }
+            guard let match = entry(for: family.id, in: listed) else { return family }
             var option = family
             option.title = title(of: match)
             option.mayCostExtra = family.mayCostExtra || mentionsCredits(match)
             return option
         }
+        let newest = newestVersions(in: listed)
+        var earlier: [(option: ModelOption, family: Int, version: [Int])] = []
         for model in listed {
-            let name = withoutSuffix(model.value)
-            guard isPlausibleModelID(model.value), !leftOut.contains(name),
-                  !families.contains(where: { $0.id == name }) else { continue }
+            guard isModel(model), !families.contains(where: { $0.id == withoutSuffix(model.value) }) else { continue }
             let title = title(of: model)
-            guard !options.contains(where: { $0.id == model.value || $0.title == title }) else { continue }
-            options.append(ModelOption(id: model.value, title: title, detail: summary(of: model),
-                                       mayCostExtra: mentionsCredits(model)))
+            guard !(options + earlier.map(\.option)).contains(where: { $0.id == model.value || $0.title == title }) else { continue }
+            let identity = identity(of: model)
+            let family = families.firstIndex { $0.id == identity?.family }
+            var option = ModelOption(id: model.value, title: title, detail: summary(of: model),
+                                     mayCostExtra: mentionsCredits(model) || family.map { families[$0].mayCostExtra } ?? false)
+            if let identity, !identity.version.isEmpty, let newest = newest[identity.family],
+               identity.version.lexicographicallyPrecedes(newest) {
+                option.isEarlierVersion = true
+                earlier.append((option, family ?? families.count, identity.version))
+            } else {
+                options.append(option)
+            }
         }
-        return options
+        // Of the same version, in the order of the families, or else as listed.
+        let sorted = earlier.enumerated().sorted { first, second in
+            if first.element.version != second.element.version {
+                return second.element.version.lexicographicallyPrecedes(first.element.version)
+            }
+            return (first.element.family, first.offset) < (second.element.family, second.offset)
+        }
+        return options + sorted.map(\.element.option)
     }
 
-    /// A model's name for the user, e.g. "Sonnet 5.5", or just "Sonnet" while the version is unknown.
+    /// The choice that stands for the model in use: its own; or, for an exact name such as
+    /// “claude-opus-5-6” that was typed in, the one that goes by the same title; or, for a larger
+    /// memory, such as “opus[1m]”, the one without it. Nil if there is none.
+    static func choice(for id: String, in choices: [ModelOption]) -> ModelOption? {
+        let title = displayName(forResolved: id)
+        let models = choices.filter { $0.id != autoID }
+        return choices.first { $0.id == id } ?? models.first { $0.title == title } ?? models.first { $0.id == withoutSuffix(id) }
+    }
+
+    /// Whether an entry of Claude Code's list is a model of its own, rather than a name for another one.
+    static func isModel(_ model: ListedModel) -> Bool {
+        isPlausibleModelID(model.value) && !leftOut.contains(withoutSuffix(model.value))
+    }
+
+    /// Whether Claude Code knows the model, and so has a name for it, such as “Opus 5.6”. It also lists a
+    /// model it was started on without knowing it, by the very name it was given: one typed in before
+    /// Claude Code has it, or one that doesn't exist. That says nothing about which models there are.
+    static func isKnown(_ model: ListedModel) -> Bool {
+        model.displayName != model.value || families.contains { $0.id == withoutSuffix(model.value) }
+    }
+
+    /// Whether it goes by a name of Claude's own: one of the families, or an exact one such as “claude-opus-5-6”.
+    static func isClaudes(_ model: ListedModel) -> Bool {
+        let name = withoutSuffix(model.value)
+        return families.contains { $0.id == name }
+            || [name, model.resolvedModel ?? ""].contains { displayName(forResolved: $0) != $0 }
+    }
+
+    /// What Claude Code lists for a name, such as a family's, “opus”: the entry of that name, or
+    /// else the one for the same model with a larger memory, “opus[1m]”, or without it.
+    static func entry(for name: String, in listed: [ListedModel]) -> ListedModel? {
+        listed.first { $0.value == name } ?? listed.first { withoutSuffix($0.value) == withoutSuffix(name) }
+    }
+
+    /// Which family and version a listed model is, such as opus and [5, 6]: from its exact name if
+    /// there is one, else from the names shown. The version is empty if it isn't known.
+    static func identity(of model: ListedModel) -> (family: String, version: [Int])? {
+        let exact = model.resolvedModel.flatMap { isPlausibleModelID($0) ? $0 : nil }
+        let names: [String] = [exact, model.value, model.displayName,
+                               model.description.components(separatedBy: "·").first].compactMap { $0 }
+        let parsed = names.compactMap(AutoModels.familyAndVersion)
+        guard let family = parsed.first?.family else { return nil }
+        return (family, parsed.first { $0.family == family && !$0.version.isEmpty }?.version ?? [])
+    }
+
+    /// The newest version of each family among the models listed, by family. Left out are those whose
+    /// version isn't known, and those Claude Code itself doesn't know.
+    static func newestVersions(in listed: [ListedModel]) -> [String: [Int]] {
+        var newest: [String: [Int]] = [:]
+        for model in listed where isModel(model) && isKnown(model) {
+            guard let (family, version) = identity(of: model), !version.isEmpty else { continue }
+            if let known = newest[family], !known.lexicographicallyPrecedes(version) { continue }
+            newest[family] = version
+        }
+        return newest
+    }
+
+    /// A family and version for the user, such as “Opus 5.6”.
+    static func title(family: String, version: [Int]) -> String {
+        let name = family.prefix(1).uppercased() + family.dropFirst()
+        return version.isEmpty ? name : "\(name) \(version.map(String.init).joined(separator: "."))"
+    }
+
+    /// A model's name for the user, e.g. "Sonnet 5.6", or just "Sonnet" while the version is unknown.
     static func title(for id: String, listed: [ListedModel] = []) -> String {
         if id == autoID { return "Auto" }
-        return options(listed: listed).first { $0.id == id }?.title ?? displayName(forResolved: id)
+        return choice(for: id, in: options(listed: listed))?.title ?? displayName(forResolved: id)
+    }
+
+    /// A model to give as an example where a name can be typed in: the newest Opus, as its title and its exact name.
+    static func example(listed: [ListedModel]) -> (title: String, id: String) {
+        let title = title(for: "opus", listed: listed)
+        let id = normalizedID(title)
+        return id.hasPrefix("claude-") ? (title, id) : ("Opus 5.6", "claude-opus-5-6")
     }
 
     /// "opus[1m]" gives "opus": the suffix asks for a larger memory, not for another model.
@@ -71,8 +159,8 @@ enum ModelCatalog {
         return model.displayName
     }
 
-    /// Claude Code describes a model like "Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok".
-    /// The part in the middle says what it is good for.
+    /// Claude Code describes a model in a few words, such as “Most efficient for simpler tasks”, or like
+    /// "Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok". The part in the middle says what it is good for.
     private static func summary(of model: ListedModel) -> String {
         let parts = model.description.components(separatedBy: "·").map { $0.trimmingCharacters(in: .whitespaces) }
         let useful = parts.first { part in
@@ -83,6 +171,14 @@ enum ModelCatalog {
 
     private static func mentionsCredits(_ model: ListedModel) -> Bool {
         (model.description + " " + model.displayName).lowercased().contains("usage credits")
+    }
+
+    /// Whether a model whose name was typed in may be charged to paid usage credits, as far as that name or
+    /// Claude Code's list says: “sonnet[1m]” may be where “sonnet” is not.
+    static func mayCostExtra(_ id: String, listed: [ListedModel]) -> Bool {
+        if let option = options(listed: listed).first(where: { $0.id == id }) { return option.mayCostExtra }
+        return id.lowercased().contains("fable")
+            || listed.contains { ($0.value == id || $0.resolvedModel == id) && mentionsCredits($0) }
     }
 
     /// A readable name for the model Claude Code reports it is using:

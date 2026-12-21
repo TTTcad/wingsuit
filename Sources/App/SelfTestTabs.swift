@@ -276,6 +276,20 @@ extension SelfTest {
               before.map { before in after.map { $0.window > before.window + 10 && !$0.scrolls } ?? false } ?? false
                   && back.map { abs($0.window - (before?.window ?? 0)) < 1 } ?? false,
               otherwise: [before, after, back].map { $0?.description ?? "not measured" }.joined(separator: "; "))
+
+        // Every few hours, and with Check Now, Claude Code looks for a newer version of itself.
+        state.settingsTabs.show(.general)
+        func claudeCode(_ install: ClaudeCodeInstall, looking: Bool) async -> Fit? {
+            state.setup.setStateForPreview(cliPath: "claude", version: "2.1.1354", signedIn: true, canSeeScreen: true, canControl: true,
+                                           voice: state.setup.voice, install: install, isUpdatingCLI: looking)
+            return await fit(of: window)
+        }
+        let looking = await claudeCode(.updatesItself, looking: true)
+        var others: [Fit?] = []
+        for install in [ClaudeCodeInstall.updatesItself, .homebrew, .npm, .other] { others.append(await claudeCode(install, looking: false)) }
+        check("the line about Claude Code is as tall whatever it says, so the window stays as it is while Claude Code looks for updates",
+              looking.map { looking in others.allSatisfy { $0.map { abs($0.settings - looking.settings) < 1 && abs($0.window - looking.window) < 1 } ?? false } } ?? false,
+              otherwise: ([looking] + others).map { $0?.description ?? "not measured" }.joined(separator: "; "))
         window.close()
 
         // A small screen: shorter, and what doesn't fit scrolls.

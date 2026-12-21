@@ -81,11 +81,13 @@ The chat shows what Claude wants to do, with **Allow** and **Don’t Allow**. Wi
 
 **Always ready.** Wingsuit keeps Claude Code running in the background, so a request never waits for it to start. Each request carries on the same conversation. After 15 quiet minutes, the next request starts a fresh one, and the chat shows where. **New Conversation** (⌘N) starts one whenever you like, and so does changing the model or how much Claude thinks.
 
-**Auto picks the model.** Auto, the default, sends quick requests like “open Safari” to the newest Haiku, and everything else to the newest Sonnet. A conversation that has needed Sonnet keeps it. Auto never picks a model that may use paid usage credits.
+**Auto picks the model.** Auto, the default, sends quick requests like “open Safari” to the newest Haiku, and everything else to the newest Sonnet. A conversation that has needed Sonnet keeps it. Auto never picks a model that may use paid usage credits. If Claude turns one of the two down, because your plan doesn’t include it, say, Auto uses another in its place for a while, and Settings has a button to try it again.
 
 **Less thinking for quick requests.** In Do it for me, short one-step requests like “open Safari” or “scroll down” get less thinking, so they’re done sooner. Everything else gets the Thinking level you choose: **Quick**, **Balanced** (the default) or **Thorough**.
 
-**Or choose the model.** Choose it in Settings, from **Model** in the menu bar icon, or from the model’s name at the top of the chat: Sonnet, Opus, Haiku, Fable, or any other model by name. The list follows what your Claude Code offers, and Wingsuit has a self-updating Claude Code update itself once a day, so new models show up as they come out. A model that may be charged to paid usage credits rather than your plan is marked as such, and Wingsuit asks before switching to it.
+**Or choose the model.** Choose it in Settings, from **Model** in the menu bar icon, or from the model’s name at the top of the chat. Sonnet, Opus, Haiku and Fable are there in their newest version, such as Opus 5.6, and move on to the next one when it comes out. Pick one of the earlier versions, or type any other model’s name, and that’s the one you keep. A model that may be charged to paid usage credits rather than your plan is marked as such, and Wingsuit asks before switching to it.
+
+**New models as they come out.** The list follows what your Claude Code offers, and new models come with a newer Claude Code. If yours updates itself, Wingsuit has it look for a newer version every few hours, and whenever you check for updates. If you installed it with Homebrew or npm, update it there, and Wingsuit notices. The chat then tells you once, and so does a quiet notification if you have them on and the chat is closed: “Claude Opus 5.6 and Sonnet 5.6 are here. Auto now uses Sonnet 5.6.” A conversation under way carries on as it is, and the next one has the new models.
 
 ## Memory
 
@@ -136,7 +138,7 @@ You only do this once: from then on, Wingsuit updates itself, as long as it is s
 
 Wingsuit’s icon appears in the menu bar, and a checklist walks you through the rest. You can open it again any time with **Setup Checklist…** from the menu bar icon.
 
-1. **Claude Code.** The checklist looks for it on your Mac. If it’s missing, **Get Claude Code** opens its download page; if it’s too old, **Update** updates it in a Terminal window.
+1. **Claude Code.** The checklist looks for it on your Mac. If it’s missing, **Get Claude Code** opens its download page; if it’s too old, **Update** updates it in a Terminal window, unless Wingsuit is updating it already.
 2. **Sign in.** A Terminal window opens and sends you to your browser to sign in to Claude. Wingsuit never sees your password.
 3. **Screen Recording.** macOS asks first. Then turn on Wingsuit in System Settings › Privacy & Security › Screen Recording (**Screen & System Audio Recording** on macOS 15 and later), and restart Wingsuit with the checklist’s button.
 4. **Accessibility.** Turn on Wingsuit in System Settings › Privacy & Security › Accessibility.
@@ -183,7 +185,7 @@ So updating needs the signing identity: see [Keep your permissions when you upda
 
 **Building Wingsuit yourself?** The releases here are signed with TTTcad’s key, so a Wingsuit you build won’t install them. Point `WingsuitUpdateRepository` in `Resources/Info.plist` at your own fork, whose releases you sign with your own identity, or turn updates off.
 
-**In Settings.** General › Updates says how it’s going: up to date, downloading, waiting for Wingsuit to be idle, or a problem. When the problem is the network, such as no connection, Wingsuit tries again later. **Check Now** checks right away, and so does **Check for Updates…** in the menu bar icon. **Install Now** installs an update as soon as nothing is going on, without waiting for you to leave Wingsuit alone or for the conversation to end. To stop updates, turn off **Update Wingsuit automatically**: Wingsuit then only checks when you click Check Now, and only installs what it finds when you click Install Now. If a download doesn’t check out, or an update doesn’t install, you keep the Wingsuit you have, and Wingsuit doesn’t download that file again by itself, not even when you click Check Now: Settings says what went wrong, and **Try Again** tries once more. A release whose file is uploaded again is tried as usual.
+**In Settings.** General › Updates says how it’s going: up to date, downloading, waiting for Wingsuit to be idle, or a problem. When the problem is the network, such as no connection, Wingsuit tries again later. **Check Now** checks right away, and so does **Check for Updates…** in the menu bar icon. Both also have a Claude Code that updates itself look for a newer version, which is how [new Claude models](#claude-and-its-models) arrive, and a line there says which version you have. **Install Now** installs an update as soon as nothing is going on, without waiting for you to leave Wingsuit alone or for the conversation to end. To stop updates, turn off **Update Wingsuit automatically**: Wingsuit then only checks when you click Check Now, and only installs what it finds when you click Install Now. (Claude Code goes on updating itself.) If a download doesn’t check out, or an update doesn’t install, you keep the Wingsuit you have, and Wingsuit doesn’t download that file again by itself, not even when you click Check Now: Settings says what went wrong, and **Try Again** tries once more. A release whose file is uploaded again is tried as usual.
 
 **Publish a new version.** On the Mac with the signing identity, in your clone of the repository, on main, with everything committed:
 
@@ -200,7 +202,7 @@ Open Settings from the menu bar icon or the ⋯ menu in the chat, or press ⌘, 
 
 | Tab | What’s there |
 | --- | --- |
-| **General** | Accent color: one of six, or any color from the color wheel. How the edge of the screen glows while Claude works: Soft, Pulse, Rainbow or Line. Chat size: Small, Standard or Large. Sounds when Claude needs your OK and when it’s done. Notifications when Claude is done or needs you. Opening Wingsuit when you log in. **Update Wingsuit automatically**, how updating is going, **Check Now** and **Install Now**. |
+| **General** | Accent color: one of six, or any color from the color wheel. How the edge of the screen glows while Claude works: Soft, Pulse, Rainbow or Line. Chat size: Small, Standard or Large. Sounds when Claude needs your OK and when it’s done. Notifications when Claude is done or needs you. Opening Wingsuit when you log in. **Update Wingsuit automatically**, how updating is going, which Claude Code you have, **Check Now** and **Install Now**. |
 | **Voice** | The shortcut, and **Press once to talk**. The shortcut for selected text, or none. Voice language. **Open the chat while I talk**. **Listen for “Hey Wingsuit”**, and how that’s going. **Keep listening after replies**. Sounds when listening starts and stops. |
 | **Claude** | How often Claude asks before acting. Whether Show me how moves on by itself. The model, Auto at first. How much Claude thinks. **Think less on quick requests**. |
 | **Memory** | Whether Claude remembers things about you, and everything it remembers: search it, change it, delete it, add your own, or **Forget Everything…** |
@@ -209,7 +211,7 @@ Open Settings from the menu bar icon or the ⋯ menu in the chat, or press ⌘, 
 
 ## Privacy
 
-**What goes to Claude.** Your requests, the screenshots Claude takes while it helps you, what you attach, and what Claude remembers about you go to Anthropic through Claude Code, under your own Claude account, as in any conversation with Claude. Off-limits apps, and Wingsuit’s own windows, are left out of every screenshot. Listening for “Hey Wingsuit”, and taking down the request that follows it, happens on your Mac only. When you talk to Wingsuit in other ways, macOS’s speech recognition turns your words into text, and Apple may do that on its servers, as with Dictation.
+**What goes to Claude.** Your requests, the screenshots Claude takes while it helps you, what you attach, and what Claude remembers about you go to Anthropic through Claude Code, under your own Claude account, as in any conversation with Claude. A Claude Code that updates itself also asks Anthropic for newer versions, every few hours. Off-limits apps, and Wingsuit’s own windows, are left out of every screenshot. Listening for “Hey Wingsuit”, and taking down the request that follows it, happens on your Mac only. When you talk to Wingsuit in other ways, macOS’s speech recognition turns your words into text, and Apple may do that on its servers, as with Dictation.
 
 **What goes to GitHub.** To check for updates, Wingsuit asks GitHub’s public API for the latest release, every few hours, without signing in, and downloads it when it’s new. GitHub sees your IP address and that Wingsuit is asking, with its version number, and nothing else: no account, no cookies, nothing about you or your Mac. Turn off **Update Wingsuit automatically** in Settings and it only asks when you click Check Now.
 

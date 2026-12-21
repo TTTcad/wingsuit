@@ -571,8 +571,8 @@ extension SelfTest {
               && harness.defaults.data(forKey: "listedModels") != nil, "\(state.listedModels.map(\.value))")
         check("Claude Code was started ahead of time, once", harness.launches.count == launchesAtStart && launchesAtStart >= 1,
               "\(harness.launches.count) starts")
-        // Auto, the default, starts it on the stronger of its two models.
-        let expected = ClaudeLaunch.arguments(ClaudeLaunchOptions(model: state.autoModels.full, effort: .standard,
+        // Auto, the default, starts it on the stronger of its two models, by its family's name.
+        let expected = ClaudeLaunch.arguments(ClaudeLaunchOptions(model: AutoModels.fallback.full, effort: .standard,
                                                                   mcpConfigPath: AppPaths.mcpConfigFile.path,
                                                                   systemPrompt: Prompts.system))
         let lastLaunch = harness.launches.count - 1
@@ -1853,7 +1853,7 @@ extension SelfTest {
         await turn(harness, "Right model", [["say": "Right model"]])
         let modelArguments = harness.launchArguments(harness.launches.count - 1)
         check("and requests work again", harness.lastAssistantText == "Right model"
-              && modelArguments.firstIndex(of: "--model").map { modelArguments[$0 + 1] } == state.autoModels.full, harness.summary())
+              && modelArguments.firstIndex(of: "--model").map { modelArguments[$0 + 1] } == AutoModels.fallback.full, harness.summary())
 
         // Signed out, then signed in again.
         launches = harness.launches.count

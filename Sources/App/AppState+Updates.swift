@@ -1,7 +1,8 @@
 import AppKit
 
-// Wingsuit's updates, as the rest of the app sees them: when Wingsuit may quit to install one, and
-// telling the user, once, that it was updated. Updater.swift does the work.
+// Updates, as the rest of the app sees them: checking for them, when Wingsuit may quit to install one
+// of its own, and telling the user, once, that it was updated. Updater.swift does the work for
+// Wingsuit, and Setup.swift for Claude Code.
 
 extension AppState {
     /// Starts checking for updates. Only for the app itself: never in the self-test or for snapshots.
@@ -28,10 +29,28 @@ extension AppState {
         }
     }
 
+    /// Check Now in Settings: Wingsuit looks for a newer version of itself, and Claude Code, which new
+    /// Claude models come with, for one of its own.
+    func checkForUpdates() {
+        updater.checkNow()
+        setup.askForUpdateLook()
+        lookForNewerClaudeCodeIfDue()
+        // One that is updated some other way may have been, or may only just have been installed.
+        if !setup.cliUpdatesItself { refreshClaudeSoon(askingVersion: true) }
+    }
+
     /// "Check for Updates…" in the menu: Settings shows how the check goes.
     func checkForUpdatesFromMenu() {
-        updater.checkNow()
+        checkForUpdates()
         openSettings(at: .general)
+    }
+
+    /// Has a Claude Code that updates itself look for a newer version, if it is time or the user asked.
+    /// Called every second, and does nothing while Claude works, while Wingsuit listens, or as Wingsuit
+    /// is about to quit for an update of its own.
+    func lookForNewerClaudeCodeIfDue() {
+        guard phase == .idle, voiceState == .off, !updater.isInstalling, setup.updateLookIsDue() else { return }
+        Task { await setup.updateClaudeCodeIfDue() }
     }
 
     /// Whether Wingsuit can quit now, to install an update, without getting in the user's way: nothing is
@@ -44,6 +63,8 @@ extension AppState {
               draft.trimmed.isEmpty, tray.isEmpty, !areaPicker.isShowing, NSApp.modalWindow == nil,
               !NSApp.windows.contains(where: { $0.isVisible && $0.attachedSheet != nil }) else { return false }
         guard automatic else { return true }
+        // Claude Code installs a newer version of itself.
+        if setup.isUpdatingCLI { return false }
         let quietFor = Date().timeIntervalSince(lastActivity)
         let quiet = UpdateSchedule.quietBeforeInstalling
         if quietFor < quiet { return false }

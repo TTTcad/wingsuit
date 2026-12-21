@@ -16,6 +16,10 @@ final class SetupChecker: ObservableObject {
     /// Path of the Claude Code program, once found.
     @Published private(set) var cliPath: String?
     @Published private(set) var cliVersion: String?
+    /// How Claude Code got on this Mac, which says how it is updated.
+    @Published private(set) var cliInstall = ClaudeCodeInstall.other
+    /// Claude Code is looking for a newer version of itself, or installing one: Wingsuit had it do so.
+    @Published private(set) var isUpdatingCLI = false
     /// False until the first look for Claude Code has finished.
     @Published private(set) var hasCheckedCLI = false
     /// nil while unknown; a request is still attempted when it cannot be determined.
@@ -60,12 +64,26 @@ final class SetupChecker: ObservableObject {
         var canControl: Bool
         /// Nil: what macOS says.
         var voice: VoicePermission? = nil
+        /// Stands in for `claude update`, and says whether it worked. The program is then taken for a
+        /// Claude Code that updates itself. Nil: it isn't one.
+        var update: (@MainActor () async -> Bool)? = nil
     }
     var override: Override?
 
     private var isRefreshingCLI = false
+    /// The next look at Claude Code asks for its version, also if it looks the same.
+    private var versionIsAsked = false
     /// The build of Claude Code that `cliVersion` was read from.
     private var versionFingerprint: String?
+    /// The build that was there when `cliWasReplaced` was last asked.
+    private var lastSeenBuild: String?
+    /// When Claude Code is next to look for a newer version of itself. Nil until it has once.
+    private var nextUpdateLook: Date?
+    /// How long it waits for that look, if the last one didn't work. Nil if it did.
+    private var updateLookWait: TimeInterval?
+    /// The user has asked for that look: it comes as soon as nothing is going on.
+    private var updateLookAsked = false
+    private let openedAt = Date()
     /// The user chose to stay on this version of Claude Code although it is old.
     @Published private var skippedVersion: String?
     /// The user has signed in again since a request was last turned away.
@@ -78,7 +96,10 @@ final class SetupChecker: ObservableObject {
         static let askedForScreen = "askedForScreen"
         static let askedForControl = "askedForControl"
         static let skippedVersion = "skippedClaudeVersion"
-        static let lastUpdateCheck = "lastClaudeUpdateCheck"
+        static let nextUpdateLook = "nextClaudeUpdateLook"
+        static let updateLookWait = "claudeUpdateLookWait"
+        /// Kept instead of the one above by Wingsuit 1.1.1 and earlier, which looked once a day.
+        static let formerUpdateCheck = "lastClaudeUpdateCheck"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -86,6 +107,8 @@ final class SetupChecker: ObservableObject {
         askedForScreen = defaults.bool(forKey: Keys.askedForScreen)
         askedForControl = defaults.bool(forKey: Keys.askedForControl)
         skippedVersion = defaults.string(forKey: Keys.skippedVersion)
+        nextUpdateLook = defaults.object(forKey: Keys.nextUpdateLook) as? Date
+        updateLookWait = defaults.object(forKey: Keys.updateLookWait) as? TimeInterval
         refreshPermissions()
     }
 
@@ -107,9 +130,7 @@ final class SetupChecker: ObservableObject {
 
     /// True when Claude Code is the build that can keep itself up to date, so
     /// new models arrive without the user doing anything.
-    var cliUpdatesItself: Bool {
-        cliPath?.hasPrefix("\(NSHomeDirectory())/.local/") ?? false
-    }
+    var cliUpdatesItself: Bool { hasCLI && cliInstall == .updatesItself }
 
     static var screenRecordingSettingName: String {
         ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15
@@ -213,10 +234,22 @@ final class SetupChecker: ObservableObject {
 
     /// Finds Claude Code and asks it whether it is signed in. Safe to call often:
     /// overlapping calls are skipped.
-    func refreshClaude() async {
+    ///
+    /// `askingVersion`: it is asked for its version as well, even if the program looks the same as when it
+    /// last was. What was found may be a small launcher, such as Volta's, which stays the same when the
+    /// Claude Code behind it changes. That look isn't skipped, and is over when this returns.
+    func refreshClaude(askingVersion: Bool = false) async {
+        if askingVersion {
+            versionIsAsked = true
+            // A look that is under way may still be at the Claude Code from before.
+            while isRefreshingCLI, !Task.isCancelled { await snooze(0.1) }
+            guard versionIsAsked else { return }    // one that came after it has asked already
+        }
         guard !isRefreshingCLI else { return }
         isRefreshingCLI = true
         defer { isRefreshingCLI = false }
+        let asksVersion = versionIsAsked
+        versionIsAsked = false
 
         let previous = (path: cliPath, version: cliVersion, satisfied: signInSatisfied, signedIn: signedIn)
 
@@ -226,14 +259,18 @@ final class SetupChecker: ObservableObject {
         var version = cliVersion
         var status: Bool?
         if let path {
-            // Asking for the version takes a moment, so it is only done for a new build.
+            // Asking for the version takes a moment, so it is only done for a new build, or when told to.
             let fingerprint = Self.fingerprint(of: path)
-            if versionFingerprint != fingerprint {
+            let isNewBuild = versionFingerprint != fingerprint
+            if isNewBuild || asksVersion {
                 let output = await Subprocess.run(path, ["--version"],
                                                   environment: ClaudeSession.childEnvironment(), timeout: 15)
-                version = output.flatMap { ClaudeLaunch.parseVersion($0.standardOutput) }
-                // Without an answer, ask again next time.
-                versionFingerprint = version == nil ? nil : fingerprint
+                let said = output.flatMap { ClaudeLaunch.parseVersion($0.standardOutput) }
+                // Without an answer, a new build is asked again next time. One that looks the same keeps its version.
+                if said != nil || isNewBuild {
+                    version = said
+                    versionFingerprint = said == nil ? nil : fingerprint
+                }
             }
             let output = await Subprocess.run(path, ["auth", "status"],
                                               environment: ClaudeSession.childEnvironment(), timeout: 20)
@@ -244,6 +281,8 @@ final class SetupChecker: ObservableObject {
         }
 
         // Shown together, so the checklist never flashes a state in between.
+        let install = path.map(howInstalled) ?? .other
+        if install != cliInstall { cliInstall = install }
         if path != cliPath { cliPath = path }
         if version != cliVersion { cliVersion = version }
         if status != signedIn { signedIn = status }
@@ -275,6 +314,24 @@ final class SetupChecker: ObservableObject {
         return "\(file) \(date) \(size) \(number)"
     }
 
+    private func howInstalled(_ path: String) -> ClaudeCodeInstall {
+        if let override { return override.update == nil ? .other : .updatesItself }
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return ClaudeCodeInstall.of(path: path, file: file, home: NSHomeDirectory())
+    }
+
+    /// Whether another build has taken the place of the one last looked at, such as when Claude Code
+    /// updated itself while the user worked with it in Terminal, or Homebrew updated it. Only once
+    /// that same build was there the last time this was asked too, so that one still being put in
+    /// place is left alone. Asked every minute; nothing is run for it.
+    func cliWasReplaced() -> Bool {
+        guard let cliPath, let versionFingerprint, !isRefreshingCLI, !isUpdatingCLI,
+              FileManager.default.isExecutableFile(atPath: cliPath) else { return false }
+        let build = Self.fingerprint(of: cliPath)
+        defer { lastSeenBuild = build }
+        return build != versionFingerprint && build == lastSeenBuild
+    }
+
     /// The "Skip" button beside the update.
     func skipUpdate() {
         guard let cliVersion else { return }
@@ -283,18 +340,67 @@ final class SetupChecker: ObservableObject {
         if terminalTask == .update { terminalTask = nil }
     }
 
-    /// Asks Claude Code to update itself, once a day. New Claude models need a
-    /// recent Claude Code, and it only updates itself reliably when someone uses
-    /// it in Terminal. Only for the build that is meant to update itself.
+    // MARK: A newer Claude Code
+
+    /// The user checked for updates: Claude Code looks for a newer version of itself too, whenever it
+    /// last did, as soon as nothing is going on. Only one that updates itself.
+    func askForUpdateLook() {
+        guard cliUpdatesItself, !isUpdatingCLI else { return }
+        updateLookAsked = true
+    }
+
+    /// Whether Claude Code is to look for a newer version of itself now, should nothing be going on.
+    /// Only the build that is meant to update itself, and one look at a time, nor while the user updates
+    /// it in Terminal: one of the two would fail. Never in the self-test, unless it has a stand-in for
+    /// that, nor for snapshots.
+    func updateLookIsDue(now: Date = Date()) -> Bool {
+        guard cliUpdatesItself, !isUpdatingCLI, !isRefreshingCLI, terminalTask != .update,
+              override != nil || (!SafeMode.isOn && AppPaths.testRoot == nil) else { return false }
+        return ClaudeCodeUpdates.isDue(now: now, openedAt: openedAt, next: nextUpdateLook, asked: updateLookAsked)
+    }
+
+    /// Has Claude Code look for a newer version of itself, and install it, if that is due. New Claude
+    /// models need a recent Claude Code, and it only updates itself reliably when someone uses it in
+    /// Terminal. What goes wrong is only logged, and tried again: see `ClaudeCodeUpdates.wait`.
     func updateClaudeCodeIfDue(now: Date = Date()) async {
-        guard let cliPath, cliUpdatesItself, override == nil, !isRefreshingCLI else { return }
-        let last = defaults.object(forKey: Keys.lastUpdateCheck) as? Date ?? .distantPast
-        guard abs(now.timeIntervalSince(last)) > 24 * 60 * 60 else { return }
-        defaults.set(now, forKey: Keys.lastUpdateCheck)
-        let output = await Subprocess.run(cliPath, ["update"],
-                                          environment: ClaudeSession.childEnvironment(), timeout: 600)
-        Log.write("Checked for a newer Claude Code (status \(output.map { String($0.status) } ?? "could not run"))")
-        await refreshClaude()
+        guard updateLookIsDue(now: now), let cliPath else { return }
+        updateLookAsked = false
+        isUpdatingCLI = true
+        // Now already, should Wingsuit quit before it is over.
+        planUpdateLook(at: now.addingTimeInterval(ClaudeCodeUpdates.interval))
+        // By a clock that stands still while the Mac is asleep.
+        let began = ProcessInfo.processInfo.systemUptime
+        let worked: Bool
+        if let override {
+            worked = await override.update?() ?? false
+        } else {
+            let output = await Subprocess.run(cliPath, ["update"], environment: ClaudeSession.childEnvironment(),
+                                              timeout: ClaudeCodeUpdates.timeLimit)
+            worked = output.map { $0.status == 0 && !$0.timedOut } ?? false
+            Log.write("Checked for a newer Claude Code (status \(output.map { String($0.status) } ?? "could not run"))")
+        }
+        if worked {
+            keepUpdateLookWait(nil)
+        } else {
+            let wait = ClaudeCodeUpdates.wait(afterFailing: ProcessInfo.processInfo.systemUptime - began, last: updateLookWait)
+            keepUpdateLookWait(wait)
+            planUpdateLook(at: Date().addingTimeInterval(wait))
+            Log.write("That didn't work; the next one is in \(Int(wait / 60)) minutes")
+        }
+        await refreshClaude(askingVersion: true)
+        isUpdatingCLI = false
+    }
+
+    private func planUpdateLook(at date: Date) {
+        nextUpdateLook = date
+        defaults.set(date, forKey: Keys.nextUpdateLook)
+        defaults.removeObject(forKey: Keys.formerUpdateCheck)
+    }
+
+    private func keepUpdateLookWait(_ wait: TimeInterval?) {
+        guard wait != updateLookWait else { return }
+        updateLookWait = wait
+        defaults.set(wait, forKey: Keys.updateLookWait)
     }
 
     // MARK: Signing in
@@ -369,8 +475,10 @@ final class SetupChecker: ObservableObject {
         openInTerminal(script, fileName: "Sign in to Claude.command", task: .signIn)
     }
 
-    /// Opens Terminal and installs the Claude Code that can update itself.
+    /// Opens Terminal and installs the Claude Code that can update itself. Not while Wingsuit is having it
+    /// update itself already: one of the two would fail.
     func updateClaudeCodeWithTerminal() {
+        guard !isUpdatingCLI else { return }
         let script = terminalScript(intro: "Installing the newest Claude Code.",
                                     arguments: ["install"],
                                     outro: "When it has finished, close this window and go back to Wingsuit.")
@@ -434,11 +542,14 @@ final class SetupChecker: ObservableObject {
     func setStateForPreview(cliPath: String?, version: String?, signedIn: Bool?,
                             canSeeScreen: Bool, canControl: Bool, voice: VoicePermission,
                             askedForScreen: Bool = false, askedForControl: Bool = false,
-                            signInRejected: Bool = false, accountLacksPlan: Bool = false, terminalTask: TerminalTask? = nil) {
+                            signInRejected: Bool = false, accountLacksPlan: Bool = false, terminalTask: TerminalTask? = nil,
+                            install: ClaudeCodeInstall? = nil, isUpdatingCLI: Bool = false) {
         self.signInRejected = signInRejected
         self.accountLacksPlan = accountLacksPlan
         self.terminalTask = terminalTask
         self.cliPath = cliPath
+        self.cliInstall = install ?? cliPath.map { ClaudeCodeInstall.of(path: $0, file: $0, home: NSHomeDirectory()) } ?? .other
+        self.isUpdatingCLI = isUpdatingCLI
         self.cliVersion = version
         self.hasCheckedCLI = true
         self.signedIn = signedIn

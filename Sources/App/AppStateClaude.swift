@@ -27,11 +27,15 @@ extension AppState {
         AutoRefusals.current(defaults.object(forKey: ClaudeSettingsKeys.autoRefused), now: Date())
     }
 
-    /// For Settings, e.g. “Haiku 5.5”: the model Auto leaves alone for now, if any.
+    /// For Settings, e.g. “Haiku 5.5”: the models Auto leaves alone for now.
+    var autoSkippedTitles: [String] {
+        guard modelID == ModelCatalog.autoID else { return [] }
+        return Set(autoSkipped.map { ModelCatalog.title(for: $0, listed: listedModels) }).sorted()
+    }
+
+    /// The same as one name, such as “Haiku 5.5 and Sonnet 5.6”, or nil if there is none.
     var autoSkippedTitle: String? {
-        guard modelID == ModelCatalog.autoID else { return nil }
-        let titles = autoSkipped.sorted().map { ModelCatalog.displayName(forResolved: $0) }
-        return titles.isEmpty ? nil : titles.joined(separator: " and ")
+        autoSkippedTitles.isEmpty ? nil : ModelNews.joined(autoSkippedTitles)
     }
 
     /// The model in use, never Auto itself, for what needs a single one.
@@ -42,7 +46,7 @@ extension AppState {
     /// The header's name for Auto, with the model that answered once one has.
     var autoTitle: String {
         guard let resolvedModel else { return "Auto" }
-        return "Auto · \(ModelCatalog.displayName(forResolved: resolvedModel))"
+        return "Auto · \(ModelCatalog.title(for: resolvedModel, listed: listedModels))"
     }
 
     /// The model choice to start with. A Mac on the old default moves to Auto, once:
@@ -61,24 +65,27 @@ extension AppState {
         return choice
     }
 
-    /// With Auto, Claude turned down the model the request went to. A quick model is
-    /// left alone for a while: quick requests go to another one meanwhile. Returns what
+    /// With Auto, Claude turned down the model the request went to. It is left alone for a
+    /// while, and Auto uses another one in its place meanwhile, if there is one. Returns what
     /// to tell the user, or nil when Auto is not in use.
     func autoModelRefused() -> String? {
         guard modelID == ModelCatalog.autoID else { return nil }
-        let auto = autoModels
-        let refused = claudeProcess?.settings.model ?? auto.full
-        let name = ModelCatalog.displayName(forResolved: refused)
-        guard refused == auto.quick, auto.quick != auto.full else {
-            return "Claude can't use \(name). It may not exist, or your plan may not include it. You can pick another model at the top of this window."
+        let before = autoModels
+        // Its exact name, as a family's name may stand for a newer model later, which Claude hasn't turned down.
+        let refused = ModelCatalog.exactName(claudeProcess?.settings.model ?? before.full, listed: listedModels)
+        let name = ModelCatalog.title(for: refused, listed: listedModels)
+        let refusal = "Claude can't use \(name). It may not exist, or your plan may not include it."
+        guard let now = AutoModels.pick(from: listedModels, avoiding: autoSkipped, andNow: refused) else {
+            return "\(refusal) You can pick another model at the top of this window."
         }
-        defaults.set(AutoRefusals.adding(refused, to: defaults.object(forKey: ClaudeSettingsKeys.autoRefused), now: Date()),
-                     forKey: ClaudeSettingsKeys.autoRefused)
-        Log.write("Auto leaves \(refused) alone for now: Claude turned it down")
-        let now = autoModels
-        let from = "Claude can't use \(name). It may not exist, or your plan may not include it."
-        return now.quick == now.full ? "\(from) For now, Auto uses \(now.fullTitle) for every request."
-                                     : "\(from) For now, Auto uses \(now.quickTitle) for quick requests."
+        if now != before {
+            defaults.set(AutoRefusals.adding(refused, to: defaults.object(forKey: ClaudeSettingsKeys.autoRefused), now: Date()),
+                         forKey: ClaudeSettingsKeys.autoRefused)
+            Log.write("Auto leaves \(refused) alone for now: Claude turned it down")
+        }
+        if now.quick == now.full { return "\(refusal) For now, Auto uses \(now.fullTitle) for every request." }
+        return now.quick != before.quick ? "\(refusal) For now, Auto uses \(now.quickTitle) for quick requests."
+                                         : "\(refusal) For now, Auto uses \(now.fullTitle) instead."
     }
 
     /// Gives the models Auto left alone another try, from the next request on: the user
@@ -95,9 +102,15 @@ extension AppState {
 
     /// How a Claude Code started now is set up: for a request (`quick` says whether
     /// it is a quick one), or ahead of any request when `quick` is nil.
+    ///
+    /// With Auto, it starts on the family's name, “sonnet”, where that stands for the model:
+    /// one that was just updated then takes the newest it has, although the list Wingsuit
+    /// knows, from the last one, still says it is an earlier version.
     func launchSettings(quick: Bool?) -> ClaudeSettings {
-        ClaudeSettings.forRequest(quick: quick, chosenModel: modelID, chosenEffort: effort,
-                                  thinksLess: thinksLessOnQuickRequests, auto: autoModels, current: nil)
+        var settings = ClaudeSettings.forRequest(quick: quick, chosenModel: modelID, chosenEffort: effort,
+                                                 thinksLess: thinksLessOnQuickRequests, auto: autoModels, current: nil)
+        if modelID == ModelCatalog.autoID { settings.model = ModelCatalog.familyName(for: settings.model, listed: listedModels) }
+        return settings
     }
 
     /// Sets the running Claude Code up for the request about to be sent, and is done once
@@ -146,23 +159,27 @@ extension AppState {
     /// (version 2.1.353), and a millisecond after that. With Auto, a Claude Code started
     /// ahead of a request switches to each of the two models once, so that later switches
     /// keep nobody waiting: the slow first switch, which a quick request would otherwise wait
-    /// for, is made while nobody does. It ends up on the model it was started with. Should it
-    /// not get back there, or not say where it is, it has served no request: a fresh one takes
+    /// for, is made while nobody does. It ends up on the stronger one, as it was started: or on
+    /// a newer version of it, should this Claude Code be the first to have that. If it does not
+    /// get there, or does not say where it is, it has served no request: a fresh one takes
     /// its place, and models are not switched ahead for a while, so this never loops.
     func warmUpModelSwitches() {
         guard modelID == ModelCatalog.autoID, let process = claudeProcess, process.requests == 0,
               process.answersControls, Date().timeIntervalSince(warmUpFailedAt) >= Self.warmUpPause else { return }
-        let auto = autoModels
-        guard auto.quick != auto.full, process.settings.model == auto.full,
-              !process.refusedModels.contains(auto.quick) else { return }
         let epoch = sessionEpoch
         let pending = sessionWork
         sessionWork = Task {
             await pending?.value
             // A request that comes meanwhile goes first; the switches it needs are made for it.
-            guard await self.claudeHasStartedUp(epoch: epoch, while: { self.phase == .idle }) else { return }
+            guard await self.claudeHasStartedUp(epoch: epoch, while: { self.phase == .idle }),
+                  let ready = self.claudeProcess else { return }
+            // Only now has it said which models it offers. One just updated can offer newer ones than the last.
+            let auto = self.autoModels
+            var models = auto.quick == auto.full || ready.refuses(auto.quick, listed: self.listedModels) ? [] : [auto.quick]
+            if !models.isEmpty || !ready.runs(auto.full, listed: self.listedModels) { models.append(auto.full) }
+            guard !models.isEmpty else { return }
             let started = Date()
-            for model in [auto.quick, auto.full] {
+            for model in models {
                 guard self.phase == .idle, self.sessionEpoch == epoch, self.session.isAlive, let current = self.claudeProcess,
                       current.requests == 0, current.answersControls else { return }
                 let change = ClaudeSettingsChange.model(model)
@@ -175,12 +192,13 @@ extension AppState {
                     return
                 }
                 if latest.settings.model == model { continue }
-                if model == auto.quick, latest.settings.model == auto.full {
-                    // Turned down: this conversation leaves the quick model alone, and stays as it is.
+                if model != auto.full {
+                    // Turned down: this conversation leaves the quick model alone, and stays on the stronger one.
                     Log.write("Claude Code turned down model \(model) ahead of a request: \(answer.error?.prefix(200) ?? "no reason given")")
-                    return
+                    if latest.runs(auto.full, listed: self.listedModels) { return }
+                    continue
                 }
-                self.warmUpFailed(epoch: epoch, "did not get back to \(auto.full) (\(answer.error?.prefix(200) ?? "no reason given"))")
+                self.warmUpFailed(epoch: epoch, "did not get to \(auto.full) (\(answer.error?.prefix(200) ?? "no reason given"))")
                 return
             }
             Log.write("Claude Code is ready to switch models quickly (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
@@ -203,13 +221,13 @@ extension AppState {
     private func tuneClaude(quick: Bool, wanted: () -> Bool) async {
         let epoch = sessionEpoch
         guard session.isAlive, var process = claudeProcess else { return }
-        var changes = process.changes(toward: settings(forQuick: quick, current: process.settings))
+        var changes = process.changes(toward: settings(forQuick: quick, current: process.settings), listed: listedModels)
         claudeProcess = process    // with the tier the request decided, whatever comes of the changes
         guard !changes.isEmpty else { return }
         // Its answers would otherwise be late by as long as it takes to start up.
         guard await claudeHasStartedUp(epoch: epoch, while: wanted), var latest = claudeProcess else { return }
         // An answer that came late in the meantime may have changed what is needed.
-        changes = latest.changes(toward: settings(forQuick: quick, current: latest.settings))
+        changes = latest.changes(toward: settings(forQuick: quick, current: latest.settings), listed: listedModels)
         claudeProcess = latest
         guard !changes.isEmpty else { return }
 

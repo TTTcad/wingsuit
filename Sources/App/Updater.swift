@@ -256,6 +256,12 @@ final class Updater: ObservableObject {
 
     var runningText: String { running?.description ?? AppState.version }
 
+    /// Wingsuit is about to quit, to install an update.
+    var isInstalling: Bool {
+        if case .installing = status { return true }
+        return false
+    }
+
     private var userAgent: String { "Wingsuit-Updater/\(runningText)" }
 
     private func waitingStatus(_ version: AppVersion) -> UpdateStatus {

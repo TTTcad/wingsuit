@@ -97,8 +97,8 @@ extension SelfTest {
         let arguments = harness.launchArguments(0)
         check("Claude Code is started as Wingsuit starts, with the chat closed",
               started && state.panel?.isVisible != true, "\(harness.launches.count) started")
-        check("it starts on Auto’s stronger model, at the chosen level of thinking",
-              value(after: "--model", in: arguments) == "claude-sonnet-5-5" && value(after: "--effort", in: arguments) == "medium",
+        check("it starts on Auto’s stronger model, by its family’s name as Claude Code hasn’t listed its models yet, at the chosen level of thinking",
+              value(after: "--model", in: arguments) == "sonnet" && value(after: "--effort", in: arguments) == "medium",
               otherwise: arguments.joined(separator: " "))
         check("Auto is where a new install starts", state.modelID == ModelCatalog.autoID && state.modelTitle == "Auto", state.modelTitle)
         check("Auto’s two models come from Claude Code’s own list",
@@ -247,8 +247,8 @@ extension SelfTest {
         launches = harness.launches.count
         state.setModel(ModelCatalog.autoID)
         if let ready = await waitForReadyClaudeCode(harness, launches: launches) { asked = ready }
-        check("back on Auto", state.modelID == ModelCatalog.autoID
-              && value(after: "--model", in: harness.launchArguments(harness.launches.count - 1)) == sonnet)
+        check("back on Auto, which starts on its stronger model by the family’s name", state.modelID == ModelCatalog.autoID
+              && value(after: "--model", in: harness.launchArguments(harness.launches.count - 1)) == "sonnet")
     }
 
     // MARK: Turned down or unanswered
@@ -432,7 +432,7 @@ extension SelfTest {
         await snooze(2.5)
         check("when Claude Code leaves a switch made ahead of a request unanswered, a fresh one takes its place, left as it starts",
               replaced && harness.launches.count == launches + 2 && controls(harness, from: asked) == ["model \(haiku)"]
-                  && state.claudeProcess?.settings.model == sonnet,
+                  && state.claudeProcess?.runs(sonnet, listed: state.listedModels) == true,
               otherwise: "\(harness.launches.count - launches) started; \(controls(harness, from: asked)); \(process())")
         harness.setIgnoresControls(false)
         state.controlTimeout = 5

@@ -199,7 +199,7 @@ extension Snapshots {
             (ToolCatalog.qualifiedPrefix + name, (try? JSONValue.parse(Data(input.utf8))) ?? .null)
         }
         /// The last action of a request that didn't end well is still under way when it ends.
-        func entry(_ text: String, mode: String, date: Date, model: String = "Sonnet 5.5", spoken: Bool = false,
+        func entry(_ text: String, mode: String, date: Date, model: String = "Sonnet 5.6", spoken: Bool = false,
                    attached: AttachedKinds = AttachedKinds(),
                    actions: [(String, JSONValue)], failing: Set<Int> = [], approval: HistoryApproval? = nil,
                    outcome: RequestOutcome, reply: String) -> HistoryEntry {
@@ -250,7 +250,7 @@ extension Snapshots {
                   outcome: .done,
                   reply: "I opened the top-rated recipe from King Arthur Baking. It takes about an hour and uses three ripe bananas."),
             entry("Which of these two leases has the lower total cost?", mode: "answer", date: at(daysAgo: 20, hour: 10, minute: 15),
-                  model: "Opus 5.5", spoken: true, attached: AttachedKinds(files: 2), actions: [], outcome: .done,
+                  model: "Opus 5.6", spoken: true, attached: AttachedKinds(files: 2), actions: [], outcome: .done,
                   reply: "The second lease costs less overall: $1,840 a month for 12 months comes to $22,080, against $23,400 for the first, once its $300 monthly parking fee is counted."),
         ]
     }

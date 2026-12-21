@@ -176,21 +176,25 @@ private func testAutoModels() {
     expectEqual(picked.model(for: .full), "claude-sonnet-5-5")
     expectEqual(AutoModels.pick(from: today.reversed()), picked, "the order of the list does not matter")
 
-    // New releases are picked up by themselves.
-    let newer = today + [listed("claude-haiku-6", "claude-haiku-6", "Haiku 6", "Haiku 6 · Newer still"),
-                         listed("claude-sonnet-6-1", nil, "Sonnet 6.1", "")]
-    expectEqual(AutoModels.pick(from: newer), AutoModels(quick: "claude-haiku-6", full: "claude-sonnet-6-1", quickTitle: "Haiku 6", fullTitle: "Sonnet 6.1"))
+    // New releases are picked up by themselves, as soon as Claude Code has the family's name stand for them.
+    let others = today.filter { $0.value != "haiku" && $0.value != "sonnet" }
+    let newer = others + [listed("haiku", "claude-haiku-6", "Haiku 6", "Haiku 6 · Newer still"), listed("sonnet", "claude-sonnet-6-1", "Sonnet 6.1", "")]
+    let newest = AutoModels(quick: "claude-haiku-6", full: "claude-sonnet-6-1", quickTitle: "Haiku 6", fullTitle: "Sonnet 6.1")
+    expectEqual(AutoModels.pick(from: newer), newest)
+    let exact = [listed("claude-haiku-6", "claude-haiku-6", "Haiku 6", "Haiku 6 · Newer still"), listed("claude-sonnet-6-1", nil, "Sonnet 6.1", "")]
+    expectEqual(AutoModels.pick(from: today + exact), picked, "not one listed only by its exact name: a trial, say, or typed in")
+    expectEqual(AutoModels.pick(from: others + exact), newest, "without the family's own name, the newest of the others")
     // Never one that may use paid credits.
     let paid = [listed("haiku", "claude-haiku-6", "Haiku 6", "Haiku 6 · Requires usage credits"),
                 listed("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "Haiku 4.5", ""),
                 listed("sonnet", "claude-sonnet-5-5", "Sonnet 5.5", "")]
     expectEqual(AutoModels.pick(from: paid).quick, "claude-haiku-4-5-20251001")
     expectEqual(AutoModels.pick(from: paid).quickTitle, "Haiku 4.5")
-    expectEqual(AutoModels.pick(from: [listed("sonnet[1m]", "claude-sonnet-6[1m]", "Sonnet (1M context)", "")]).full, "claude-sonnet-5-5",
+    expectEqual(AutoModels.pick(from: [listed("sonnet[1m]", "claude-sonnet-6[1m]", "Sonnet (1M context)", "")]).full, "sonnet",
                 "a larger memory is not another model")
     // Before Claude Code has said what it offers.
     expectEqual(AutoModels.pick(from: []), AutoModels.fallback)
-    expectEqual(AutoModels.fallback, AutoModels(quick: "claude-haiku-5-5", full: "claude-sonnet-5-5", quickTitle: "Haiku 5.5", fullTitle: "Sonnet 5.5"))
+    expectEqual(AutoModels.fallback, AutoModels(quick: "haiku", full: "sonnet", quickTitle: "Haiku", fullTitle: "Sonnet"))
     // Without a Haiku it may use, quick requests go to the Sonnet too.
     let noHaiku = AutoModels.pick(from: [listed("sonnet", "claude-sonnet-5-5", "Sonnet 5.5", ""), listed("opus", "claude-opus-5-5", "Opus 5.5", "")])
     expectEqual(noHaiku.quick, "claude-sonnet-5-5")
@@ -199,7 +203,7 @@ private func testAutoModels() {
     // A model Claude turned down is left alone.
     expectEqual(AutoModels.pick(from: today, avoiding: ["claude-haiku-5-5"]).quick, "claude-haiku-4-5-20251001")
     expectEqual(AutoModels.pick(from: today, avoiding: ["claude-haiku-5-5", "claude-haiku-4-5-20251001"]).quick, "claude-sonnet-5-5")
-    expectEqual(AutoModels.pick(from: [], avoiding: ["claude-haiku-5-5"]).quick, "claude-sonnet-5-5")
+    expectEqual(AutoModels.pick(from: [], avoiding: ["claude-haiku-5-5"]).quick, "sonnet")
     // Names without the exact model behind them.
     expectEqual(AutoModels.pick(from: [listed("haiku", nil, "Haiku 5.5", "")]).quick, "haiku")
     expectEqual(AutoModels.pick(from: [listed("haiku", nil, "Haiku 5.5", "")]).quickTitle, "Haiku 5.5")
@@ -207,7 +211,7 @@ private func testAutoModels() {
     expectEqual(AutoModels.pick(from: [listed("haiku", nil, "Haiku", ""), listed("claude-haiku-4-5", "claude-haiku-4-5", "Haiku 4.5", "")]).quick,
                 "haiku", "the family's own name stands for its newest model")
     expectEqual(AutoModels.pick(from: [listed("default", "claude-haiku-9", "Default", ""), listed("auto", "claude-haiku-9", "Auto", "")]).quick,
-                "claude-sonnet-5-5", "names that stand for something else are not taken")
+                "sonnet", "names that stand for something else are not taken")
 
     expect(AutoModels.familyAndVersion("claude-haiku-4-5-20251001")! == ("haiku", [4, 5]))
     expect(AutoModels.familyAndVersion("us.anthropic.claude-sonnet-5-5[1m]")! == ("sonnet", [5, 5]))
@@ -244,7 +248,7 @@ private func testAutoModels() {
 
 private func testRequestSettings() {
     section("Settings for each request")
-    let auto = AutoModels.fallback
+    let auto = AutoModels(quick: "claude-haiku-5-5", full: "claude-sonnet-5-5", quickTitle: "Haiku 5.5", fullTitle: "Sonnet 5.5")
     func settings(_ quick: Bool?, model: String = "auto", effort: EffortLevel = .medium, thinksLess: Bool = true,
                   current: ClaudeSettings? = nil) -> ClaudeSettings {
         ClaudeSettings.forRequest(quick: quick, chosenModel: model, chosenEffort: effort, thinksLess: thinksLess,
@@ -427,7 +431,7 @@ private func testAutoRefusals() {
     expectEqual(AutoRefusals.current(two, now: now.addingTimeInterval(120)), ["claude-haiku-5-5", "claude-haiku-4-5"])
     let later = AutoRefusals.adding("claude-haiku-6", to: two, now: now.addingTimeInterval(AutoRefusals.lifetime + 30))
     expectEqual(Set(later.keys), ["claude-haiku-4-5", "claude-haiku-6"], "what has run out is left out")
-    expectEqual(AutoModels.pick(from: [], avoiding: AutoRefusals.current(stored, now: now)).quick, "claude-sonnet-5-5")
+    expectEqual(AutoModels.pick(from: [], avoiding: AutoRefusals.current(stored, now: now)).quick, "sonnet")
 }
 
 private func testRestartPolicy() {

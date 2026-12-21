@@ -973,7 +973,7 @@ struct SetupChecklistView: View {
 
     private enum Step: Int { case claudeCode, signIn, screen, control }
 
-    /// The steps that still need the user. The button of the first one is the bright one.
+    /// The steps still to be done.
     private var missingSteps: [Step] {
         var steps: [Step] = []
         if !setup.hasCLI || setup.needsUpdate { steps.append(.claudeCode) }
@@ -982,7 +982,9 @@ struct SetupChecklistView: View {
         if !setup.canControl { steps.append(.control) }
         return steps
     }
-    private var nextStep: Step? { missingSteps.first }
+    /// The first of them that needs the user: its button is the bright one. Not Claude Code while Wingsuit
+    /// has it update itself.
+    private var nextStep: Step? { missingSteps.first { $0 != .claudeCode || !setup.isUpdatingCLI } }
 
     private var heading: (title: String, detail: String) {
         if setup.isReady { return ("You're all set", "Everything Wingsuit needs is turned on.") }
@@ -1048,14 +1050,23 @@ struct SetupChecklistView: View {
                      detail: "Wingsuit talks to Claude through Claude Code, Anthropic's own program, which comes with paid Claude plans. Install it, then come back here.",
                      buttonTitle: "Get Claude Code", isNext: nextStep == .claudeCode,
                      action: { SetupChecker.openClaudeCodeDownloadPage() })
+        } else if setup.needsUpdate, setup.isUpdatingCLI {
+            // By itself: updating it in Terminal as well would only make one of the two fail.
+            SetupRow(number: 1, state: .checking, title: "Updating Claude Code…",
+                     detail: "Version \(setup.cliVersion ?? "") is too old for the newest Claude models, so Wingsuit is installing a newer one. This step ticks itself off when the update is in.",
+                     buttonTitle: "Skip", isNext: false,
+                     action: { setup.skipUpdate() })
         } else if setup.needsUpdate {
             SetupRow(number: 1, state: .needed, title: "Update Claude Code",
                      detail: setup.terminalTask == .update
                          ? "Follow along in the Terminal window. This step ticks itself off when the update is in."
-                         : "Version \(setup.cliVersion ?? "") is too old for the newest models, such as Sonnet 5.5. A Terminal window opens and updates it, which takes about a minute.",
+                         : "Version \(setup.cliVersion ?? "") is too old for the newest Claude models. A Terminal window opens and updates it, which takes about a minute.",
                      buttonTitle: "Update", isNext: nextStep == .claudeCode,
                      secondButtonTitle: "Skip", secondAction: { setup.skipUpdate() },
                      action: { setup.updateClaudeCodeWithTerminal() })
+        } else if setup.isOutdated, setup.isUpdatingCLI {
+            SetupRow(number: 1, state: .done, title: "Claude Code",
+                     detail: "Version \(setup.cliVersion ?? "") works. Wingsuit is installing a newer one.")
         } else if setup.isOutdated {
             SetupRow(number: 1, state: .done, title: "Claude Code",
                      detail: "Version \(setup.cliVersion ?? "") works, but it is too old for the newest models.",

@@ -68,8 +68,16 @@ enum Snapshots {
         panel.hide()
     }
 
+    /// The newest models as this was written, and the Claude Code that brought them.
+    private static let sampleModel = "claude-sonnet-5-6"
+    private static let sampleVersion = "2.1.354"
+    private static let sampleModels = [
+        ("opus", "claude-opus-5-6", "Opus 5.6"), ("claude-opus-5-5", "claude-opus-5-5", "Opus 5.5"), ("fable", "claude-fable-5-2", "Fable 5.2"),
+        ("sonnet", sampleModel, "Sonnet 5.6"), ("claude-sonnet-5-5", "claude-sonnet-5-5", "Sonnet 5.5"), ("haiku", "claude-haiku-5-5", "Haiku 5.5"),
+    ].map { ListedModel(value: $0.0, resolvedModel: $0.1, displayName: $0.2, description: "") }
+
     static func ready(_ app: AppState, voice: VoicePermission = .allowed) {
-        app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: "2.1.353",
+        app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: sampleVersion,
                                      signedIn: true, canSeeScreen: true, canControl: true, voice: voice)
         app.setVoiceSourceForPreview(.microphoneButton)
     }
@@ -112,23 +120,28 @@ enum Snapshots {
                 app.setStateForPreview()
             },
             Scenario(name: "02b-setup-signing-in") { app in
-                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: "2.1.353", signedIn: false,
+                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: sampleVersion, signedIn: false,
                                              canSeeScreen: false, canControl: false, voice: .notAsked, terminalTask: .signIn)
                 app.setStateForPreview()
             },
             Scenario(name: "02c-setup-sign-in-expired") { app in
-                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: "2.1.353", signedIn: true,
+                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: sampleVersion, signedIn: true,
                                              canSeeScreen: true, canControl: true, voice: .allowed, signInRejected: true)
                 app.setStateForPreview()
             },
             Scenario(name: "02d-setup-no-plan") { app in
-                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: "2.1.353", signedIn: true,
+                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: sampleVersion, signedIn: true,
                                              canSeeScreen: true, canControl: true, voice: .allowed, signInRejected: true,
                                              accountLacksPlan: true)
                 app.setStateForPreview()
             },
+            Scenario(name: "02e-setup-claude-code-updating-itself") { app in
+                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: "2.1.273", signedIn: false,
+                                             canSeeScreen: false, canControl: false, voice: .notAsked, isUpdatingCLI: true)
+                app.setStateForPreview()
+            },
             Scenario(name: "03-setup-permissions") { app in
-                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: "2.1.353",
+                app.setup.setStateForPreview(cliPath: NSHomeDirectory() + "/.local/bin/claude", version: sampleVersion,
                                              signedIn: true, canSeeScreen: false, canControl: false, voice: .notAsked,
                                              askedForScreen: true)
                 app.setStateForPreview()
@@ -139,12 +152,12 @@ enum Snapshots {
             },
             Scenario(name: "05-welcome") { app in
                 ready(app)
-                app.setStateForPreview(resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(resolvedModel: sampleModel)
             },
             Scenario(name: "06-welcome-show-me-how-typing") { app in
                 ready(app)
                 app.setStateForPreview(draft: "How do I turn on Dark Mode?", mode: .guide,
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "07-working") { app in
                 ready(app)
@@ -153,7 +166,7 @@ enum Snapshots {
                     .action(title: "Looking at your screen", symbol: "eye", state: .done),
                     .action(title: "Opening Safari", symbol: "macwindow", state: .done),
                     .action(title: "Typing “banana bread recipe”", symbol: "keyboard", state: .running),
-                ], phase: .working, statusLine: "Typing “banana bread recipe”…", resolvedModel: "claude-sonnet-5-5")
+                ], phase: .working, statusLine: "Typing “banana bread recipe”…", resolvedModel: sampleModel)
             },
             Scenario(name: "08-approval") { app in
                 ready(app)
@@ -164,11 +177,11 @@ enum Snapshots {
                     .action(title: "Typing “Running ten minutes late…”", symbol: "keyboard", state: .done),
                 ], phase: .working, statusLine: "Waiting for your OK…",
                    approval: "Send this email to Sam Rivera: “Running ten minutes late, see you soon.”",
-                   resolvedModel: "claude-sonnet-5-5")
+                   resolvedModel: sampleModel)
             },
             Scenario(name: "09-finished") { app in
                 ready(app)
-                app.setStateForPreview(items: sampleConversation, resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(items: sampleConversation, resolvedModel: sampleModel)
             },
             Scenario(name: "09b-quick-request-on-haiku") { app in
                 ready(app)
@@ -184,7 +197,7 @@ enum Snapshots {
                     .user("I always want replies in French, by the way"),
                     .memory("Saved to memory"),
                     .assistant("Noted. I'll reply in French from now on, and I've saved that to memory."),
-                ], resolvedModel: "claude-sonnet-5-5")
+                ], resolvedModel: sampleModel)
             },
             Scenario(name: "10-long-conversation") { app in
                 ready(app)
@@ -200,7 +213,7 @@ enum Snapshots {
                     .note("Stopped."),
                     .user("Open my Downloads folder"),
                     .problem(ClaudeFailure.classify("You've hit your session limit · resets 3:45pm").message),
-                ], resolvedModel: "claude-sonnet-5-5")
+                ], resolvedModel: sampleModel)
             },
             Scenario(name: "11-show-me-how-with-circles") { app in
                 ready(app)
@@ -209,7 +222,7 @@ enum Snapshots {
                     .action(title: "Looking at your screen", symbol: "eye", state: .done),
                     .action(title: "Circling “Apple menu”", symbol: "scope", state: .done),
                     .assistant("Click the Apple menu in the top-left corner. I've circled it for you."),
-                ], mode: .guide, hasHighlights: true, stepIsWaiting: true, resolvedModel: "claude-sonnet-5-5")
+                ], mode: .guide, hasHighlights: true, stepIsWaiting: true, resolvedModel: sampleModel)
             },
             Scenario(name: "11b-show-me-how-typing-step") { app in
                 ready(app)
@@ -221,7 +234,7 @@ enum Snapshots {
                     .approval(action: "Open System Information", answer: .denied),
                     .approval(action: "Restart the Mac", answer: .noAnswer),
                 ], mode: .guide, hasHighlights: true, stepIsWaiting: true, clickFinishesStep: false,
-                   resolvedModel: "claude-sonnet-5-5")
+                   resolvedModel: sampleModel)
             },
             Scenario(name: "11c-show-me-how-watching") { app in
                 ready(app)
@@ -233,7 +246,7 @@ enum Snapshots {
                     .action(title: "Circling “Name”", symbol: "scope", state: .done),
                     .assistant("Type the new name, then press Return."),
                 ], mode: .guide, hasHighlights: true, stepIsWaiting: true, clickFinishesStep: false,
-                   resolvedModel: "claude-sonnet-5-5", watchingStep: true)
+                   resolvedModel: sampleModel, watchingStep: true)
             },
             Scenario(name: "11d-show-me-how-checking") { app in
                 ready(app)
@@ -241,12 +254,12 @@ enum Snapshots {
                     .user("How do I open Spotlight?"),
                     .assistant("Press Command-Space."),
                 ], mode: .guide, stepIsWaiting: true, clickFinishesStep: false,
-                   resolvedModel: "claude-sonnet-5-5", watchingStep: true, checkingStep: true)
+                   resolvedModel: sampleModel, watchingStep: true, checkingStep: true)
             },
             Scenario(name: "11f-show-me-how-step-2-of-5") { app in
                 ready(app)
                 app.setStateForPreview(items: stepConversation, mode: .guide, hasHighlights: true, stepIsWaiting: true,
-                                       resolvedModel: "claude-sonnet-5-5", watchingStep: true)
+                                       resolvedModel: sampleModel, watchingStep: true)
                 app.setStepProgressForPreview(StepProgress(number: 2, total: 5))
             },
             Scenario(name: "11g-show-me-how-step-without-total") { app in
@@ -256,13 +269,13 @@ enum Snapshots {
                     .assistant("Press Shift-Command-4, then press the Space bar."),
                     .note("That looks done. Looking for the next step…"),
                     .assistant("Now click the window you want."),
-                ], mode: .guide, stepIsWaiting: true, clickFinishesStep: false, resolvedModel: "claude-sonnet-5-5")
+                ], mode: .guide, stepIsWaiting: true, clickFinishesStep: false, resolvedModel: sampleModel)
                 app.setStepProgressForPreview(StepProgress(number: 3, total: nil))
             },
             Scenario(name: "11h-show-me-how-first-step") { app in
                 ready(app)
                 app.setStateForPreview(items: Array(stepConversation.prefix(4)), mode: .guide, hasHighlights: true,
-                                       stepIsWaiting: true, resolvedModel: "claude-sonnet-5-5")
+                                       stepIsWaiting: true, resolvedModel: sampleModel)
                 app.setStepProgressForPreview(StepProgress(number: 1, total: 4))
             },
             Scenario(name: "11e-every-action-question") { app in
@@ -272,7 +285,7 @@ enum Snapshots {
                     .action(title: "Opening Messages", symbol: "macwindow", state: .done),
                     .approval(action: "Open Messages", answer: .allowed),
                 ], phase: .working, statusLine: "Waiting for your OK…", approval: "Click the circled spot",
-                   resolvedModel: "claude-sonnet-5-5")
+                   resolvedModel: sampleModel)
             },
             Scenario(name: "11f-every-action-list-question") { app in
                 ready(app)
@@ -282,112 +295,118 @@ enum Snapshots {
                     .approval(action: "Open Mail", answer: .allowed),
                 ], phase: .working, statusLine: "Waiting for your OK…",
                    approval: "Do these 3 things, one after another:\n1. Click the circled spot\n2. Type “hotel booking”\n3. Press Return",
-                   resolvedModel: "claude-sonnet-5-5")
+                   resolvedModel: sampleModel)
             },
             Scenario(name: "18-just-answer") { app in
                 ready(app)
-                app.setStateForPreview(items: answerConversation, mode: .answer, resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(items: answerConversation, mode: .answer, resolvedModel: sampleModel)
             },
             Scenario(name: "18b-just-answer-welcome") { app in
                 ready(app)
-                app.setStateForPreview(mode: .answer, resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(mode: .answer, resolvedModel: sampleModel)
             },
             Scenario(name: "12-listening") { app in
                 ready(app)
                 app.setStateForPreview(draft: "Open my downloads folder and", voice: .listening, voiceLevel: 0.6,
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "12b-listening-while-holding-keys") { app in
                 ready(app)
-                app.setStateForPreview(voice: .listening, voiceLevel: 1, resolvedModel: "claude-sonnet-5-5", pushToTalk: true)
+                app.setStateForPreview(voice: .listening, voiceLevel: 1, resolvedModel: sampleModel, pushToTalk: true)
             },
             Scenario(name: "12c-listening-after-a-single-press") { app in
                 ready(app)
                 app.setVoiceSourceForPreview(.pressOnce)
                 app.setStateForPreview(draft: "Open my downloads folder", voice: .listening, voiceLevel: 0.5,
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "12d-listening-after-hey-wingsuit") { app in
                 ready(app)
                 app.setVoiceSourceForPreview(.wakeWord)
                 app.setStateForPreview(draft: "Open my downloads folder", voice: .listening, voiceLevel: 0.5,
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "12e-listening-on-after-a-reply") { app in
                 ready(app)
                 app.setVoiceSourceForPreview(.followUp)
                 app.setStateForPreview(items: [.user("Open my downloads folder"),
                                                .assistant("I opened your Downloads folder in Finder.")],
-                                       voice: .listening, voiceLevel: 0.2, resolvedModel: "claude-sonnet-5-5")
+                                       voice: .listening, voiceLevel: 0.2, resolvedModel: sampleModel)
             },
             Scenario(name: "13-did-not-catch-that") { app in
                 ready(app)
                 app.setStateForPreview(hint: Hint(text: "Claude didn't catch that. Try again, or type instead."),
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "13a-updated") { app in
                 ready(app)
                 app.setStateForPreview(hint: Hint(text: Updater.updatedNote(AppVersion("1.2.0")!), isNews: true),
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
+            },
+            Scenario(name: "13a2-new-models") { app in
+                ready(app)
+                app.setStateForPreview(hint: Hint(text: ModelNews.text(["Opus 5.6", "Sonnet 5.6"], chosen: ModelCatalog.autoID,
+                                                                      auto: AutoModels.pick(from: sampleModels), listed: sampleModels), isNews: true),
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "13b-voice-not-allowed") { app in
                 ready(app, voice: .denied)
                 app.setStateForPreview(hint: Hint(text: "The microphone is turned off for Wingsuit.", action: .openVoiceSettings),
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "13c-voice-turned-off-press-opens") { app in
                 ready(app, voice: .denied)
-                app.setStateForPreview(resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(resolvedModel: sampleModel)
             },
             Scenario(name: "14-shortcut-taken") { app in
                 ready(app)
-                app.setStateForPreview(resolvedModel: "claude-sonnet-5-5", hotKeyWorks: false)
+                app.setStateForPreview(resolvedModel: sampleModel, hotKeyWorks: false)
             },
             Scenario(name: "15-long-request-being-typed") { app in
                 ready(app)
                 app.setStateForPreview(draft: "Go through the photos in my Downloads folder, pick out the ones from the ski trip last weekend, and put them into a new folder on the Desktop called Ski Trip, then tell me how many there are",
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "16-pink-accent") { app in
                 ready(app)
                 app.setAccent(.pink)
-                app.setStateForPreview(items: sampleConversation, draft: "Now print it", resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(items: sampleConversation, draft: "Now print it", resolvedModel: sampleModel)
             },
             Scenario(name: "16b-own-color-from-the-wheel") { app in
                 ready(app)
                 app.setAccent(.custom(0xF2C94C))
-                app.setStateForPreview(items: sampleConversation, draft: "Now print it", resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(items: sampleConversation, draft: "Now print it", resolvedModel: sampleModel)
             },
             Scenario(name: "17-green-accent-listening") { app in
                 ready(app)
                 app.setAccent(.green)
                 app.setStateForPreview(draft: "Open my calendar", voice: .listening, voiceLevel: 0.5,
-                                       resolvedModel: "claude-sonnet-5-5", pushToTalk: true)
+                                       resolvedModel: sampleModel, pushToTalk: true)
             },
             Scenario(name: "40-attachments") { app in
                 ready(app)
                 app.setAccent(.standard)
-                app.setStateForPreview(draft: "Which of these is the latest version?", resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(draft: "Which of these is the latest version?", resolvedModel: sampleModel)
                 app.tray.setForPreview([samplePicture, sampleFile(.pdf, "Lease agreement.pdf"), sampleFile(.textFile, "notes.txt")],
                                        loading: ["Budget 2027.numbers"])
             },
             Scenario(name: "41-selected-text") { app in
                 ready(app)
-                app.setStateForPreview(resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(resolvedModel: sampleModel)
                 app.tray.setForPreview([sampleSelection])
             },
             Scenario(name: "41b-nothing-selected") { app in
                 ready(app)
-                app.setStateForPreview(hint: Hint(text: "Select some text first, then press ⌃⇧X."), resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(hint: Hint(text: "Select some text first, then press ⌃⇧X."), resolvedModel: sampleModel)
             },
             Scenario(name: "41c-selection-in-an-off-limits-app") { app in
                 ready(app)
                 app.setStateForPreview(hint: Hint(text: AppState.offLimitsSelectionHint(app: "1Password")),
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             },
             Scenario(name: "41d-selected-in-the-chat") { app in
                 ready(app)
-                app.setStateForPreview(items: answerConversation, mode: .answer, resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(items: answerConversation, mode: .answer, resolvedModel: sampleModel)
                 var attachment = Attachment(kind: .selection)
                 attachment.text = "the router can't reach the internet"
                 attachment.source = SelectionReader.ownSource
@@ -395,23 +414,23 @@ enum Snapshots {
             },
             Scenario(name: "41e-copy-marked-private") { app in
                 ready(app)
-                app.setStateForPreview(hint: Hint(text: AppState.privateCopyHint), resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(hint: Hint(text: AppState.privateCopyHint), resolvedModel: sampleModel)
             },
             Scenario(name: "42-drop-highlight") { app in
                 ready(app)
-                app.setStateForPreview(items: answerConversation, mode: .answer, resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(items: answerConversation, mode: .answer, resolvedModel: sampleModel)
                 app.tray.setDropTargeted(true)
             },
             Scenario(name: "42b-drop-refused") { app in
                 ready(app)
-                app.setStateForPreview(resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(resolvedModel: sampleModel)
                 app.tray.setForPreview([samplePicture, sampleArea, sampleSelection, sampleFile(.pdf, "Lease agreement.pdf"),
                                         sampleFile(.textFile, "notes.txt")])
                 app.tray.setDropTargeted(true, refused: true)
             },
             Scenario(name: "43-area-attached") { app in
                 ready(app)
-                app.setStateForPreview(draft: "What is this chart showing?", resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(draft: "What is this chart showing?", resolvedModel: sampleModel)
                 app.tray.setForPreview([sampleArea])
             },
             Scenario(name: "44-sent-with-attachments") { app in
@@ -421,7 +440,7 @@ enum Snapshots {
                     .assistant("It shows monthly sales for 2026. They climb steadily from January to a peak in August, then dip in the fall."),
                     .user("Explain the selected text."),
                     .assistant("It says the warranty covers parts for two years, but labour only for the first ninety days."),
-                ], mode: .answer, resolvedModel: "claude-sonnet-5-5")
+                ], mode: .answer, resolvedModel: sampleModel)
                 app.setAttachmentsForPreview(onRow: 0, [sampleArea.label])
                 app.setAttachmentsForPreview(onRow: 2, [sampleSelection.label, sampleFile(.pdf, "Warranty terms.pdf").label])
             },
@@ -493,38 +512,38 @@ enum Snapshots {
         let states: [(name: String, prepare: @MainActor (AppState) -> Void)] = [
             ("welcome", { app in
                 ready(app)
-                app.setStateForPreview(resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(resolvedModel: sampleModel)
             }),
             ("conversation", { app in
                 ready(app)
-                app.setStateForPreview(items: sampleConversation, draft: "Now print it", resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(items: sampleConversation, draft: "Now print it", resolvedModel: sampleModel)
             }),
             ("steps", { app in
                 ready(app)
                 app.setStateForPreview(items: stepConversation, mode: .guide, hasHighlights: true, stepIsWaiting: true,
-                                       resolvedModel: "claude-sonnet-5-5", watchingStep: true)
+                                       resolvedModel: sampleModel, watchingStep: true)
                 app.setStepProgressForPreview(StepProgress(number: 2, total: 5))
             }),
             ("just-answer", { app in
                 ready(app)
-                app.setStateForPreview(items: answerConversation, mode: .answer, resolvedModel: "claude-sonnet-5-5")
+                app.setStateForPreview(items: answerConversation, mode: .answer, resolvedModel: sampleModel)
             }),
             ("working", { app in
                 ready(app)
                 app.setStateForPreview(items: Array(sampleConversation.prefix(4)), phase: .working,
-                                       statusLine: "Typing “banana bread recipe”…", resolvedModel: "claude-sonnet-5-5")
+                                       statusLine: "Typing “banana bread recipe”…", resolvedModel: sampleModel)
             }),
             ("approval", { app in
                 ready(app)
                 app.setStateForPreview(items: [.user("Email Sam that I'll be ten minutes late")], phase: .working,
                                        statusLine: "Waiting for your OK…",
                                        approval: "Send this email to Sam Rivera: “Running ten minutes late, see you soon.”",
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             }),
             ("listening", { app in
                 ready(app)
                 app.setStateForPreview(draft: "Open my downloads folder and", voice: .listening, voiceLevel: 0.6,
-                                       resolvedModel: "claude-sonnet-5-5")
+                                       resolvedModel: sampleModel)
             }),
             ("setup", { app in
                 app.setup.setStateForPreview(cliPath: "/opt/homebrew/bin/claude", version: "2.1.273", signedIn: false,
@@ -651,8 +670,9 @@ enum Snapshots {
     private static func renderSettings(into folder: URL, defaults: UserDefaults) {
         let state = AppState(defaults: defaults)
         state.setAccent(.standard)
-        // Whatever this Mac says about voice for the build that draws these.
-        state.setup.setVoiceForPreview(.allowed)
+        // Whatever this Mac says about voice for the build that draws these, and whichever Claude Code it has.
+        ready(state)
+        state.setModelsForPreview(sampleModels)
         let recorder = ShortcutRecorder(app: state)
         let selectionRecorder = ShortcutRecorder(app: state, target: .selection)
         let window = settingsWindow(state, recorder: recorder, selectionRecorder: selectionRecorder)
@@ -706,7 +726,30 @@ enum Snapshots {
         shootSettings(window, "24t-settings-update-no-release", .aqua, into: folder)
         state.updater.setStatusForPreview(.problem(.wrongSignature(newer)), canInstallNow: true)
         shootSettings(window, "24u-settings-update-try-again-dark", .darkAqua, into: folder)
+        // Claude Code, looking for a newer version of itself; then one that Homebrew updates, in the dark.
+        func claudeCode(_ install: ClaudeCodeInstall, looking: Bool = false) {
+            state.setup.setStateForPreview(cliPath: "claude", version: sampleVersion, signedIn: true, canSeeScreen: true, canControl: true,
+                                           voice: .allowed, install: install, isUpdatingCLI: looking)
+        }
+        state.updater.setStatusForPreview(.upToDate)
+        claudeCode(.updatesItself, looking: true)
+        shootSettings(window, "24v-settings-claude-code-looking", .aqua, into: folder)
+        claudeCode(.homebrew)
+        shootSettings(window, "24w-settings-claude-code-from-homebrew-dark", .darkAqua, into: folder)
+        ready(state)
         state.updater.setStatusForPreview(.notChecked)
+
+        // An earlier version of a model chosen.
+        state.settingsTabs.show(.claude)
+        state.setModel("claude-opus-5-5")
+        shootSettings(window, "24x-settings-earlier-model", .aqua, into: folder)
+        state.setModel(ModelCatalog.autoID)
+        // Both of Auto's models turned down.
+        let refused = AutoRefusals.adding("claude-haiku-5-5", to: AutoRefusals.adding(sampleModel, to: nil, now: Date()), now: Date())
+        defaults.set(refused, forKey: ClaudeSettingsKeys.autoRefused)
+        state.setModelsForPreview(sampleModels)
+        shootSettings(window, "24y-settings-auto-skips-models-dark", .darkAqua, into: folder)
+        state.retryAutoModels()
 
         // On a small screen: shorter, and it scrolls.
         state.settingsTabs.show(.voice)

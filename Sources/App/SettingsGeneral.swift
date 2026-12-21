@@ -52,7 +52,7 @@ struct GeneralSettingsTab: View {
                 }))
             }
 
-            UpdatesSettingsSection(app: app, updater: app.updater)
+            UpdatesSettingsSection(app: app, updater: app.updater, setup: app.setup)
         }
         .onAppear { opensAtLogin = actions.opensAtLogin() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in

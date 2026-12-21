@@ -196,17 +196,31 @@ final class MenuController: NSObject, NSMenuDelegate {
         let busy = app.isBusy
 
         let options = ModelCatalog.choices(listed: app.listedModels, auto: app.autoModels)
-        menu.addItem(.sectionHeader(title: "Claude model"))
-        for option in options {
-            let detail = [option.detail, option.mayCostExtra ? "may use paid usage credits" : ""]
+        let chosen = app.choiceInUse(among: options)
+        func item(for option: ModelOption) -> NSMenuItem {
+            // What an earlier version is good for, its newer one above says.
+            let detail = [option.isEarlierVersion ? "" : option.detail, option.mayCostExtra ? "may use paid usage credits" : ""]
                 .filter { !$0.isEmpty }.joined(separator: ", ")
-            menu.addItem(ActionMenuItem(detail.isEmpty ? option.title : "\(option.title)  —  \(detail)",
-                                        checked: option.id == app.modelID, enabled: !busy) { [weak self] in
+            return ActionMenuItem(detail.isEmpty ? option.title : "\(option.title)  —  \(detail)",
+                                  checked: option.id == chosen?.id, enabled: !busy) { [weak self] in
                 self?.choose(option.id, title: option.title, mayCostExtra: option.mayCostExtra)
-            })
+            }
         }
-        if !options.contains(where: { $0.id == app.modelID }) {
+        menu.addItem(.sectionHeader(title: "Claude model"))
+        for option in options where !option.isEarlierVersion { menu.addItem(item(for: option)) }
+        if chosen == nil {
             menu.addItem(ActionMenuItem(app.modelTitle, checked: true, enabled: !busy) {})
+        }
+        let earlier = options.filter(\.isEarlierVersion)
+        if !earlier.isEmpty {
+            let versions = NSMenu()
+            versions.autoenablesItems = false
+            for option in earlier { versions.addItem(item(for: option)) }
+            let earlierVersions = NSMenuItem(title: "Earlier Versions", action: nil, keyEquivalent: "")
+            earlierVersions.submenu = versions
+            // Ticked as well, so the model in use is found without opening it.
+            earlierVersions.state = chosen?.isEarlierVersion == true ? .on : .off
+            menu.addItem(earlierVersions)
         }
         menu.addItem(ActionMenuItem("Other Model…", enabled: !busy) { [weak self] in
             self?.askForCustomModel()
@@ -274,7 +288,8 @@ final class MenuController: NSObject, NSMenuDelegate {
     private func pickCustomModel() {
         let options = ModelCatalog.choices(listed: app.listedModels, auto: app.autoModels)
         var typed = options.contains { $0.id == app.modelID } ? "" : app.modelID
-        var explanation = "Type its name, for example Opus 5.5 or claude-opus-5-5."
+        let example = ModelCatalog.example(listed: app.listedModels)
+        var explanation = "Type its name, for example \(example.title) or \(example.id)."
 
         // Asked again, with the text still there, until it can be a model's name.
         while true {
@@ -285,7 +300,7 @@ final class MenuController: NSObject, NSMenuDelegate {
             alert.addButton(withTitle: "Cancel")
 
             let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-            field.placeholderString = "Opus 5.5"
+            field.placeholderString = example.title
             field.stringValue = typed
             alert.accessoryView = field
             alert.window.initialFirstResponder = field
@@ -295,12 +310,12 @@ final class MenuController: NSObject, NSMenuDelegate {
             typed = field.stringValue
             let id = ModelCatalog.normalizedID(typed)
             if !id.isEmpty, ModelCatalog.isPlausibleModelID(id) {
-                let known = options.first { $0.id == id }
-                choose(id, title: ModelCatalog.title(for: id, listed: app.listedModels),
-                       mayCostExtra: known?.mayCostExtra ?? id.lowercased().contains("fable"))
+                // With a larger memory it is named as it was typed: the ordinary one may cost nothing extra.
+                let title = id.contains("[") ? id : ModelCatalog.title(for: id, listed: app.listedModels)
+                choose(id, title: title, mayCostExtra: ModelCatalog.mayCostExtra(id, listed: app.listedModels))
                 return
             }
-            explanation = "That doesn't look like the name of a Claude model. Try a name such as Opus 5.5 or claude-opus-5-5."
+            explanation = "That doesn't look like the name of a Claude model. Try a name such as \(example.title) or \(example.id)."
         }
     }
 

@@ -34,12 +34,13 @@ struct ClaudeSettingsTab: View {
                 LabeledContent("Model") {
                     HStack(spacing: 8) {
                         Picker("Model", selection: modelSelection) {
-                            ForEach(modelOptions) { option in
-                                Text(option.mayCostExtra ? "\(option.title) (may use paid credits)" : option.title)
-                                    .tag(option.id)
-                            }
-                            if !modelOptions.contains(where: { $0.id == app.modelID }) {
+                            ForEach(modelOptions.filter { !$0.isEarlierVersion }, content: modelRow)
+                            if app.choiceInUse(among: modelOptions) == nil {
                                 Text(app.modelTitle).tag(app.modelID)
+                            }
+                            let earlier = modelOptions.filter(\.isEarlierVersion)
+                            if !earlier.isEmpty {
+                                Section("Earlier versions") { ForEach(earlier, content: modelRow) }
                             }
                         }
                         .labelsHidden()
@@ -77,10 +78,17 @@ struct ClaudeSettingsTab: View {
 
     private var modelOptions: [ModelOption] { ModelCatalog.choices(listed: app.listedModels, auto: app.autoModels) }
 
+    private func modelRow(_ option: ModelOption) -> some View {
+        Text(option.mayCostExtra ? "\(option.title) (may use paid credits)" : option.title)
+            .tag(option.id)
+    }
+
     private var claudeFootnote: String {
         var parts: [String] = []
         if app.modelID == ModelCatalog.autoID { parts.append(app.autoModels.summary + ".") }
-        if let skipped = app.autoSkippedTitle { parts.append("Claude turned down \(skipped), so Auto skips it for now.") }
+        if let skipped = app.autoSkippedTitle {
+            parts.append("Claude turned down \(skipped), so Auto skips \(app.autoSkippedTitles.count == 1 ? "it" : "them") for now.")
+        }
         parts.append(app.thinksLessOnQuickRequests
                      ? "Quick requests, like “open Safari”, get less thinking, so they’re done sooner."
                      : "Every request gets the Thinking level above.")
@@ -90,7 +98,8 @@ struct ClaudeSettingsTab: View {
     }
 
     private var modelSelection: Binding<String> {
-        Binding(get: { app.modelID }, set: { id in
+        // A name typed in, such as “claude-opus-5-6”, shows as the choice it stands for.
+        Binding(get: { app.choiceInUse(among: modelOptions)?.id ?? app.modelID }, set: { id in
             guard id != app.modelID, let option = modelOptions.first(where: { $0.id == id }) else { return }
             // A model that can cost extra is confirmed in a dialog first.
             DispatchQueue.main.async { actions.chooseModel(option) }

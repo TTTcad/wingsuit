@@ -126,6 +126,8 @@ final class AppState: ObservableObject {
     @Published var resolvedModel: String?
     /// The models Claude Code last said it offers.
     @Published private(set) var listedModels: [ListedModel]
+    /// Which of them the user has been told about, and still is to be; see AppState+Models.swift.
+    var modelNews: ModelNews
     /// The user asked to see the checklist although everything is set up, or
     /// has only just finished it.
     @Published private(set) var showsSetupOnRequest = false
@@ -329,6 +331,9 @@ final class AppState: ObservableObject {
     /// The row added for the request now being sent.
     private var requestRowID: UUID?
     var prewarmFailed = false
+    /// A newer Claude Code has come during a request. The one running carries on with the conversation,
+    /// but makes way once nothing is going on if it hasn't served a request after all.
+    private var newerClaudeCodeWaits = false
     private(set) var lastActivity = Date()
     /// What the running Claude Code is set to, and how it has answered. Nil while none runs.
     var claudeProcess: ClaudeProcessState?
@@ -447,6 +452,7 @@ final class AppState: ObservableObject {
         modelID = Self.startingModel(in: defaults, key: Keys.model)
         listedModels = defaults.data(forKey: Keys.listedModels)
             .flatMap { try? JSONDecoder().decode([ListedModel].self, from: $0) } ?? []
+        modelNews = Self.savedModelNews(in: defaults)
         effort = EffortLevel(rawValue: defaults.string(forKey: Keys.effort) ?? "") ?? .standard
         voiceLanguage = VoiceLanguage(rawValue: defaults.string(forKey: Keys.voiceLanguage) ?? "") ?? .system
         let mainHotKey = HotKeyChoice.choice(id: defaults.string(forKey: Keys.hotKey)) ?? HotKeyChoice.firstAvailable()
@@ -489,15 +495,27 @@ final class AppState: ObservableObject {
     /// The chat's width at the chosen size.
     var chatWidth: CGFloat { chatSize.width(standard: PanelMetrics.width) }
 
-    /// The model's name for the header: the exact one as far as it is known, e.g. "Sonnet 5.5".
+    /// The exact model Claude Code runs for the one chosen: the one it says it is using or, before it has said
+    /// so, the one it used the last time, unless its list tells what the name stands for now.
+    private var exactModel: String? {
+        if let resolvedModel { return resolvedModel }
+        guard ModelCatalog.entry(for: modelID, in: listedModels) == nil else { return nil }
+        return (defaults.dictionary(forKey: Keys.exactModels) as? [String: String])?[modelID]
+    }
+
+    /// The model's name for the header: the exact one as far as it is known, e.g. "Sonnet 5.6".
     var modelTitle: String {
         if modelID == ModelCatalog.autoID { return autoTitle }
-        if let resolvedModel { return ModelCatalog.displayName(forResolved: resolvedModel) }
-        let isListed = listedModels.contains { $0.value == modelID }
-        if !isListed, let exact = (defaults.dictionary(forKey: Keys.exactModels) as? [String: String])?[modelID] {
-            return ModelCatalog.displayName(forResolved: exact)
-        }
+        if let exactModel { return ModelCatalog.displayName(forResolved: exactModel) }
         return ModelCatalog.title(for: modelID, listed: listedModels)
+    }
+
+    /// Which of the choices in the menu and in Settings is the one in use; see `ModelCatalog.choice`. For a
+    /// name typed in that none of them goes by, it is the one Claude Code turns out to run for it, such as
+    /// the newest Opus in place of one that is gone. Nil if there is none: it then gets a line of its own,
+    /// with `modelTitle`.
+    func choiceInUse(among choices: [ModelOption]) -> ModelOption? {
+        ModelCatalog.choice(for: modelID, in: choices) ?? exactModel.flatMap { ModelCatalog.choice(for: $0, in: choices) }
     }
 
     static var version: String {
@@ -947,6 +965,7 @@ final class AppState: ObservableObject {
                                           systemPrompt: Prompts.system)
         try session.start(executable: cliPath, options: options, workingDirectory: AppPaths.sessionDirectory)
         sessionEpoch += 1
+        newerClaudeCodeWaits = false
         claudeProcess = ClaudeProcessState(settings: settings, readsBack: ClaudeLaunch.readsBack(version: setup.cliVersion))
         router.resetImageCount()
         conversationNotes.reset()
@@ -1014,8 +1033,10 @@ final class AppState: ObservableObject {
 
         case .modelsListed(let models):
             guard models != listedModels else { return }
+            let former = listedModels
             listedModels = models
             if let data = try? JSONEncoder().encode(models) { defaults.set(data, forKey: Keys.listedModels) }
+            noteNewModels(before: former)
 
         case .assistantText(let text):
             guard phase == .working else { return }
@@ -1154,8 +1175,11 @@ final class AppState: ObservableObject {
             // Go back to the model that worked before, rather than leave the user stuck.
             let fallback = defaults.string(forKey: Keys.lastGoodModel) ?? ModelCatalog.defaultID
             if fallback != modelID {
-                let refused = ModelCatalog.title(for: modelID, listed: listedModels)
+                let id = modelID
+                var refused = ModelCatalog.title(for: id, listed: listedModels)
                 changeModel(to: fallback)
+                // “opus[1m]”, with a larger memory, goes by the same title as the one without it.
+                if refused == modelTitle { refused = id }
                 message = "Claude can't use \(refused). It may not exist, or your plan may not include it. You're back on \(modelTitle)."
                 restarts = true
             }
@@ -2257,6 +2281,7 @@ final class AppState: ObservableObject {
         if Date().timeIntervalSince(lastClaudeCheck) > 60 { refreshClaudeSoon() }
         prewarmIfUseful()
         showUpdateNoteIfWaiting()
+        tellOfNewModelsIfWaiting()
     }
 
     /// Closing the bar also ends whatever the user was in the middle of in it.
@@ -2387,13 +2412,16 @@ final class AppState: ObservableObject {
         } else if !session.isAlive {
             prewarmFailed = false
             prewarmIfUseful()
+        } else if !mustRestart {
+            newerClaudeCodeWaits = true
         }
     }
 
-    func refreshClaudeSoon() {
+    /// Looks at Claude Code again. `askingVersion`: see `SetupChecker.refreshClaude`.
+    func refreshClaudeSoon(askingVersion: Bool = false) {
         lastClaudeCheck = Date()
         Task {
-            await self.setup.refreshClaude()
+            await self.setup.refreshClaude(askingVersion: askingVersion)
             self.setupMayHaveChanged()
             self.prewarmIfUseful()
         }
@@ -2447,9 +2475,15 @@ final class AppState: ObservableObject {
                 || Date().timeIntervalSince(barLastOpened) < 180
             if tick % (somebodyIsBusyWithIt ? 3 : 15) == 0 { refreshClaudeSoon() }
         }
-        if tick % 60 == 40, phase == .idle, voiceState == .off {
-            Task { await self.setup.updateClaudeCodeIfDue() }
+        // New Claude models come with a newer Claude Code: one that updates itself looks for one every few
+        // hours, and one put in place some other way, such as in Terminal, is noticed too.
+        lookForNewerClaudeCodeIfDue()
+        if tick % 60 == 40, setup.cliWasReplaced() { refreshClaudeSoon() }
+        if newerClaudeCodeWaits, phase == .idle {
+            newerClaudeCodeWaits = false
+            if session.isAlive, claudeProcess?.requests == 0 { restartForNewSettings() }
         }
+        tellOfNewModelsIfWaiting()
 
         let quietFor = Date().timeIntervalSince(lastActivity)
 
@@ -2725,6 +2759,11 @@ final class AppState: ObservableObject {
         // Never the keys of the main shortcut, here either.
         guard choice?.hasSameKeys(as: hotKey) != true else { return }
         selectionHotKey = choice
+    }
+
+    /// For snapshots: what Claude Code lists.
+    func setModelsForPreview(_ models: [ListedModel]) {
+        listedModels = models
     }
 
     func setStepProgressForPreview(_ progress: StepProgress?) {

@@ -62,6 +62,11 @@ final class TestHarness {
         try? Self.install(StandInClaude.source, at: URL(fileURLWithPath: cliPath))
     }
 
+    /// Another version, with the program found staying as it is: a small launcher, such as Volta's, never changes.
+    func setVersionBehindLauncher(_ version: String) {
+        put(version, into: "version")
+    }
+
     /// The models it says it offers from its next start. Nil brings back the usual ones.
     func setModels(_ models: JSONValue?) {
         put(models?.serializedString(), into: "models.json")
@@ -334,8 +339,15 @@ enum StandInClaude {
     models = {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
     for entry in offered:
         models[entry["value"].split("[")[0]] = entry["resolvedModel"]
+    # One that is gone: the newest runs in its place, and nothing is listed for it.
+    models.setdefault("claude-opus-4-1", models["opus"])
     asked_model = value_after("--model") or "unknown"
-    model = models.get(asked_model, asked_model)
+    # A larger memory makes no other model of it.
+    model = models.get(asked_model.split("[")[0], asked_model)
+    # What it was started on without knowing it is listed too, by that very name, whether there is such a model or not.
+    known = set(models) | set(name.split("[")[0] for name in models.values())
+    if value_after("--model") and asked_model.split("[")[0] not in known:
+        offered.append({"value": asked_model, "resolvedModel": asked_model, "displayName": asked_model, "description": "Custom model"})
     session_id = "stand-in-%d" % os.getpid()
     tools = ToolServer(value_after("--mcp-config"))
     if tools.process:

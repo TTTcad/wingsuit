@@ -83,64 +83,68 @@ struct AutoModels: Equatable {
     var quickTitle: String
     var fullTitle: String
 
-    /// Used while this Claude Code has not said which models it offers.
-    static let fallback = AutoModels(quick: "claude-haiku-5-5", full: "claude-sonnet-5-5",
-                                     quickTitle: "Haiku 5.5", fullTitle: "Sonnet 5.5")
+    /// Used while this Claude Code has not said which models it offers: the names of the two
+    /// families, which every Claude Code takes for the newest model of each that it knows.
+    static let fallback = AutoModels(quick: "haiku", full: "sonnet", quickTitle: "Haiku", fullTitle: "Sonnet")
 
     func model(for tier: AutoTier) -> String {
         tier == .quick ? quick : full
     }
 
-    /// For the model menu, e.g. “Quick requests use Haiku 5.5, the rest use Sonnet 5.5”.
+    /// For the model menu, e.g. “Quick requests use Haiku 5.5, the rest use Sonnet 5.6”.
     var detail: String {
         quick == full ? "Every request uses \(fullTitle)" : "Quick requests use \(quickTitle), the rest use \(fullTitle)"
     }
 
-    /// For Settings, e.g. “Auto: quick requests use Haiku 5.5, the rest use Sonnet 5.5”.
+    /// For Settings, e.g. “Auto: quick requests use Haiku 5.5, the rest use Sonnet 5.6”.
     var summary: String {
         quick == full ? "Auto: every request uses \(fullTitle)" : "Auto: quick requests use \(quickTitle), the rest use \(fullTitle)"
     }
 
-    /// Picks the newest Haiku and Sonnet from the models Claude Code offers, so Auto
-    /// follows new releases. A model that may be paid for with usage credits is never
-    /// picked, nor one in `refused`: one that Claude turned down before. Without a
-    /// Haiku to use, quick requests go to the Sonnet as well.
+    /// Picks a Haiku and a Sonnet from the models Claude Code offers: those it has the
+    /// families' names stand for, which follow new releases, or else the newest of the
+    /// others. A model that may be paid for with usage credits is never picked, nor one in
+    /// `refused`: one that Claude turned down before. Without a Haiku to use, quick requests
+    /// go to the Sonnet as well.
     static func pick(from listed: [ListedModel], avoiding refused: Set<String> = []) -> AutoModels {
         let full = newest("sonnet", in: listed, avoiding: refused) ?? (fallback.full, fallback.fullTitle)
         let quick: (id: String, title: String)
         if let found = newest("haiku", in: listed, avoiding: refused) {
             quick = found
-        } else if listed.isEmpty, !refused.contains(fallback.quick) {
-            quick = (fallback.quick, fallback.quickTitle)    // not known yet
+        } else if listed.isEmpty, !refused.contains(where: { familyAndVersion($0)?.family == fallback.quick }) {
+            // Not known yet. The family's name may well stand for a Haiku that was turned down.
+            quick = (fallback.quick, fallback.quickTitle)
         } else {
             quick = full
         }
         return AutoModels(quick: quick.id, full: full.id, quickTitle: quick.title, fullTitle: full.title)
     }
 
+    /// The models to use once Claude has turned `refused` down too, besides those in `earlier`. Nil if it
+    /// was the last Sonnet: the family's name, used without one, stands for a Sonnet turned down already.
+    static func pick(from listed: [ListedModel], avoiding earlier: Set<String>, andNow refused: String) -> AutoModels? {
+        let all = earlier.union([refused])
+        if familyAndVersion(refused)?.family == fallback.full, newest(fallback.full, in: listed, avoiding: all) == nil { return nil }
+        return pick(from: listed, avoiding: all)
+    }
+
     private static func newest(_ family: String, in listed: [ListedModel],
                                avoiding refused: Set<String>) -> (id: String, title: String)? {
         var best: (id: String, title: String, rank: [Int])?
         for model in listed {
-            // Names that stand for some other model, larger memories, and anything that may cost extra are left out.
-            guard !["default", "best", "opusplan", ModelCatalog.autoID].contains(model.value),
+            // Names that stand for some other model, ones Claude Code doesn't know (typed in, and perhaps made
+            // up), larger memories, and anything that may cost extra are left out.
+            guard ModelCatalog.isModel(model), ModelCatalog.isKnown(model),
                   !model.value.contains("["), !(model.resolvedModel ?? "").contains("["),
                   !(model.description + " " + model.displayName).lowercased().contains("usage credits") else { continue }
-            let resolved = model.resolvedModel.flatMap { ModelCatalog.isPlausibleModelID($0) ? $0 : nil }
-            let id = resolved ?? model.value
-            guard ModelCatalog.isPlausibleModelID(id), !refused.contains(id) else { continue }
-            // Which family and version: from the exact name if there is one, else from the names shown.
-            let names: [String] = [resolved, model.value, model.displayName,
-                                   model.description.components(separatedBy: "·").first].compactMap { $0 }
-            let parsed = names.compactMap(familyAndVersion)
-            guard parsed.first?.family == family else { continue }
-            let version = parsed.first { $0.family == family && !$0.version.isEmpty }?.version ?? []
-            // A bare family name with no version known stands for the newest one Claude Code knows.
-            let rank = version.isEmpty ? (id == family ? [Int.max] : [-1]) : version
+            let id = model.resolvedModel.flatMap { ModelCatalog.isPlausibleModelID($0) ? $0 : nil } ?? model.value
+            guard !refused.contains(where: { ModelCatalog.sameModel($0, id, listed: listed) }),
+                  let identity = ModelCatalog.identity(of: model), identity.family == family else { continue }
+            // Claude Code has the family's own name stand for the newest one to use. Another it lists by its
+            // exact name may be a trial, or typed in by the user and not part of their plan.
+            let rank = model.value == family ? [Int.max] : identity.version.isEmpty ? [-1] : identity.version
             if let best, !best.rank.lexicographicallyPrecedes(rank) { continue }
-            let title = version.isEmpty ? family.capitalized
-                : "\(family.capitalized) \(version.map(String.init).joined(separator: "."))"
-            best = (id, title, rank)
+            best = (id, ModelCatalog.title(family: family, version: identity.version), rank)
         }
         return best.map { ($0.id, $0.title) }
     }
@@ -189,13 +193,32 @@ extension ModelCatalog {
     /// Picks a model for each request: a quick one for quick requests, a stronger one for the rest.
     static let autoID = "auto"
 
+    /// The exact model a name stands for, as Claude Code lists it: “claude-haiku-5-5” for “haiku”.
+    /// The name itself if the list doesn't say.
+    static func exactName(_ name: String, listed: [ListedModel]) -> String {
+        listed.first { $0.value == name }?.resolvedModel ?? name
+    }
+
+    /// The other way round: the family's name, such as “haiku”, if Claude Code lists it as standing for the
+    /// model of that exact name. The name itself if not, as for an earlier version.
+    static func familyName(for exact: String, listed: [ListedModel]) -> String {
+        families.first { family in listed.contains { $0.value == family.id && $0.resolvedModel == exact } }?.id ?? exact
+    }
+
     /// Whether two names stand for the same model: the same name in other letters, or a name
     /// Claude Code lists and the exact model it stands for, such as “haiku” and “claude-haiku-5-5”.
     static func sameModel(_ first: String, _ second: String, listed: [ListedModel]) -> Bool {
-        func exact(_ name: String) -> String {
-            (listed.first { $0.value == name }?.resolvedModel ?? name).lowercased()
-        }
-        return first.lowercased() == second.lowercased() || exact(first) == exact(second)
+        first.lowercased() == second.lowercased()
+            || exactName(first, listed: listed).lowercased() == exactName(second, listed: listed).lowercased()
+    }
+
+    /// Whether `named`, the model Claude Code says it runs, is the one `asked` for: the same model,
+    /// or, for a family's name such as “haiku” that its list doesn't explain, any model of that
+    /// family, as the name stands for the one Claude Code has.
+    static func fits(_ named: String, asked: String, listed: [ListedModel]) -> Bool {
+        if sameModel(named, asked, listed: listed) { return true }
+        guard families.contains(where: { $0.id == asked }), exactName(asked, listed: listed) == asked else { return false }
+        return AutoModels.familyAndVersion(named)?.family == asked
     }
 
     /// The choices for the model menu: Auto, then the models themselves.
@@ -292,13 +315,25 @@ struct ClaudeProcessState: Equatable {
     var startUpTimedOut = false
 
     /// What to send so the next request runs with `wanted`. Records the conversation's tier, decided now.
-    mutating func changes(toward wanted: ClaudeSettings) -> [ClaudeSettingsChange] {
+    /// `listed` tells which exact model each name Claude Code lists stands for: one started on “sonnet”,
+    /// before the exact names were known, runs the newest Sonnet already.
+    mutating func changes(toward wanted: ClaudeSettings, listed: [ListedModel] = []) -> [ClaudeSettingsChange] {
         settings.tier = wanted.tier
         guard answersControls else { return [] }
         var changes: [ClaudeSettingsChange] = []
-        if wanted.model != settings.model, !refusedModels.contains(wanted.model) { changes.append(.model(wanted.model)) }
+        if !runs(wanted.model, listed: listed), !refuses(wanted.model, listed: listed) { changes.append(.model(wanted.model)) }
         if wanted.effort != settings.effort, !refusesEffort { changes.append(.effort(wanted.effort)) }
         return changes
+    }
+
+    /// Whether the next request runs on `model`.
+    func runs(_ model: String, listed: [ListedModel]) -> Bool {
+        ModelCatalog.fits(settings.model, asked: model, listed: listed) || ModelCatalog.fits(model, asked: settings.model, listed: listed)
+    }
+
+    /// Whether it has turned `model` down before.
+    func refuses(_ model: String, listed: [ListedModel]) -> Bool {
+        refusedModels.contains { ModelCatalog.sameModel($0, model, listed: listed) }
     }
 
     /// Takes in the answers to `changes`, in the same order; nil where none came in time.
@@ -321,11 +356,11 @@ struct ClaudeProcessState: Equatable {
             // switch: one it says failed can have gone through all the same.
             if answer.succeeded {
                 settings.model = model
-            } else if let named = answer.model, ModelCatalog.sameModel(named, model, listed: listed) {
+            } else if let named = answer.model, ModelCatalog.fits(named, asked: model, listed: listed) {
                 settings.model = model
             } else {
                 refusedModels.insert(model)
-                if let named = answer.model, !ModelCatalog.sameModel(named, settings.model, listed: listed) {
+                if let named = answer.model, !ModelCatalog.fits(named, asked: settings.model, listed: listed) {
                     settings.model = named    // on yet another model
                 }
             }
@@ -358,8 +393,8 @@ struct ClaudeProcessState: Equatable {
             }
             if let level = EffortLevel(rawValue: said) { settings.effort = level }
         }
-        // Only Auto switches models, and its names are exact ones, like those Claude Code reads back.
-        if settings.tier != nil, let said = answer.model, !ModelCatalog.sameModel(said, settings.model, listed: listed) {
+        // Only Auto switches models. Claude Code reads back an exact name, also after a family's.
+        if settings.tier != nil, let said = answer.model, !ModelCatalog.fits(said, asked: settings.model, listed: listed) {
             surprises.append("it runs \(said)")
             settings.model = said
         }

@@ -91,6 +91,7 @@ final class SelfTest {
         await runGroup("chat") { await self.testChat() }
         await runGroup("attachments") { await self.testAttachments() }
         await runGroup("chatfixes") { await self.testChatFixes() }
+        await runGroup("models") { await self.testModels() }
         await runGroup("menus") { await self.testMenus() }
         await runGroup("failures") { await self.testFailures() }
         await runGroup("account") { await self.testAccountChanges() }

@@ -2,7 +2,7 @@
 # Runs the built app's self-test in safe mode: nothing is captured from the
 # screen and no clicks or keys are sent. Parts that do not depend on each other
 # run side by side. The "panel", "voice", "listening", "wake", "chat", "attachments", "chatfixes", "memory",
-# "history", "requests" and "voicefix" groups take the keyboard or show the chat, so they go one after the other, in one part.
+# "history", "requests", "voicefix" and "models" groups take the keyboard or show the chat, so they go one after the other, in one part.
 #
 #   ./Scripts/selftest.sh                    every group
 #   ./Scripts/selftest.sh flows voice,menus  only these, as two parts
@@ -14,7 +14,7 @@ binary="$PWD/build/Wingsuit.app/Contents/MacOS/Wingsuit"
 results="$(mktemp -d)"
 parts=("$@")
 if [[ ${#parts} -eq 0 ]]; then
-  parts=("basics,keyboard,input,bridge" "panel,voice,listening,wake,chat,attachments,chatfixes,memory,history,requests,voicefix" "circles,steps,presence" "flows" "failures" "account,menus,settings,tabs,ux,quitting,updates" "endurance" "rehearsal" "clicks,acting" "claude" "together")
+  parts=("basics,keyboard,input,bridge" "panel,voice,listening,wake,chat,attachments,chatfixes,memory,history,requests,voicefix,models" "circles,steps,presence" "flows" "failures" "account,menus,settings,tabs,ux,quitting,updates" "endurance" "rehearsal" "clicks,acting" "claude" "together")
 fi
 for part in "${parts[@]}"; do
   "$binary" --self-test "$results/$part.json" --only "$part" ${=EXTRA:-} >"$results/$part.log" 2>&1 &

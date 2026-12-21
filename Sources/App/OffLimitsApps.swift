@@ -47,9 +47,18 @@ struct AppLookup {
     var anyRunning: ([String]) -> Bool
     /// Asks the user to pick an app, starting in the Applications folder.
     var chooseApp: (@escaping (AppIdentity?) -> Void) -> Void
-    /// The windows on the screen, front to back, without those nobody can see. Only their
-    /// number, process and frame are filled in: no names, no titles.
+    /// The windows on the screen, front to back, without those nobody can see. Only their number, process, frame and
+    /// layer are filled in: no names, no titles. Not for what a click reaches, which their frames don't tell: that is
+    /// `windows(at:)`, which goes by them only in a test that makes them up.
     var windowsInFront: () -> [WindowFacts] = { [] }
+    /// The windows that a press at a point would meet on this Mac, front to back: any of Wingsuit's own, then the
+    /// one of another app that takes it. Only their number, process and frame are filled in: no names, no titles.
+    var windowsAtPoint: ((CGPoint) -> [WindowFacts])?
+
+    /// See `windowsAtPoint`.
+    func windows(at point: CGPoint) -> [WindowFacts] {
+        windowsAtPoint?(point) ?? windowsInFront().filter { $0.frame.contains(point) }
+    }
 
     /// Used instead of the real answers while set.
     static var override: AppLookup?
@@ -86,8 +95,33 @@ struct AppLookup {
             NSWorkspace.shared.runningApplications.contains { OffLimits.contains(list, $0.bundleIdentifier) }
         },
         chooseApp: { done in LiveApps.choose(done) },
-        windowsInFront: { LiveApps.windowsInFront() }
+        windowsInFront: { LiveApps.windowsInFront() },
+        windowsAtPoint: { PressedWindows.live(at: $0) }
     )
+}
+
+extension PressedWindows {
+    /// The windows that a press at a point of this Mac's screen would meet.
+    ///
+    /// macOS itself says which window takes a press (`NSWindow.windowNumber(at:belowWindowWithWindowNumber:)`).
+    /// Their frames don't tell: a window can let presses through, or be see-through at that spot. Notification
+    /// Centre has one over the whole screen while a notification shows, and other apps draw over the screen too.
+    @MainActor
+    static func live(at point: CGPoint, me: Int32 = getpid()) -> [WindowFacts] {
+        let spot = Displays.appKitRect(fromGlobal: CGRect(origin: point, size: .zero)).origin
+        let desktop = Int(CGWindowLevelForKey(.desktopIconWindow))
+        return met(me: me) { above in
+            let number = NSWindow.windowNumber(at: spot, belowWindowWithWindowNumber: above.map { Int($0) } ?? 0)
+            guard number > 0, let id = CGWindowID(exactly: number),
+                  let window = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+                  let pid = window[kCGWindowOwnerPID as String] as? Int32,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            let layer = window[kCGWindowLayer as String] as? Int ?? 0
+            // The desktop itself, with its icons and its picture, is no app's window.
+            return layer > desktop ? WindowFacts(windowID: id, bundleID: nil, appName: "", processID: pid, frame: frame, layer: layer) : nil
+        }
+    }
 }
 
 /// The real answers.
@@ -134,35 +168,24 @@ private enum LiveApps {
         return names
     }
 
-    /// The window in front at a point. The menu bar belongs to the app in front, and an
+    /// The app that a press at a point would reach. The menu bar belongs to the app in front, and an
     /// icon in the Dock to the app it opens.
     static func app(at point: CGPoint) -> AppIdentity? {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return nil }
-        let me = ProcessInfo.processInfo.processIdentifier
-        let menuBarLayer = Int(CGWindowLevelForKey(.mainMenuWindow))
-        for window in windows {
-            guard let pid = window[kCGWindowOwnerPID as String] as? Int32, pid != me,
-                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds), frame.contains(point) else { continue }
-            let layer = window[kCGWindowLayer as String] as? Int ?? 0
-            let owner = NSRunningApplication(processIdentifier: pid)
-            if layer == menuBarLayer, owner?.bundleIdentifier == nil {
-                return NSWorkspace.shared.frontmostApplication.flatMap(identity)
-            }
-            // Clicking an icon in the Dock brings its app forward, or opens it.
-            if owner?.bundleIdentifier == dockBundleID, let app = dockItemApp(at: point, dock: pid) {
-                return app
-            }
-            return owner.flatMap(identity)
+        guard let window = PressedWindows.live(at: point).last, window.processID != getpid() else { return nil }
+        let owner = NSRunningApplication(processIdentifier: window.processID)
+        if window.layer == Int(CGWindowLevelForKey(.mainMenuWindow)), owner?.bundleIdentifier == nil {
+            return NSWorkspace.shared.frontmostApplication.flatMap(identity)
         }
-        return nil
+        // Clicking an icon in the Dock brings its app forward, or opens it.
+        if owner?.bundleIdentifier == dockBundleID, let app = dockItemApp(at: point, dock: window.processID) {
+            return app
+        }
+        return owner.flatMap(identity)
     }
 
     private static let dockBundleID = "com.apple.dock"
 
-    /// The windows on the screen, front to back, by number, process and frame.
+    /// The windows on the screen, front to back, by number, process, frame and layer.
     static func windowsInFront() -> [WindowFacts] {
         guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return [] }

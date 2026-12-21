@@ -219,3 +219,19 @@ enum OwnWindows {
         return false
     }
 }
+
+/// The windows a press meets on its way down to the one that takes it.
+enum PressedWindows {
+    /// The windows met, front to back: Wingsuit's own (`me`), as some step aside for Claude's clicks, down to the
+    /// first of another app.
+    /// - Parameter next: the window that would take a press below the window with this number, or in front of all of
+    ///   them for nil; nil if there is none.
+    static func met(me: Int32, next: (UInt32?) -> WindowFacts?) -> [WindowFacts] {
+        var met: [WindowFacts] = []
+        while let window = next(met.last?.windowID), !met.contains(where: { $0.windowID == window.windowID }) {
+            met.append(window)
+            if window.processID != me { break }
+        }
+        return met
+    }
+}

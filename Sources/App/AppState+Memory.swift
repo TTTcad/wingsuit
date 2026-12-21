@@ -21,7 +21,7 @@ extension AppState {
     func ownWindowCovers(_ point: CGPoint) -> Bool {
         var passThrough = Set(NSApp.windows.filter(\.ignoresMouseEvents).compactMap { UInt32(exactly: $0.windowNumber) })
         if let bar = panel.flatMap({ UInt32(exactly: $0.windowNumber) }) { passThrough.insert(bar) }
-        return OwnWindows.cover(point, windows: AppLookup.current.windowsInFront(), me: getpid(), passThrough: passThrough)
+        return OwnWindows.cover(point, windows: AppLookup.current.windows(at: point), me: getpid(), passThrough: passThrough)
     }
 
     /// The message with what Claude has not heard yet in this conversation about its memory

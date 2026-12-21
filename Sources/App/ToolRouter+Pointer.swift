@@ -71,9 +71,9 @@ extension ToolRouter {
     /// The window in front at each spot, leaving out Wingsuit's own, such as its chat and the overlay.
     func windowsInFront(at spots: [CGPoint]) -> [SpotsLook.Window?] {
         let me = ProcessInfo.processInfo.processIdentifier
-        let windows = AppLookup.current.windowsInFront().filter { $0.processID != me }
+        let lookup = AppLookup.current
         return spots.map { spot in
-            windows.first { $0.frame.contains(spot) }.map { SpotsLook.Window(number: $0.windowID, frame: $0.frame) }
+            lookup.windows(at: spot).first { $0.processID != me }.map { SpotsLook.Window(number: $0.windowID, frame: $0.frame) }
         }
     }
 

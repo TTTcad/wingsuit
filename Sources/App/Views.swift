@@ -1,0 +1,1186 @@
+import SwiftUI
+
+// The floating bar's interface.
+
+// MARK: - Shared styling
+
+enum Ink {
+    /// Laid over the blurred window background. The blur alone takes on the
+    /// brightness of whatever is behind the bar; this keeps the bar dark, and
+    /// its text easy to read, over a white window as well as a dark one.
+    static let panelTint = Color(red: 0.07, green: 0.075, blue: 0.095).opacity(0.66)
+    static let primary = Color.white.opacity(0.94)
+    static let secondary = Color.white.opacity(0.62)
+    static let tertiary = Color.white.opacity(0.40)
+    static let hairline = Color.white.opacity(0.09)
+    static let field = Color.white.opacity(0.08)
+    static let raised = Color.white.opacity(0.12)
+}
+
+struct LogoMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(LogoGeometry.path(in: rect))
+    }
+}
+
+/// A capsule button. `primary` is the one the user is most likely to want.
+struct PillButtonStyle: ButtonStyle {
+    enum Kind { case primary, secondary }
+    var kind: Kind = .secondary
+
+    func makeBody(configuration: Configuration) -> some View {
+        PillBody(configuration: configuration, kind: kind)
+    }
+
+    private struct PillBody: View {
+        let configuration: ButtonStyleConfiguration
+        let kind: Kind
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accent) private var accent
+        @LocalState private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(kind == .primary ? 1 : 0.92))
+                .lineLimit(1)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6.5)
+                .background(
+                    Capsule().fill(kind == .primary
+                        ? AnyShapeStyle(accent.gradient)
+                        : AnyShapeStyle(Color.white.opacity(hovering ? 0.18 : 0.12)))
+                )
+                .brightness(kind == .primary && hovering ? 0.06 : 0)
+                .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+                .contentShape(Capsule())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// A small round button holding one symbol.
+struct IconButton: View {
+    let symbol: String
+    let help: String
+    var size: CGFloat = 26
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+    @LocalState private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(hovering ? 0.95 : 0.62))
+                .frame(width: size, height: size)
+                .background(Circle().fill(Color.white.opacity(hovering ? 0.14 : 0)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.3)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// A key name drawn like a key, e.g. "esc".
+struct KeyCap: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .medium, design: .rounded))
+            .foregroundStyle(Color.white.opacity(0.6))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.12)))
+    }
+}
+
+/// The keys of a shortcut, drawn side by side.
+struct ShortcutKeys: View {
+    let choice: HotKeyChoice
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(choice.keys, id: \.name) { key in
+                KeyCap(text: key.cap)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(choice.spokenName)
+    }
+}
+
+/// Three dots that pulse in turn while Claude is busy.
+///
+/// Their size follows the clock rather than a repeating animation. A repeating
+/// animation also catches any change of position that happens while it starts,
+/// and would then move the dots back and forth for ever.
+struct ActivityDots: View {
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { index in
+                    let level = Self.level(at: time, index: index)
+                    Circle()
+                        .fill(accent.gradient)
+                        .frame(width: 6, height: 6)
+                        .scaleEffect(0.55 + 0.45 * level)
+                        .opacity(0.35 + 0.65 * level)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// A wave that travels along the dots: 0 at rest, 1 at its peak.
+    static func level(at time: TimeInterval, index: Int) -> Double {
+        let phase = time / 1.2 - Double(index) * 0.18
+        return 0.5 - 0.5 * cos(2 * Double.pi * phase)
+    }
+}
+
+/// Lays children out in rows, wrapping to a new row when one is full.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let rows = arrange(subviews: subviews, width: width)
+        let height = rows.last.map { $0.y + $0.height } ?? 0
+        let widest = rows.map(\.width).max() ?? 0
+        return CGSize(width: proposal.width ?? widest, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for row in arrange(subviews: subviews, width: bounds.width) {
+            var x = bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: bounds.minY + row.y), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+        }
+    }
+
+    private struct Row {
+        var indices: [Int] = []
+        var y: CGFloat = 0
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func arrange(subviews: Subviews, width: CGFloat) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let needed = current.indices.isEmpty ? size.width : current.width + spacing + size.width
+            if !current.indices.isEmpty, needed > width {
+                rows.append(current)
+                current = Row(y: current.y + current.height + spacing)
+                current.indices = [index]
+                current.width = size.width
+                current.height = size.height
+            } else {
+                current.indices.append(index)
+                current.width = needed
+                current.height = max(current.height, size.height)
+            }
+        }
+        if !current.indices.isEmpty { rows.append(current) }
+        return rows
+    }
+}
+
+// MARK: - The bar
+
+struct PanelRootView: View {
+    @ObservedObject var app: AppState
+    @ObservedObject var setup: SetupChecker
+    /// Opens the settings menus; supplied by the app.
+    var menus: MenuActions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HeaderView(app: app, menus: menus)
+            Rectangle().fill(Ink.hairline).frame(height: 1)
+
+            if app.showsChecklist {
+                SetupChecklistView(app: app, setup: setup)
+            } else {
+                if app.items.isEmpty {
+                    WelcomeView(app: app)
+                } else {
+                    TranscriptView(items: app.items)
+                }
+                FooterView(app: app)
+            }
+        }
+        .frame(width: PanelMetrics.width)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Ink.panelTint)
+        .clipShape(RoundedRectangle(cornerRadius: PanelMetrics.cornerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: PanelMetrics.cornerRadius)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .background(
+            GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in
+                    app.contentHeightChanged(height)
+                }
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .environment(\.colorScheme, .dark)
+        .environment(\.accent, app.accent)
+    }
+}
+
+/// The menus that are built in AppKit and opened from buttons in the bar.
+struct MenuActions {
+    var showModelMenu: () -> Void = {}
+    var showMainMenu: () -> Void = {}
+}
+
+// MARK: Header
+
+struct HeaderView: View {
+    @ObservedObject var app: AppState
+    var menus: MenuActions
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LogoMark()
+                .fill(accent.gradient)
+                .frame(width: 19, height: 19)
+                .accessibilityHidden(true)
+            Text("Wingsuit")
+                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(Ink.primary)
+                .padding(.leading, 2)
+
+            Spacer(minLength: 8)
+
+            ModelPill(title: app.modelTitle, action: menus.showModelMenu)
+                .disabled(app.isBusy)
+                .padding(.trailing, 2)
+            IconButton(symbol: "square.and.pencil", help: "New conversation") {
+                app.startNewConversation()
+            }
+            .disabled(app.isBusy || app.items.isEmpty)
+            IconButton(symbol: "ellipsis", help: "More", action: menus.showMainMenu)
+            IconButton(symbol: "xmark", help: "Hide Wingsuit") {
+                app.hidePanel()
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .frame(height: 44)
+        .background(DragHandle(controller: { [weak app] in app?.panel }))
+    }
+}
+
+struct ModelPill: View {
+    let title: String
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+    @LocalState private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .opacity(0.7)
+            }
+            .foregroundStyle(Color.white.opacity(hovering ? 0.95 : 0.72))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(Capsule().fill(Color.white.opacity(hovering ? 0.16 : 0.09)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.5)
+        .onHover { hovering = $0 }
+        .help("Choose which Claude model to use")
+        .accessibilityLabel("Model: \(title)")
+    }
+}
+
+// MARK: Welcome
+
+struct Suggestion: Identifiable {
+    let id = UUID()
+    let text: String
+    let symbol: String
+    /// Nil keeps whichever mode is selected.
+    let mode: AssistMode?
+
+    static let all: [Suggestion] = [
+        Suggestion(text: "What's on my screen?", symbol: "eye", mode: nil),
+        Suggestion(text: "Open my Downloads folder", symbol: "cursorarrow.click.2", mode: .act),
+        Suggestion(text: "Show me how to turn on Dark Mode", symbol: "scope", mode: .guide),
+        Suggestion(text: "Find a banana bread recipe", symbol: "cursorarrow.click.2", mode: .act),
+    ]
+}
+
+struct WelcomeView: View {
+    @ObservedObject var app: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("What should Claude do?")
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Ink.primary)
+                Text("Claude can see your screen. It can do things for you, or show you where to click.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Ink.secondary)
+            }
+            FlowLayout(spacing: 7) {
+                ForEach(Suggestion.all) { suggestion in
+                    SuggestionChip(suggestion: suggestion) {
+                        if let mode = suggestion.mode { app.mode = mode }
+                        app.send(suggestion.text, mode: app.mode)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 2)
+    }
+}
+
+struct SuggestionChip: View {
+    let suggestion: Suggestion
+    let action: () -> Void
+    @Environment(\.accent) private var accent
+    @LocalState private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: suggestion.symbol)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(accent.start)
+                Text(suggestion.text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color.white.opacity(hovering ? 0.98 : 0.82))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6.5)
+            .background(Capsule(style: .circular).fill(Color.white.opacity(hovering ? 0.14 : 0.07)))
+            .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+// MARK: Conversation
+
+struct TranscriptView: View {
+    let items: [TranscriptItem]
+    @LocalState private var contentHeight: CGFloat = 40
+
+    static let maximumHeight: CGFloat = 290
+    private static let bottomID = "bottom"
+
+    /// When there is more conversation than fits, rows fade out under the
+    /// header instead of being cut off sharply.
+    private var topFade: some View {
+        let scrolls = contentHeight > Self.maximumHeight
+        return VStack(spacing: 0) {
+            LinearGradient(colors: [.black.opacity(scrolls ? 0 : 1), .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: 16)
+            Color.black
+        }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(items) { item in
+                        TranscriptRow(item: item)
+                    }
+                    Color.clear.frame(height: 1).id(Self.bottomID)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 4)
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear.onChange(of: geometry.size.height, initial: true) { _, height in
+                            contentHeight = height
+                        }
+                    }
+                )
+            }
+            .frame(height: min(max(contentHeight, 24), Self.maximumHeight))
+            .mask(topFade)
+            .onChange(of: items.last?.id) { _, _ in
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+            .onChange(of: contentHeight) { _, _ in
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+            .onAppear {
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+        }
+    }
+}
+
+struct TranscriptRow: View {
+    let item: TranscriptItem
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        switch item.kind {
+        case .user(let text):
+            HStack {
+                Spacer(minLength: 70)
+                Text(text)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.white)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7.5)
+                    .background(RoundedRectangle(cornerRadius: 15).fill(accent.gradient).opacity(0.92))
+            }
+
+        case .assistant(let text):
+            HStack(alignment: .top, spacing: 9) {
+                LogoMark()
+                    .fill(accent.gradient)
+                    .frame(width: 13, height: 13)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.white.opacity(0.09)))
+                    .accessibilityHidden(true)
+                Text(text)
+                    .font(.system(size: 13.5))
+                    .lineSpacing(2)
+                    .foregroundStyle(Ink.primary)
+                    .textSelection(.enabled)
+                    .padding(.top, 2.5)
+                Spacer(minLength: 24)
+            }
+
+        case .action(let title, let symbol, let state):
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Ink.secondary)
+                    .frame(width: 22, height: 20)
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(state == .stopped ? Ink.tertiary : Ink.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                switch state {
+                case .running:
+                    EmptyView()    // the bar below shows that Claude is busy
+                case .done:
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(Palette.success.opacity(0.85))
+                        .accessibilityLabel("Done")
+                case .failed:
+                    Text("didn't work")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Palette.warning.opacity(0.9))
+                        .fixedSize()
+                        .help("This step didn't work, so Claude looks for another way.")
+                case .stopped:
+                    Text("stopped")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Ink.tertiary)
+                        .fixedSize()
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, -2)
+
+        case .approval(let action, let answer):
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: answer == .allowed ? "checkmark.circle.fill" : "hand.raised.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(answer == .allowed ? Palette.success : Palette.warning)
+                    .frame(width: 22, height: 17)
+                Text(Self.approvalText(action, answer))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+
+        case .note(let text):
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(Ink.tertiary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 1)
+
+        case .problem(let text):
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.danger)
+                    .padding(.top, 1.5)
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Ink.primary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Palette.danger.opacity(0.13)))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.danger.opacity(0.30), lineWidth: 1))
+
+        case .divider(let text):
+            HStack(spacing: 10) {
+                Rectangle().fill(Ink.hairline).frame(height: 1)
+                Text(text)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Ink.tertiary)
+                    .fixedSize()
+                Rectangle().fill(Ink.hairline).frame(height: 1)
+            }
+            .padding(.vertical, 3)
+        }
+    }
+
+    private static func approvalText(_ action: String, _ answer: ApprovalAnswer) -> String {
+        switch answer {
+        case .allowed: return "You allowed: \(action)"
+        case .denied: return "You didn't allow: \(action)"
+        case .noAnswer: return "No answer for \(AppState.minutesToAnswerApproval) minutes, so Claude didn't: \(action)"
+        case .cancelled: return action
+        }
+    }
+}
+
+// MARK: Footer: the composer, or what replaces it while Claude works
+
+struct FooterView: View {
+    @ObservedObject var app: AppState
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let approval = app.approval {
+                ApprovalCard(request: approval, canBeAllowed: app.approvalCanBeAllowed) { app.answerApproval($0) }
+            } else if app.isBusy {
+                WorkingBar(app: app)
+            } else {
+                HStack(spacing: 8) {
+                    ModeSwitch(mode: $app.mode)
+                    Spacer(minLength: 0)
+                    if app.hasHighlights {
+                        Button("Hide Circles") { app.dismissHighlights() }
+                            .buttonStyle(PillButtonStyle())
+                    }
+                    if app.offersNextStep {
+                        Button("Next Step") { app.nextStep() }
+                            .buttonStyle(PillButtonStyle(kind: .primary))
+                    }
+                }
+                ComposerView(app: app)
+                footnote
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 13)
+    }
+
+    /// One quiet line under the text field: whatever is most useful to know right now.
+    @ViewBuilder
+    private var footnote: some View {
+        if app.voiceState == .listening {
+            HStack(spacing: 5) {
+                Text(app.pushToTalkActive ? "Let go to send, or press" : "Pause to send, or press")
+                KeyCap(text: "esc")
+                Text("to cancel.")
+            }
+            .modifier(Footnote())
+        } else if app.voiceState == .finishing {
+            Text("One moment…")
+                .modifier(Footnote())
+        } else if let hint = app.hint {
+            HStack(spacing: 10) {
+                Text(hint.text)
+                    .modifier(Footnote(isWarning: true, fillsWidth: hint.action == nil))
+                if hint.action != nil {
+                    Button("Open Settings") { app.followHint() }
+                        .buttonStyle(PillButtonStyle())
+                }
+            }
+            .frame(maxWidth: .infinity)
+        } else if !app.hotKeyWorks {
+            Text("Another app is using \(app.hotKey.spokenName). Pick a different shortcut in Settings, in the ⋯ menu.")
+                .modifier(Footnote(isWarning: true))
+        } else if app.offersNextStep {
+            Text(app.isCheckingStep ? "Checking whether you've done this step…"
+                 : app.isWatchingStep ? "Do the step and Wingsuit moves on by itself, or press Next Step."
+                 : app.hasHighlights && app.clickFinishesStep
+                 ? "Click the circled spot and Claude shows the next step, or press Next Step when you've done it."
+                 : "Press Next Step when you've done it.")
+                .modifier(Footnote())
+        } else if app.items.isEmpty {
+            HStack(spacing: 5) {
+                Text("Press")
+                ShortcutKeys(choice: app.hotKey)
+                Text("anywhere to open Wingsuit. Hold it to talk.")
+            }
+            .modifier(Footnote())
+        }
+    }
+}
+
+private struct Footnote: ViewModifier {
+    var isWarning = false
+    var fillsWidth = true
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 11.5))
+            .foregroundStyle(isWarning ? Palette.warning.opacity(0.95) : Color.white.opacity(0.5))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: fillsWidth ? .infinity : nil)
+    }
+}
+
+struct ModeSwitch: View {
+    @Binding var mode: AssistMode
+
+    var body: some View {
+        HStack(spacing: 2) {
+            segment(.act, title: "Do it for me", symbol: "cursorarrow.click.2",
+                    help: "Claude clicks and types on your Mac to get it done.")
+            segment(.guide, title: "Show me how", symbol: "scope",
+                    help: "Claude circles where to click, and you do it yourself.")
+        }
+        .padding(2.5)
+        .background(Capsule().fill(Color.white.opacity(0.07)))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("How Claude helps")
+    }
+
+    private func segment(_ value: AssistMode, title: String, symbol: String, help: String) -> some View {
+        let selected = mode == value
+        return Button {
+            mode = value
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+            }
+            .foregroundStyle(Color.white.opacity(selected ? 0.96 : 0.52))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.white.opacity(selected ? 0.16 : 0)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct ComposerView: View {
+    @ObservedObject var app: AppState
+    @Environment(\.accent) private var accent
+
+    private var placeholder: String {
+        switch app.voiceState {
+        case .starting: return "Getting the microphone ready…"
+        case .listening: return "Listening…"
+        case .finishing: return "One moment…"
+        case .off: return app.mode == .act ? "Ask Claude to do something…" : "Ask Claude to show you how…"
+        }
+    }
+
+    private var canSend: Bool { !app.draft.trimmed.isEmpty }
+    private var listening: Bool { app.voiceState != .off }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 7) {
+            ComposerField(text: $app.draft, placeholder: placeholder, isEnabled: !listening,
+                          onSubmit: { app.submitDraft() },
+                          onEnabled: { [weak app] in app?.panel?.focusComposer() },
+                          register: { [weak app] field in app?.panel?.composerField = field })
+                .padding(.vertical, 6.5)
+
+            Button {
+                app.toggleVoice()
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(listening ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.white.opacity(0.10)))
+                    if app.voiceState == .listening {
+                        Circle()
+                            .stroke(accent.start.opacity(0.55), lineWidth: 2)
+                            .scaleEffect(1.06 + CGFloat(app.voiceLevel) * 0.2)
+                            .animation(.easeOut(duration: 0.12), value: app.voiceLevel)
+                    }
+                    Image(systemName: listening ? "waveform" : "mic.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(listening ? 1 : 0.78))
+                }
+                .frame(width: 30, height: 30)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(listening ? "Stop listening and send" : "Talk to Claude")
+            .accessibilityLabel(listening ? "Stop listening and send" : "Talk to Claude")
+
+            if listening {
+                IconButton(symbol: "xmark", help: "Cancel", size: 30) { app.cancelVoice() }
+            } else {
+                sendButton
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 5.5)
+        .background(RoundedRectangle(cornerRadius: 21, style: .circular).fill(Ink.field))
+        .overlay(
+            RoundedRectangle(cornerRadius: 21, style: .circular)
+                .strokeBorder(listening ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.white.opacity(0.11)),
+                              lineWidth: listening ? 1.5 : 1)
+        )
+    }
+
+    private var sendButton: some View {
+        Button {
+            app.submitDraft()
+        } label: {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color.white.opacity(canSend ? 1 : 0.35))
+                .frame(width: 30, height: 30)
+                .background(
+                    Circle().fill(canSend ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.white.opacity(0.10)))
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+        .help("Send")
+        .accessibilityLabel("Send")
+    }
+}
+
+struct WorkingBar: View {
+    @ObservedObject var app: AppState
+
+    var body: some View {
+        HStack(spacing: 11) {
+            ActivityDots()
+            Text(app.statusLine.isEmpty ? "Working…" : app.statusLine)
+                .font(.system(size: 13.5))
+                .foregroundStyle(Ink.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            Button {
+                app.stop()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "stop.fill").font(.system(size: 9))
+                    Text("Stop")
+                    KeyCap(text: "esc")
+                }
+            }
+            .buttonStyle(PillButtonStyle())
+            .disabled(app.phase == .stopping)
+            .help("Stop what Claude is doing")
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .frame(height: 46)
+        .background(RoundedRectangle(cornerRadius: 23, style: .circular).fill(Ink.field))
+        .overlay(RoundedRectangle(cornerRadius: 23, style: .circular).strokeBorder(Color.white.opacity(0.11), lineWidth: 1))
+    }
+}
+
+struct ApprovalCard: View {
+    let request: ApprovalRequest
+    let canBeAllowed: Bool
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(alignment: .top, spacing: 11) {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Palette.warning)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Claude needs your OK to continue")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Palette.warning)
+                    Text(request.action)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    KeyCap(text: "esc")
+                    Text("stops everything")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Ink.tertiary)
+                }
+                .padding(.leading, 26)
+                Spacer(minLength: 0)
+                Button("Don't Allow") { answer(false) }
+                    .buttonStyle(PillButtonStyle())
+                Button("Allow") { answer(true) }
+                    .buttonStyle(PillButtonStyle(kind: .primary))
+                    .disabled(!canBeAllowed)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Palette.warning.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.warning.opacity(0.38), lineWidth: 1))
+    }
+}
+
+// MARK: - First-run checklist
+
+struct SetupChecklistView: View {
+    @ObservedObject var app: AppState
+    @ObservedObject var setup: SetupChecker
+    @Environment(\.accent) private var accent
+
+    private enum Step: Int { case claudeCode, signIn, screen, control }
+
+    /// The steps that still need the user. The button of the first one is the bright one.
+    private var missingSteps: [Step] {
+        var steps: [Step] = []
+        if !setup.hasCLI || setup.needsUpdate { steps.append(.claudeCode) }
+        if !setup.signInSatisfied { steps.append(.signIn) }
+        if !setup.canSeeScreen { steps.append(.screen) }
+        if !setup.canControl { steps.append(.control) }
+        return steps
+    }
+    private var nextStep: Step? { missingSteps.first }
+
+    private var heading: (title: String, detail: String) {
+        if setup.isReady { return ("You're all set", "Everything Wingsuit needs is turned on.") }
+        if missingSteps.count == 1 { return ("One more step", "Then Claude can start helping.") }
+        return ("Let's get you set up", "A few quick steps, and you only do them once.")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(heading.title)
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Ink.primary)
+                Text(heading.detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Ink.secondary)
+            }
+
+            VStack(spacing: 0) {
+                claudeCodeRow
+                rowDivider
+                signInRow
+                rowDivider
+                screenRow
+                rowDivider
+                controlRow
+                rowDivider
+                voiceRow
+            }
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.055)))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+
+            if setup.hasCLI, !setup.cliUpdatesItself, !setup.isOutdated {
+                updateTip
+            }
+
+            if setup.isReady {
+                HStack {
+                    Spacer()
+                    Button("Done") { app.finishSetup() }
+                        .buttonStyle(PillButtonStyle(kind: .primary))
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 16)
+    }
+
+    private var rowDivider: some View {
+        Rectangle().fill(Ink.hairline).frame(height: 1).padding(.leading, 46)
+    }
+
+    // MARK: Rows
+
+    @ViewBuilder
+    private var claudeCodeRow: some View {
+        if !setup.hasCheckedCLI {
+            SetupRow(number: 1, state: .checking, title: "Claude Code",
+                     detail: "Looking for Claude Code on this Mac…")
+        } else if !setup.hasCLI {
+            SetupRow(number: 1, state: .needed, title: "Install Claude Code",
+                     detail: "Wingsuit talks to Claude through Claude Code, Anthropic's own program, which comes with paid Claude plans. Install it, then come back here.",
+                     buttonTitle: "Get Claude Code", isNext: nextStep == .claudeCode,
+                     action: { SetupChecker.openClaudeCodeDownloadPage() })
+        } else if setup.needsUpdate {
+            SetupRow(number: 1, state: .needed, title: "Update Claude Code",
+                     detail: setup.terminalTask == .update
+                         ? "Follow along in the Terminal window. This step ticks itself off when the update is in."
+                         : "Version \(setup.cliVersion ?? "") is too old for the newest models, such as Sonnet 5.5. A Terminal window opens and updates it, which takes about a minute.",
+                     buttonTitle: "Update", isNext: nextStep == .claudeCode,
+                     secondButtonTitle: "Skip", secondAction: { setup.skipUpdate() },
+                     action: { setup.updateClaudeCodeWithTerminal() })
+        } else if setup.isOutdated {
+            SetupRow(number: 1, state: .done, title: "Claude Code",
+                     detail: "Version \(setup.cliVersion ?? "") works, but it is too old for the newest models.",
+                     buttonTitle: "Update", isNext: false,
+                     action: { setup.updateClaudeCodeWithTerminal() })
+        } else {
+            SetupRow(number: 1, state: .done, title: "Claude Code",
+                     detail: setup.cliVersion.map { "Installed (version \($0))." } ?? "Installed.")
+        }
+    }
+
+    @ViewBuilder
+    private var signInRow: some View {
+        let isWaitingForTerminal = setup.terminalTask == .signIn
+        if !setup.hasCLI {
+            SetupRow(number: 2, state: .waiting, title: "Sign in to Claude",
+                     detail: setup.hasCheckedCLI ? "Wingsuit uses your own Claude plan, such as Pro or Max." : "Comes after Claude Code.")
+        } else if setup.signInRejected {
+            SetupRow(number: 2, state: .needed, title: "Sign in to Claude again",
+                     detail: isWaitingForTerminal
+                         ? "Finish signing in in your browser. This step ticks itself off."
+                         : setup.accountLacksPlan
+                         ? "Claude didn't accept this account. Wingsuit needs one with a paid Claude plan, such as Pro or Max. Sign in with that account, or press Try Again once you have a plan."
+                         : setup.signInKeepsFailing
+                         ? "Signing in again didn't help. Wait a few minutes, then press Try Again. If this keeps happening, Wingsuit may need an update to work with this version of Claude Code."
+                         : "Claude didn't accept your sign-in. It may have expired. A Terminal window opens and sends you to your browser to sign in.",
+                     buttonTitle: "Sign In", isNext: nextStep == .signIn,
+                     secondButtonTitle: "Try Again", secondAction: { setup.trySignInAgain() },
+                     action: { setup.signInWithTerminal() })
+        } else if setup.signedIn == true {
+            SetupRow(number: 2, state: .done, title: "Signed in to Claude",
+                     detail: "Wingsuit uses your own Claude plan.")
+        } else if setup.signedIn == nil {
+            SetupRow(number: 2, state: .optional, title: "Sign in to Claude",
+                     detail: "Wingsuit couldn't check whether you're signed in. If Claude doesn't answer, sign in here.",
+                     buttonTitle: "Sign In", isNext: false,
+                     action: { setup.signInWithTerminal() })
+        } else {
+            SetupRow(number: 2, state: .needed, title: "Sign in to Claude",
+                     detail: isWaitingForTerminal
+                         ? "Finish signing in in your browser. This step ticks itself off."
+                         : "A Terminal window opens and sends you to your browser to sign in. You need a paid Claude plan, such as Pro or Max. Wingsuit never sees your password.",
+                     buttonTitle: "Sign In", isNext: nextStep == .signIn,
+                     action: { setup.signInWithTerminal() })
+        }
+    }
+
+    @ViewBuilder
+    private var screenRow: some View {
+        if setup.canSeeScreen {
+            SetupRow(number: 3, state: .done, title: "Claude can see your screen",
+                     detail: "Only while it's helping you.")
+        } else if setup.askedForScreen {
+            SetupRow(number: 3, state: .needed, title: "Let Claude see your screen",
+                     detail: "In System Settings, turn on Wingsuit under \(SetupChecker.screenRecordingSettingName). Then restart Wingsuit so it takes effect.",
+                     buttonTitle: "Open Settings", isNext: nextStep == .screen,
+                     secondButtonTitle: "Restart Wingsuit", secondAction: { AppRelauncher.relaunch() },
+                     action: { setup.requestScreenAccess() })
+        } else {
+            SetupRow(number: 3, state: .needed, title: "Let Claude see your screen",
+                     detail: "So Claude can look at what you're working on. It looks only while it's helping you.",
+                     buttonTitle: "Allow…", isNext: nextStep == .screen,
+                     action: { setup.requestScreenAccess() })
+        }
+    }
+
+    @ViewBuilder
+    private var controlRow: some View {
+        if setup.canControl {
+            SetupRow(number: 4, state: .done, title: "Claude can click and type",
+                     detail: "Press Esc at any time to stop it.")
+        } else if setup.askedForControl {
+            SetupRow(number: 4, state: .needed, title: "Let Claude click and type",
+                     detail: "In System Settings, turn on Wingsuit under Accessibility.",
+                     buttonTitle: "Open Settings", isNext: nextStep == .control,
+                     action: { setup.requestControlAccess() })
+        } else {
+            SetupRow(number: 4, state: .needed, title: "Let Claude click and type",
+                     detail: "So Claude can use the mouse and keyboard for you. You can stop it at any time with Esc.",
+                     buttonTitle: "Allow…", isNext: nextStep == .control,
+                     action: { setup.requestControlAccess() })
+        }
+    }
+
+    @ViewBuilder
+    private var voiceRow: some View {
+        switch setup.voice {
+        case .allowed:
+            SetupRow(number: nil, state: .done, title: "Voice is on",
+                     detail: "Hold \(app.hotKey.spokenName) and talk, or click the microphone.", symbol: "mic.fill")
+        case .denied:
+            SetupRow(number: nil, state: .optional, title: "Talk to Claude (optional)",
+                     detail: "The microphone or Speech Recognition is turned off for Wingsuit in System Settings.",
+                     symbol: "mic.fill", buttonTitle: "Open Settings", isNext: false,
+                     action: { setup.requestVoiceAccess() })
+        case .notAsked:
+            SetupRow(number: nil, state: .optional, title: "Talk to Claude (optional)",
+                     detail: "Speak your requests instead of typing them. You can turn this on later.",
+                     symbol: "mic.fill", buttonTitle: "Turn On", isNext: false,
+                     action: { setup.requestVoiceAccess() })
+        }
+    }
+
+    private var updateTip: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(accent.start)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Get new Claude models automatically")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Ink.primary)
+                Text(setup.terminalTask == .update
+                     ? "Follow along in the Terminal window. This goes away when it's finished."
+                     : "Your Claude Code doesn't update by itself. Switching to the kind that does takes about a minute.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            Button("Switch") { setup.updateClaudeCodeWithTerminal() }
+                .buttonStyle(PillButtonStyle())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 14).fill(accent.start.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(accent.start.opacity(0.20), lineWidth: 1))
+    }
+}
+
+struct SetupRow: View {
+    enum RowState { case done, needed, waiting, checking, optional }
+
+    let number: Int?
+    let state: RowState
+    let title: String
+    let detail: String
+    var symbol: String?
+    var buttonTitle: String?
+    var isNext = false
+    var secondButtonTitle: String?
+    var secondAction: (() -> Void)?
+    var action: (() -> Void)?
+
+    init(number: Int?, state: RowState, title: String, detail: String, symbol: String? = nil,
+         buttonTitle: String? = nil, isNext: Bool = false,
+         secondButtonTitle: String? = nil, secondAction: (() -> Void)? = nil,
+         action: (() -> Void)? = nil) {
+        self.number = number
+        self.state = state
+        self.title = title
+        self.detail = detail
+        self.symbol = symbol
+        self.buttonTitle = buttonTitle
+        self.isNext = isNext
+        self.secondButtonTitle = secondButtonTitle
+        self.secondAction = secondAction
+        self.action = action
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            badge
+                .frame(width: 22, height: 22)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(state == .waiting ? Ink.secondary : Ink.primary)
+                Text(detail)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+
+            if let buttonTitle, let action {
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button(buttonTitle, action: action)
+                        .buttonStyle(PillButtonStyle(kind: isNext ? .primary : .secondary))
+                    if let secondButtonTitle, let secondAction {
+                        Button(secondButtonTitle, action: secondAction)
+                            .buttonStyle(PillButtonStyle())
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var badge: some View {
+        switch state {
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 19))
+                .foregroundStyle(Palette.success)
+                .accessibilityLabel("Done")
+        case .checking:
+            ActivityDots().scaleEffect(0.7)
+        case .needed, .waiting, .optional:
+            ZStack {
+                Circle().strokeBorder(Color.white.opacity(state == .needed ? 0.45 : 0.22), lineWidth: 1.5)
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Ink.secondary)
+                } else if let number {
+                    Text("\(number)")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(state == .needed ? Ink.primary : Ink.tertiary)
+                }
+            }
+        }
+    }
+}

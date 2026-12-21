@@ -1,0 +1,492 @@
+import AppKit
+import Carbon.HIToolbox
+
+enum MouseButton: String {
+    case left, right, middle
+}
+
+struct InputError: Error, CustomStringConvertible {
+    let description: String
+}
+
+/// What decides where typed text ends up. While Claude types, none of it
+/// changes unless the user switches to another app or clicks somewhere.
+struct KeyboardFocus: Equatable {
+    /// The process id of the app in front.
+    var app: pid_t?
+    /// How often a mouse button has gone down since the Mac was started.
+    var clicks: UInt32
+
+    @MainActor
+    static func current() -> KeyboardFocus {
+        guard !SafeMode.isOn else { return KeyboardFocus(app: nil, clicks: 0) }
+        let buttons: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        return KeyboardFocus(
+            app: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            clicks: buttons.reduce(0) { $0 &+ CGEventSource.counterForEventType(.hidSystemState, eventType: $1) }
+        )
+    }
+}
+
+/// Moves the pointer and presses keys on the user's behalf.
+@MainActor
+final class InputController {
+    /// Stamped on every event this app creates, so its own listeners can tell
+    /// Claude's input from the user's.
+    static let syntheticEventMarker: Int64 = 0x57494E47
+
+    static var hasPermission: Bool { !SafeMode.isOn && AXIsProcessTrusted() }
+
+    private let source = CGEventSource(stateID: .hidSystemState)
+    private let inputSources = InputSourceGuard()
+
+    /// In the self-test's safe mode nothing is sent. A test can look at what would have been.
+    var recorder: ((CGEvent) -> Void)?
+
+    /// Whether Claude's clicks and keys have somewhere to go.
+    var isAvailable: Bool { Self.hasPermission || (SafeMode.isOn && recorder != nil) }
+
+    /// The keys and the mouse button that Claude is holding down at this moment.
+    private var keysDown: [UInt16] = []
+    private var buttonDown: MouseButton?
+
+    /// Lets go of everything. For when the app quits in the middle of a click,
+    /// a drag or a shortcut: the Mac would think that the key is still down.
+    func releaseEverything() {
+        if let buttonDown {
+            let (_, up, button) = Self.events(for: buttonDown)
+            let release = CGEvent(mouseEventSource: source, mouseType: up,
+                                  mouseCursorPosition: pointerLocation(), mouseButton: button)
+            release?.flags = []
+            post(release)
+        }
+        for key in keysDown.reversed() { postKey(key, down: false, flags: []) }
+    }
+
+    private func post(_ event: CGEvent?) {
+        guard let event else { return }
+        keepTrack(of: event)
+        event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
+        if SafeMode.isOn {
+            recorder?(event)
+        } else {
+            event.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func keepTrack(of event: CGEvent) {
+        switch event.type {
+        case .leftMouseDown: buttonDown = .left
+        case .rightMouseDown: buttonDown = .right
+        case .otherMouseDown: buttonDown = .middle
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp: buttonDown = nil
+        default: break
+        }
+    }
+
+    private static func events(for button: MouseButton) -> (down: CGEventType, up: CGEventType, button: CGMouseButton) {
+        switch button {
+        case .left: return (.leftMouseDown, .leftMouseUp, .left)
+        case .right: return (.rightMouseDown, .rightMouseUp, .right)
+        case .middle: return (.otherMouseDown, .otherMouseUp, .center)
+        }
+    }
+
+    /// Whether Claude pressed this key or button.
+    static func isClaudes(_ event: NSEvent) -> Bool {
+        event.cgEvent?.getIntegerValueField(.eventSourceUserData) == syntheticEventMarker
+    }
+
+    private static let clicksAndKeys: Set<NSEvent.EventType> = [
+        .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .keyDown, .keyUp, .flagsChanged,
+    ]
+
+    /// Whether a click or a key press was made by this app rather than by the
+    /// user's own hands. Other events say nothing about that: macOS makes many
+    /// of those in the app's own name.
+    static func isSynthetic(_ event: NSEvent) -> Bool {
+        guard clicksAndKeys.contains(event.type), let cgEvent = event.cgEvent else { return false }
+        return cgEvent.getIntegerValueField(.eventSourceUserData) == syntheticEventMarker
+            || cgEvent.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
+    }
+
+    // MARK: Pointer
+
+    /// Where the pointer is, in global points measured from the top-left of the main display.
+    func pointerLocation() -> CGPoint {
+        CGEvent(source: nil)?.location ?? .zero
+    }
+
+    /// Slides the pointer to a point so the user can follow what is happening.
+    /// `shouldAbort` is asked along the way: once the user has pressed Stop,
+    /// the pointer is theirs again.
+    func glide(to target: CGPoint, shouldAbort: () -> Bool = { false }) async {
+        let start = pointerLocation()
+        let distance = hypot(target.x - start.x, target.y - start.y)
+        let steps = distance < 8 ? 1 : min(max(Int(distance / 60), 4), 14)
+        for step in 1...steps {
+            if shouldAbort() { return }
+            let progress = Double(step) / Double(steps)
+            let eased = progress * progress * (3 - 2 * progress)
+            let point = CGPoint(x: start.x + (target.x - start.x) * eased,
+                                y: start.y + (target.y - start.y) * eased)
+            let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                mouseCursorPosition: point, mouseButton: .left)
+            event?.flags = []
+            post(event)
+            if step < steps { await snooze(0.008) }
+        }
+    }
+
+    /// Returns false if `shouldAbort` stopped it before the first click.
+    @discardableResult
+    func click(at point: CGPoint, button: MouseButton, count: Int, flags: CGEventFlags,
+               shouldAbort: () -> Bool = { false }) async -> Bool {
+        await glide(to: point, shouldAbort: shouldAbort)
+        await snooze(0.04)
+        if shouldAbort() { return false }
+
+        let (downType, upType, cgButton) = Self.events(for: button)
+        let clicks = min(max(count, 1), 3)
+        await holding(flags) { flags in
+            for index in 1...clicks {
+                let down = CGEvent(mouseEventSource: source, mouseType: downType,
+                                   mouseCursorPosition: point, mouseButton: cgButton)
+                down?.setIntegerValueField(.mouseEventClickState, value: Int64(index))
+                down?.flags = flags
+                post(down)
+                await snooze(0.03)
+
+                let up = CGEvent(mouseEventSource: source, mouseType: upType,
+                                 mouseCursorPosition: point, mouseButton: cgButton)
+                up?.setIntegerValueField(.mouseEventClickState, value: Int64(index))
+                up?.flags = flags
+                post(up)
+                if index < clicks {
+                    await snooze(0.07)
+                    if shouldAbort() { return }
+                }
+            }
+        }
+        return true
+    }
+
+    /// `shouldAbort` is asked between steps. When it returns true (the user
+    /// pressed Stop) the drag ends at once, and the button is still released.
+    /// Returns false if it was stopped before the button went down.
+    @discardableResult
+    func drag(from start: CGPoint, to end: CGPoint, shouldAbort: () -> Bool = { false }) async -> Bool {
+        await glide(to: start, shouldAbort: shouldAbort)
+        await snooze(0.05)
+        if shouldAbort() { return false }
+
+        let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,
+                           mouseCursorPosition: start, mouseButton: .left)
+        down?.setIntegerValueField(.mouseEventClickState, value: 1)
+        down?.flags = []
+        post(down)
+        await snooze(0.12)
+
+        let steps = 16
+        for step in 1...steps {
+            let progress = Double(step) / Double(steps)
+            let point = CGPoint(x: start.x + (end.x - start.x) * progress,
+                                y: start.y + (end.y - start.y) * progress)
+            let moved = CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged,
+                                mouseCursorPosition: point, mouseButton: .left)
+            moved?.flags = []
+            post(moved)
+            await snooze(0.016)
+            if shouldAbort() { break }
+        }
+        await snooze(0.1)
+
+        // Always release the button, even when stopped part-way, at wherever the pointer is.
+        let release = shouldAbort() ? pointerLocation() : end
+        let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
+                         mouseCursorPosition: release, mouseButton: .left)
+        up?.setIntegerValueField(.mouseEventClickState, value: 1)
+        up?.flags = []
+        post(up)
+        return true
+    }
+
+    /// Scrolls with the pointer over a point. Positive `vertical` reveals content
+    /// further down; positive `horizontal` reveals content further right.
+    func scroll(at point: CGPoint, vertical: Int, horizontal: Int, shouldAbort: () -> Bool = { false }) async {
+        await glide(to: point, shouldAbort: shouldAbort)
+        await snooze(0.04)
+        if shouldAbort() { return }
+
+        let linesPerNotch: Int32 = 3
+        let notches = max(abs(vertical), abs(horizontal))
+        guard notches > 0 else { return }
+        for _ in 0..<notches {
+            // A positive wheel value scrolls toward the top or left of the content.
+            let wheelY: Int32 = vertical == 0 ? 0 : (vertical > 0 ? -linesPerNotch : linesPerNotch)
+            let wheelX: Int32 = horizontal == 0 ? 0 : (horizontal > 0 ? -linesPerNotch : linesPerNotch)
+            let event = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2,
+                                wheel1: wheelY, wheel2: wheelX, wheel3: 0)
+            event?.flags = []
+            post(event)
+            await snooze(0.012)
+            if shouldAbort() { return }
+        }
+    }
+
+    // MARK: Keyboard
+
+    /// Types text exactly as written, whatever keyboard layout is in use.
+    /// Returns how many characters were typed before `shouldAbort` ended it.
+    @discardableResult
+    func type(_ text: String, shouldAbort: () -> Bool = { false }) async -> Int {
+        inputSources.prepareForTyping()
+        if inputSources.didSwitch { await snooze(0.15) }
+
+        var typed = 0
+        for character in text {
+            if shouldAbort() { return typed }
+            typed += 1
+            if character.isNewline {
+                await press(keyCode: NamedKey.returnKey.keyCode, flags: [])
+            } else if character == "\t" {
+                await press(keyCode: NamedKey.tab.keyCode, flags: [])
+            } else {
+                postCharacter(String(character))
+                await snooze(0.005)
+            }
+        }
+        return typed
+    }
+
+    private func postCharacter(_ string: String) {
+        let units = Array(string.utf16)
+        for keyDown in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: keyDown) else { continue }
+            // No modifiers, even if the user happens to be holding one: this is text, not a shortcut.
+            event.flags = []
+            units.withUnsafeBufferPointer { buffer in
+                event.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            }
+            post(event)
+        }
+    }
+
+    /// Returns how many times the key was pressed before `shouldAbort` ended it.
+    @discardableResult
+    func press(_ combo: KeyCombo, repeatCount: Int, shouldAbort: () -> Bool = { false }) async throws -> Int {
+        inputSources.prepareForTyping()
+        if inputSources.didSwitch { await snooze(0.15) }
+
+        let resolved = try resolve(combo)
+        let presses = min(max(repeatCount, 1), 50)
+        if shouldAbort() { return 0 }
+        var pressed = 0
+        await holding(resolved.flags) { flags in
+            for index in 0..<presses {
+                await press(keyCode: resolved.keyCode, flags: flags)
+                pressed += 1
+                if index + 1 < presses {
+                    await snooze(0.03)
+                    if shouldAbort() { return }
+                }
+            }
+        }
+        return pressed
+    }
+
+    private func press(keyCode: UInt16, flags: CGEventFlags) async {
+        let allFlags = flags.union(Self.marks(ofKey: keyCode))
+        postKey(keyCode, down: true, flags: allFlags)
+        await snooze(0.012)
+        postKey(keyCode, down: false, flags: allFlags)
+        await snooze(0.012)
+    }
+
+    private func postKey(_ keyCode: UInt16, down: Bool, flags: CGEventFlags) {
+        keysDown.removeAll { $0 == keyCode }
+        if down { keysDown.append(keyCode) }
+        let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down)
+        event?.flags = flags
+        post(event)
+    }
+
+    /// The modifier keys on the left of the keyboard, each with the marks it
+    /// leaves on everything that happens while it is down: the general one, and
+    /// one that says it is the left key of the two.
+    private static let modifierKeys: [(mark: CGEventFlags, keyCode: UInt16, leftMark: UInt64)] = [
+        (.maskControl, 59, 0x01), (.maskAlternate, 58, 0x20), (.maskShift, 56, 0x02), (.maskCommand, 55, 0x08),
+    ]
+
+    /// Holds modifier keys down while `body` runs, the way a hand would.
+    ///
+    /// For most apps the marks on the other events are enough, but some parts of
+    /// macOS wait for the keys themselves: the app switcher, for one, stays open
+    /// until Command comes up. The Fn key is only ever a mark, because pressing
+    /// it can open the emoji picker.
+    private func holding(_ flags: CGEventFlags, _ body: (CGEventFlags) async -> Void) async {
+        let keys = Self.modifierKeys.filter { flags.contains($0.mark) }
+        var held = flags.intersection(.maskSecondaryFn)
+        for key in keys {
+            held.formUnion([key.mark, CGEventFlags(rawValue: key.leftMark)])
+            postKey(key.keyCode, down: true, flags: held)
+            await snooze(0.01)
+        }
+        await body(held)
+        for key in keys.reversed() {
+            held.subtract([key.mark, CGEventFlags(rawValue: key.leftMark)])
+            postKey(key.keyCode, down: false, flags: held)
+            await snooze(0.01)
+        }
+    }
+
+    /// Arrow, function and similar keys carry marks of their own. Without them
+    /// macOS does not recognise its shortcuts, such as Control-Right for the next desktop.
+    static func marks(ofKey keyCode: UInt16) -> CGEventFlags {
+        // A private source, so that keys the user happens to be holding do not count.
+        let blank = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: keyCode, keyDown: true)
+        return blank?.flags.intersection([.maskSecondaryFn, .maskNumericPad]) ?? []
+    }
+
+    /// The physical key and modifier flags that produce a shortcut on the current layout.
+    func resolve(_ combo: KeyCombo) throws -> (keyCode: UInt16, flags: CGEventFlags) {
+        var flags = Self.eventFlags(for: combo.modifiers)
+        switch combo.key {
+        case .named(let key):
+            return (key.keyCode, flags)
+        case .character(let character):
+            // With Command held, some layouts stop telling shifted characters
+            // apart ("+" becomes "="), so the plain lookup is the second try.
+            let commandHeld = combo.modifiers.contains(.command)
+            if let found = KeyboardLayout.key(for: character, commandHeld: commandHeld)
+                ?? (commandHeld ? KeyboardLayout.key(for: character, commandHeld: false) : nil) {
+                // Where digits need Shift, as in France, ⌘3 is still pressed without it.
+                // With it, it would be ⇧⌘3, which takes a picture of the screen.
+                if found.needsShift, !(commandHeld && character.isNumber) { flags.insert(.maskShift) }
+                return (found.keyCode, flags)
+            }
+            // Shortcuts work by the place of the key on layouts that lack the letter.
+            // Without ⌘ or ⌃ that place would type something else altogether.
+            if commandHeld || combo.modifiers.contains(.control), let fallback = USKeyboard.keyCodes[character] {
+                return (fallback, flags)
+            }
+            throw InputError(description: "This keyboard has no key for “\(character)”. To enter that character, use type_text.")
+        }
+    }
+
+    static func eventFlags(for modifiers: Set<KeyModifier>) -> CGEventFlags {
+        var flags = CGEventFlags()
+        if modifiers.contains(.command) { flags.insert(.maskCommand) }
+        if modifiers.contains(.shift) { flags.insert(.maskShift) }
+        if modifiers.contains(.option) { flags.insert(.maskAlternate) }
+        if modifiers.contains(.control) { flags.insert(.maskControl) }
+        if modifiers.contains(.function) { flags.insert(.maskSecondaryFn) }
+        return flags
+    }
+
+    /// Puts back the user's input method if it was switched for typing.
+    func restoreInputSource() {
+        inputSources.restore()
+    }
+}
+
+/// Looks up which physical key types a character on the keyboard layout in use.
+///
+/// Shortcuts must be sent as physical keys, and the same character sits on
+/// different keys on different layouts (A and Q swap on a French keyboard).
+@MainActor
+enum KeyboardLayout {
+    /// The main block of keys. The numeric keypad is left out so that digits
+    /// resolve to the number row.
+    private static let candidateKeyCodes: [UInt16] = (0...50).map { UInt16($0) }.filter { ![36, 48, 49].contains($0) }
+
+    static func key(for character: Character, commandHeld: Bool) -> (keyCode: UInt16, needsShift: Bool)? {
+        let inputSource = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
+        guard let property = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData) else {
+            return nil
+        }
+        let layoutData = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        let target = String(character)
+        let keyboardType = UInt32(LMGetKbdType())
+
+        return layoutData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> (keyCode: UInt16, needsShift: Bool)? in
+            guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+            for needsShift in [false, true] {
+                var modifiers: UInt32 = 0
+                if needsShift { modifiers |= UInt32(shiftKey >> 8) }
+                if commandHeld { modifiers |= UInt32(cmdKey >> 8) }
+                for keyCode in candidateKeyCodes
+                where translate(keyCode: keyCode, modifiers: modifiers, layout: layout, keyboardType: keyboardType) == target {
+                    return (keyCode, needsShift)
+                }
+            }
+            return nil
+        }
+    }
+
+    /// What a key types by itself on the layout in use, for showing it, e.g. "k".
+    /// A dead key (such as ^ on a French keyboard) gives the accent it adds.
+    nonisolated static func character(forKeyCode keyCode: UInt16) -> String? {
+        let inputSource = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
+        guard let property = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData) else {
+            return nil
+        }
+        let layoutData = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        let keyboardType = UInt32(LMGetKbdType())
+        return layoutData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> String? in
+            guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+            var deadKeyState: UInt32 = 0
+            var length = 0
+            var characters = [UniChar](repeating: 0, count: 8)
+            let status = UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDisplay), 0, keyboardType,
+                                        OptionBits(1 << kUCKeyTranslateNoDeadKeysBit), &deadKeyState,
+                                        characters.count, &length, &characters)
+            guard status == noErr, length > 0 else { return nil }
+            return String(utf16CodeUnits: characters, count: length)
+        }
+    }
+
+    /// What a key types, or nil for a dead key (one that only modifies the next key).
+    private static func translate(keyCode: UInt16, modifiers: UInt32,
+                                  layout: UnsafePointer<UCKeyboardLayout>, keyboardType: UInt32) -> String? {
+        var deadKeyState: UInt32 = 0
+        var length = 0
+        var characters = [UniChar](repeating: 0, count: 8)
+        let status = UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown), modifiers, keyboardType,
+                                    0, &deadKeyState, characters.count, &length, &characters)
+        guard status == noErr, deadKeyState == 0, length > 0 else { return nil }
+        return String(utf16CodeUnits: characters, count: length)
+    }
+}
+
+/// Input methods (for example a transliteration keyboard) rewrite keystrokes as
+/// they are typed. While Claude types, a plain keyboard layout is selected, and
+/// the user's choice is put back afterwards.
+@MainActor
+final class InputSourceGuard {
+    private var saved: TISInputSource?
+    private(set) var didSwitch = false
+
+    func prepareForTyping() {
+        didSwitch = false
+        guard !SafeMode.isOn else { return }
+        let current = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        guard let property = TISGetInputSourceProperty(current, kTISPropertyInputSourceType) else { return }
+        let type = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue()
+        if CFEqual(type, kTISTypeKeyboardLayout) { return }
+
+        guard let plain = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() else { return }
+        if saved == nil { saved = current }
+        if TISSelectInputSource(plain) == noErr {
+            didSwitch = true
+            Log.write("Switched to a plain keyboard layout while typing")
+        }
+    }
+
+    func restore() {
+        guard let saved else { return }
+        TISSelectInputSource(saved)
+        self.saved = nil
+        didSwitch = false
+    }
+}

@@ -60,3 +60,10 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Wingsuit
+# What Scripts/build.sh makes: the app, its icon and the compiled tools.
+build/
+# Logs and macOS folder settings.
+*.log
+.DS_Store

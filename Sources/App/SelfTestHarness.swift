@@ -10,6 +10,9 @@ final class TestHarness {
     let defaults: UserDefaults
     let state: AppState
     let panel: PanelController
+    /// The file Claude Code finds the app's tools by, as it was before. There is one per process: this app writes its own
+    /// when it starts, and takes it away when it quits.
+    private let toolSettingsBefore = try? Data(contentsOf: AppPaths.mcpConfigFile)
 
     /// `program` is what to use as Claude Code.
     init?(root: URL, defaultsSuite: String, program: String = StandInClaude.source) {
@@ -38,6 +41,14 @@ final class TestHarness {
         panel = PanelController(defaults: defaults)
         state.panel = panel
         panel.setContent(PanelRootView(app: state, setup: state.setup, menus: MenuActions()))
+    }
+
+    /// Quits this app. Another one in this process, started before it, goes on: it gets its tools back.
+    func quit() {
+        state.shutDown()
+        guard let toolSettingsBefore else { return }
+        try? toolSettingsBefore.write(to: AppPaths.mcpConfigFile, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: AppPaths.mcpConfigFile.path)
     }
 
     private static func install(_ program: String, at script: URL) throws {
@@ -593,6 +604,10 @@ enum StandInClaude {
                 if step.get("stderr"):
                     sys.stderr.write(step["stderr"])
                     sys.stderr.flush()
+                if step.get("stderr_later"):
+                    # Why it ended gets through only a moment after it has gone.
+                    subprocess.Popen(["/bin/sh", "-c", 'sleep 0.4; printf %s "$0" >&2', step["stderr_later"]],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
                 sys.stdout.flush()
                 os._exit(int(step["exit"]))
             elif "permission" in step:

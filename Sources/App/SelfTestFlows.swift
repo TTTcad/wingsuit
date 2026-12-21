@@ -1698,6 +1698,10 @@ extension SelfTest {
               harness.lastAssistantText == "Back again" && harness.launches.count == launches + 1,
               "\(harness.launches.count - launches) restarts")
         check("and the bar marks where the new conversation begins", harness.dividerCount == dividers + 1, harness.summary())
+        await turn(harness, "Crash, and say why later", [["say": "Starting"], ["exit": 3, "stderr_later": "Something exploded a moment ago"]])
+        check("what it said is waited for, should it get through only a moment after Claude Code has gone",
+              state.phase == .idle && harness.kinds.last == .problem("Something exploded a moment ago"), harness.summary())
+        await turn(harness, "After that crash", [["say": "Here again"]])
 
         // It crashes without a word.
         await turn(harness, "Vanish", [["exit": 0]])

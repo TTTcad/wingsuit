@@ -38,6 +38,8 @@ final class ClaudeSession {
     private var generation = 0
     private var exitStatus: Int32?
     private var outputEnded = false
+    /// What it wrote as errors has been read to the end, too: that says why it ended.
+    private var errorsEnded = false
     private var exitWasRequested = false
     private var interruptPending = false
     /// Goes up with every interrupt, so the timer of an earlier one does not act for a later one.
@@ -126,10 +128,13 @@ final class ClaudeSession {
 
         let errorTail = Locked(Data())
         self.errorTail = errorTail
-        errorPipe.fileHandleForReading.readabilityHandler = { handle in
+        errorPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.errorsDidEnd(generation: generation) }
+                }
                 return
             }
             errorTail.withValue { tail in
@@ -158,6 +163,7 @@ final class ClaudeSession {
         launchedAt = Date()
         exitStatus = nil
         outputEnded = false
+        errorsEnded = false
         exitWasRequested = false
         interruptPending = false
         hasAnswered = false
@@ -293,6 +299,7 @@ final class ClaudeSession {
         exitWasRequested = true
         interruptPending = false
         endControlWaits()    // its answers no longer count
+        finishExitIfReady()    // it had ended by itself: why no longer matters
 
         if process.isRunning {
             closeInput()    // an idle Claude Code exits when its input ends
@@ -310,6 +317,7 @@ final class ClaudeSession {
         // Whatever happened, do not leave a half-finished exit behind.
         if self.generation == generation, self.process != nil {
             outputEnded = true
+            errorsEnded = true
             if exitStatus == nil { exitStatus = -1 }
             finishExitIfReady()
         }
@@ -377,6 +385,12 @@ final class ClaudeSession {
         finishExitIfReady()
     }
 
+    private func errorsDidEnd(generation: Int) {
+        guard generation == self.generation else { return }
+        errorsEnded = true
+        finishExitIfReady()
+    }
+
     private func processDidEnd(generation: Int, status: Int32) {
         guard generation == self.generation else { return }
         exitStatus = status
@@ -388,13 +402,15 @@ final class ClaudeSession {
             await snooze(1.5)
             guard let self, self.generation == generation, self.process != nil, self.exitStatus != nil else { return }
             self.outputEnded = true
+            self.errorsEnded = true
             self.finishExitIfReady()
         }
     }
 
-    /// Reports the exit once the process has ended and all of its output has been read.
+    /// Reports the exit once the process has ended and all of its output has been read, with what it wrote as errors,
+    /// which says why. When it was told to end, nobody waits for that.
     private func finishExitIfReady() {
-        guard process != nil, let status = exitStatus, outputEnded else { return }
+        guard process != nil, let status = exitStatus, outputEnded, errorsEnded || exitWasRequested else { return }
         let exit = Exit(
             status: status,
             errorOutput: String(decoding: errorTail.withValue { $0 }, as: UTF8.self).trimmed,
@@ -408,6 +424,7 @@ final class ClaudeSession {
         closeInput()
         exitStatus = nil
         outputEnded = false
+        errorsEnded = false
         interruptPending = false
         Log.write("Claude Code ended (status \(status)\(exit.wasRequested ? ", as requested" : ""))")
         if !exit.wasRequested && !exit.errorOutput.isEmpty {

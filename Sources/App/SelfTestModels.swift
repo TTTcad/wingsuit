@@ -69,7 +69,7 @@ extension SelfTest {
         }
         harness.panel.hide()
         let pids = harness.launches.compactMap { $0["pid"]?.intValue }
-        state.shutDown()
+        harness.quit()
         let gone = await waitUntil(4) { pids.allSatisfy { kill(pid_t($0), 0) != 0 } }
         check("quitting leaves no Claude Code running", gone, otherwise: "\(pids.filter { kill(pid_t($0), 0) == 0 })")
         UserDefaults().removePersistentDomain(forName: suite)

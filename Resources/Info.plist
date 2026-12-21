@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.0</string>
+	<string>1.1.1</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
@@ -32,10 +32,10 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Wingsuit listens when you talk to it: when you press its shortcut or click the microphone, for a few seconds after it answers something you said, and for “Hey Wingsuit” if you turn that on. What you say becomes a request for Claude.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Wingsuit turns what you say into a written request for Claude.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Wingsuit turns what you say into a written request for Claude.</string>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>NSSupportsSuddenTermination</key>

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// A circle Claude draws to show the user where to click.
@@ -97,18 +98,21 @@ final class OverlayModel: ObservableObject {
     @Published var reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 }
 
-/// A transparent, click-through window that covers one display. Circles,
-/// click ripples and the "Claude is in control" glow are drawn in it.
+/// A transparent, click-through window that covers one display. Circles, click
+/// ripples, Claude's cursor and the "Claude is in control" glow are drawn in it.
 @MainActor
 final class OverlayController {
     static let highlightRadius = HighlightGeometry.radius
 
     let model = OverlayModel()
+    /// Claude's own cursor, on top of everything else that is drawn.
+    let cursor = ClaudeCursor()
     private var window: NSWindow?
     /// The display being drawn on.
     private(set) var displayID = CGMainDisplayID()
-    /// Where that display was when the circles were drawn.
+    /// Where that display was when the circles were drawn, and when Claude's cursor last went somewhere.
     private var boundsWhenDrawn = CGRect.null
+    private var boundsWhenPointed = CGRect.null
 
     var windowNumber: Int? { window?.windowNumber }
     var hasHighlights: Bool { !model.highlights.isEmpty }
@@ -117,8 +121,13 @@ final class OverlayController {
     /// Goes up whenever the glow is turned on or off, so a fade that has been overtaken leaves the window alone.
     private var glowSerial = 0
     private var displayOptionsObserver: NSObjectProtocol?
+    private var watchers: Set<AnyCancellable> = []
 
     init() {
+        cursor.onScreenChanged = { [weak self] in self?.refreshVisibility() }
+        // The cursor takes on the accent colour the moment it is chosen, as the rest does.
+        model.$accent.sink { [weak self] accent in self?.cursor.accent = accent }.store(in: &watchers)
+        model.$reducesMotion.sink { [weak self] reduces in self?.cursor.reducesMotion = reduces }.store(in: &watchers)
         // Reduce Motion can be switched on and off at any time.
         displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
@@ -144,12 +153,13 @@ final class OverlayController {
     var isShownClickThrough: Bool { window?.isVisible == true && window?.ignoresMouseEvents == true }
 
     /// Moves the drawing to another display. Circles belong to the display
-    /// they were drawn on, so they do not come along.
+    /// they were drawn on, so they do not come along, and nor does the cursor.
     func use(_ display: CGDirectDisplayID) {
         guard display != displayID else { return }
         displayID = display
         model.highlights = []
         model.ripples = []
+        cursor.leaveAtOnce()
         refreshVisibility()
     }
 
@@ -164,17 +174,15 @@ final class OverlayController {
             return window
         }
         let created = OverlayWindow(contentRect: screen.frame)
-        let hosting = NSHostingView(rootView: OverlayView(model: model))
-        hosting.frame = NSRect(origin: .zero, size: screen.frame.size)
-        hosting.autoresizingMask = [.width, .height]
-        created.contentView = hosting
+        created.contentView = OverlayContent(model: model, cursor: cursor.view, size: screen.frame.size)
         window = created
         return created
     }
 
-    /// Shows the overlay only while there is something in it, a glow fading out included.
+    /// Shows the overlay only while there is something in it, a glow or a cursor fading out included.
     private func refreshVisibility() {
         let needed = !model.highlights.isEmpty || !model.ripples.isEmpty || model.showsControlGlow || glowIsFading
+            || cursor.isOnScreen
         if needed {
             ensureWindow()?.orderFrontRegardless()
         } else {
@@ -190,6 +198,8 @@ final class OverlayController {
         if isGone { displayID = CGMainDisplayID() }
         let circlesAreOff = hasHighlights && (isGone || Displays.bounds(displayID) != boundsWhenDrawn)
         if circlesAreOff { clearHighlights() }
+        // The cursor too would point at the wrong place. It comes back when it is used next.
+        if isGone || Displays.bounds(displayID) != boundsWhenPointed { cursor.leaveAtOnce() }
         if let window, let screen = currentScreen() { window.setFrame(screen.frame, display: true) }
         return circlesAreOff
     }
@@ -240,6 +250,27 @@ final class OverlayController {
         return CGPoint(x: global.x - origin.x, y: global.y - origin.y)
     }
 
+    /// Claude's cursor goes to a spot Claude is about to use; see `ClaudeCursor.go`.
+    func point(at spot: CGPoint, within limit: Double = CursorGlide.slowest, staying: Double = CursorGlide.staysFor) {
+        boundsWhenPointed = Displays.bounds(displayID)
+        cursor.go(to: spot, within: limit, staying: staying)
+    }
+
+    /// Claude has clicked here, `times` in a row: its cursor presses, and a ring spreads, as the
+    /// cursor gets there. The click itself was made without waiting for it.
+    func clicked(at point: CGPoint, times: Int = 1) {
+        let wait = cursor.timeToArrival
+        cursor.press(times: times)
+        guard wait > 0 else { return ripple(at: point) }
+        let display = displayID
+        Task { [weak self] in
+            await snooze(wait)
+            // Not on another display, where nothing was clicked.
+            guard let self, self.displayID == display else { return }
+            self.ripple(at: point)
+        }
+    }
+
     func ripple(at point: CGPoint) {
         let ripple = ClickRipple(point: point)
         model.ripples.append(ripple)
@@ -286,6 +317,21 @@ private final class OverlayWindow: NSWindow {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+}
+
+/// What fills the overlay: the glow, the rings and the circles, and Claude's cursor on top of them.
+final class OverlayContent: NSView {
+    init(model: OverlayModel, cursor: NSView, size: CGSize) {
+        super.init(frame: NSRect(origin: .zero, size: size))
+        wantsLayer = true
+        for view in [NSHostingView(rootView: OverlayView(model: model)), cursor] {
+            view.frame = bounds
+            view.autoresizingMask = [.width, .height]
+            addSubview(view)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
 }
 
 // MARK: - Drawing

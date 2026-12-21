@@ -95,6 +95,9 @@ extension ToolRouter {
         // it is looked at all along, so a click is judged where it was made (KeysWatch).
         var keysGoTo: KeysWatch?
         defer { keysGoTo?.stop() }
+        // Moved somewhere by the list (move_mouse), the pointer rests there through the actions after it,
+        // for what shows only while it does, until one of them needs it, or the list is over.
+        defer { self.input.lending.endHold() }
         if keysFirst {
             guard await handKeyboardBack() else {
                 Log.write("Not done: a Wingsuit window has the keyboard")

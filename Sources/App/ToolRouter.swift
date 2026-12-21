@@ -135,6 +135,8 @@ final class ToolRouter {
         self.input = input
         self.overlay = overlay
         userInputCount = { [weak self] in self?.userInput.count ?? 0 }
+        // However long the pointer rested somewhere, the cursor stays for a while after that.
+        input.lending.onHoldEnded = { [weak overlay] in overlay?.cursor.stay() }
     }
 
     // MARK: Request lifecycle
@@ -142,6 +144,7 @@ final class ToolRouter {
     /// `display` is the one the floating bar is on: the one the user is looking at.
     func beginTurn(mode: AssistMode, ask: AskLevel = .standard, display: CGDirectDisplayID = CGMainDisplayID()) {
         self.mode = mode
+        if mode.mayOperate { overlay.cursor.prepare() }    // ready before the first click needs it
         askLevel = ask
         askLevelSent = ask
         approvalCoversNextAction = false
@@ -214,6 +217,7 @@ final class ToolRouter {
     /// The user pressed Stop: whatever is running ends, and nothing further is carried out.
     func cancelTurn() {
         isCancelled = true
+        putPointersAway()
     }
 
     /// Claude Code has announced an action. If Claude sent it in one go with a
@@ -248,6 +252,7 @@ final class ToolRouter {
         afterLastAction = nil
         userInput.stop()
         letThroughBar(false)
+        putPointersAway()
         input.restoreInputSource()
     }
 
@@ -372,6 +377,8 @@ final class ToolRouter {
             return try screenshotResult("Screenshot", shot)
 
         case .click, .drag, .scroll, .typeText, .pressKey, .moveMouse, .wait:
+            // A pointer that was moved somewhere to rest has rested there until its picture was taken.
+            defer { input.lending.endHold() }
             return try await act(tool, arguments, keysGoTo: nil, stopped: stopped) { outcome, stopped in
                 await self.report(outcome, useID: useID, stopped: stopped)
             }
@@ -447,6 +454,7 @@ final class ToolRouter {
                 Log.write("Approval: not asked, as the user chose")
                 return .text("APPROVED. The user chose in Wingsuit's settings never to be asked first, so go ahead with “\(action)” without waiting for an answer. Do not call request_approval again during this request.")
             }
+            putPointersAway()    // it is the user's turn
             let answer = await requestApproval(action)
             Log.write("Approval: \(answer)")
             if stopped() { return .failure(Self.stoppedMessage) }
@@ -536,6 +544,7 @@ final class ToolRouter {
                 return false
             }
         }
+        putPointersAway()    // it is the user's turn
         if !spots.isEmpty {
             overlay.showHighlights(spots.map { HighlightItem(point: overlayPoint($0), label: "", clickCompletesStep: false) })
             onHighlightsChanged()
@@ -623,8 +632,8 @@ final class ToolRouter {
     /// `restingAt`: where the action leaves the pointer to rest, for a menu or a tip under the
     /// bar to show (move_mouse), and goes on waiting. Once the user takes the mouse meanwhile,
     /// to press Stop perhaps, the bar takes clicks again at once, for the rest of the action.
-    private func reachingUnderBar<Result>(_ points: [CGPoint], restingAt rest: CGPoint? = nil, stopped: @escaping () -> Bool,
-                                          _ action: (_ stopped: @escaping () -> Bool) async -> Result) async -> Result {
+    func reachingUnderBar<Result>(_ points: [CGPoint], restingAt rest: CGPoint? = nil, stopped: @escaping () -> Bool,
+                                  _ action: (_ stopped: @escaping () -> Bool) async -> Result) async -> Result {
         let underBar = points.contains(where: isUnderBar)
         letThroughBar(underBar)
         defer { letThroughBar(false) }
@@ -789,7 +798,7 @@ final class ToolRouter {
     }
 
     /// The overlay covers one display, so its coordinates start at that display's corner.
-    private func overlayPoint(_ screenPoint: CGPoint) -> CGPoint {
+    func overlayPoint(_ screenPoint: CGPoint) -> CGPoint {
         let origin = Displays.bounds(displayID).origin
         return CGPoint(x: screenPoint.x - origin.x, y: screenPoint.y - origin.y)
     }
@@ -927,7 +936,8 @@ extension ToolRouter {
     enum ActOutcome {
         /// It was done: what to tell Claude, and how long the screen may take to show it.
         case done(String, settle: SettleRule)
-        /// It ended part-way, as the keys would have gone somewhere else, or Stop came meanwhile.
+        /// It ended part-way, as the keys would have gone somewhere else, or Stop came meanwhile;
+        /// or it was left for later, as the user was using the mouse. Claude gets a picture with it.
         case cutShort(String)
         /// Stop came before anything was done: the whole message for Claude.
         case notDone(String)
@@ -952,36 +962,46 @@ extension ToolRouter {
             let button = try mouseButton(arguments)
             let clicks = min(max(try arguments.optionalInt("clicks") ?? 1, 1), 3)
             let flags = try clickFlags(arguments)
-            if let refusal = try offLimitsRefusal(tool, arguments, points: [point]) ?? ownWindowRefusal(tool, points: [point]) {
-                return await then(.notDone(refusal), stopped)
-            }
 
+            let bringsUpMenu = button == .right || flags.contains(.maskControl)
             let offLimitsWatch = OffLimitsWatch(points: [point])
-            let clicked = await reachingUnderBar([point], stopped: stopped) { stopped in
+            let use = try await usingPointer(for: tool, arguments, at: [point],
+                                             givingBackAfter: bringsUpMenu ? PointerLoan.restAfterMenuClick : PointerLoan.restAfterAction,
+                                             stopped: stopped) { stopped in
                 await input.click(at: point, button: button, count: clicks, flags: flags,
                                   shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped))
+            }
+            let clicked: Bool
+            switch use {
+            case .notUsed(let outcome): return await then(outcome, stopped)
+            case .used(let done): clicked = done
             }
             if let app = offLimitsWatch.app { return await then(.notDone(OffLimits.refusal(app.name)), stopped) }
             guard clicked else { return await then(.notDone("Nothing was clicked. \(Self.stoppedMessage)"), stopped) }
             // Drawn once the click is made, so that it never holds the click up.
-            overlay.ripple(at: overlayPoint(point))
+            overlay.clicked(at: overlayPoint(point), times: clicks)
             return await then(.done("Clicked.", settle: .pointer), stopped)
 
         case .drag:
             let start = try screenPoint(arguments, x: "from_x", y: "from_y")
             let end = try screenPoint(arguments, x: "to_x", y: "to_y")
-            if let refusal = try offLimitsRefusal(tool, arguments, points: [start, end]) ?? ownWindowRefusal(tool, points: [start, end]) {
-                return await then(.notDone(refusal), stopped)
-            }
             // Both ends are looked at until the button goes down, then only where the drag ends:
             // what it moves, such as a window, uncovers whatever was behind where it began.
             // Stopped on the way, by Stop, the Mac locking or an off-limits app, it goes back and
             // lets go where it began, so nothing is dropped anywhere (InputController.drag).
             let offLimitsWatch = OffLimitsWatch(points: [start, end])
-            let dragged = await reachingUnderBar([start, end], stopped: stopped) { stopped in
-                await input.drag(from: start, to: end, shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped),
-                                 pressed: { offLimitsWatch.points = [end] })
+            let use = try await usingPointer(for: tool, arguments, at: [start, end], stopped: stopped) { stopped in
+                await input.drag(from: start, to: end, shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped)) {
+                    offLimitsWatch.points = [end]
+                    overlay.cursor.drag(to: overlayPoint(end), after: InputController.holdBeforeDrag, lasting: InputController.dragTravel)
+                }
             }
+            let dragged: InputController.DragOutcome
+            switch use {
+            case .notUsed(let outcome): return await then(outcome, stopped)
+            case .used(let outcome): dragged = outcome
+            }
+            if dragged != .notStarted { overlay.cursor.letGo(at: overlayPoint(dragged == .done ? end : start)) }
             if let app = offLimitsWatch.app {
                 return await then(.notDone((dragged == .takenBack ? Self.dragTakenBack : "") + OffLimits.refusal(app.name)), stopped)
             }
@@ -1006,14 +1026,12 @@ extension ToolRouter {
             case "right": horizontal = amount
             default: horizontal = -amount    // left
             }
-            if let refusal = try offLimitsRefusal(tool, arguments, points: [point]) ?? ownWindowRefusal(tool, points: [point]) {
-                return await then(.notDone(refusal), stopped)
-            }
             let offLimitsWatch = OffLimitsWatch(points: [point])
-            await reachingUnderBar([point], stopped: stopped) { stopped in
+            let use: PointerUse<Void> = try await usingPointer(for: tool, arguments, at: [point], stopped: stopped) { stopped in
                 await input.scroll(at: point, vertical: vertical, horizontal: horizontal,
                                    shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped))
             }
+            if case .notUsed(let outcome) = use { return await then(outcome, stopped) }
             if let app = offLimitsWatch.app { return await then(.notDone(OffLimits.refusal(app.name)), stopped) }
             return await then(.done("Scrolled \(direction).", settle: .light), stopped)
 
@@ -1063,14 +1081,24 @@ extension ToolRouter {
 
         case .moveMouse:
             let point = try screenPoint(arguments, x: "x", y: "y")
-            if let refusal = try offLimitsRefusal(tool, arguments, points: [point]) { return await then(.notDone(refusal), stopped) }
             let offLimitsWatch = OffLimitsWatch(points: [point])
-            return await reachingUnderBar([point], restingAt: point, stopped: stopped) { stopped in
+            // The pointer stays there for the picture, and in a list until something else needs it:
+            // whoever carries out the action or the list ends that (`PointerLending.endHold`).
+            let use = try await usingPointer(for: tool, arguments, at: [point], resting: true, stopped: stopped) { stopped in
                 // Looked at once more just before the move: what is under the point can change.
                 let refused = watchingOffLimits(offLimitsWatch, or: stopped)
-                if !refused() { input.move(to: point) }
-                if let app = offLimitsWatch.app { return await then(.notDone(OffLimits.refusal(app.name)), stopped) }
+                if refused() {
+                    input.lending.giveBack()    // it never moved, so that is at once
+                    let refusal = offLimitsWatch.app.map { OffLimits.refusal($0.name) }
+                    return await then(.notDone(refusal ?? "The pointer was not moved. \(Self.stoppedMessage)"), stopped)
+                }
+                input.move(to: point)
+                input.lending.hold(at: point, stopped: stopped)
                 return await then(.done("Moved the pointer.", settle: .hover), stopped)
+            }
+            switch use {
+            case .used(let result): return result
+            case .notUsed(let outcome): return await then(outcome, stopped)
             }
 
         case .wait:

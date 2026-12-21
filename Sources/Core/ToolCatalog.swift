@@ -143,7 +143,7 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.moveMouse.rawValue,
-            description: "Move the pointer to a point without clicking, to reveal a hover menu or tooltip. Returns a new screenshot.",
+            description: "Move the pointer to a point without clicking, to reveal a hover menu or tooltip. Returns a new screenshot. Then the pointer goes back to where the user had it, so to use something that shows only while the pointer is there, move there and click it in one do_actions list.",
             inputSchema: schema(["x": xProperty, "y": yProperty], required: ["x", "y"])
         ),
         MCPTool(

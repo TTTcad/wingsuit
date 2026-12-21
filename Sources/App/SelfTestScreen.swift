@@ -774,7 +774,14 @@ extension SelfTest {
     }
 
     private func testMouse(_ window: PracticeWindow, _ input: InputController, picture: (CGPoint) -> [String: JSONValue],
-                           call: (ToolName, [String: JSONValue]) async -> ToolReply) async {
+                           call: @escaping (ToolName, [String: JSONValue]) async -> ToolReply) async {
+        // Where whoever runs the test has the pointer. It is theirs again after every action.
+        let home = input.pointerLocation()
+        if SafeMode.isOn { input.pointerForTesting = home }    // a rehearsal leaves the real one alone
+        func pointerIsHome() async -> Bool {
+            _ = await waitUntil(1) { !input.lending.isOut }
+            return isNear(input.pointerLocation(), home, within: 1.6)
+        }
         let pad = window.pad
         let spot = CGPoint(x: 120, y: 80)
         let there = picture(window.globalPoint(spot, in: pad))
@@ -791,6 +798,9 @@ extension SelfTest {
             check("and is known to be the app's own", seen.allSatisfy(\.isOwn) && !seen.isEmpty)
             check("the practice window has the keyboard", window.isKeyWindow && NSApp.isActive)
         }
+        var isHome = await pointerIsHome()
+        check("and the pointer is back where it was, and shows", isHome && !input.lending.cloak.isHidden,
+              otherwise: "\(input.pointerLocation()), from \(home)")
 
         pad.records = []
         _ = await call(.click, there.merging(["clicks": 2]) { $1 })
@@ -816,12 +826,18 @@ extension SelfTest {
         check("a drag from one place to another", seen.first?.type == .leftMouseDown && seen.last?.type == .leftMouseUp && seen.count > 4
                 && isNear(seen.first?.point ?? .zero, spot, within: 1.6) && isNear(seen.last?.point ?? .zero, end, within: 1.6),
               "\(seen.count) events" + (reply.isError ? reply.text : ""))
+        isHome = await pointerIsHome()
+        check("after that too the pointer is back where it was", isHome, otherwise: "\(input.pointerLocation()), from \(home)")
 
-        _ = await call(.moveMouse, picture(window.center(of: window.patches[1])))
-        if !SafeMode.isOn {
-            check("moving the pointer", isNear(input.pointerLocation(), window.center(of: window.patches[1]), within: 1.6),
-                  otherwise: "\(input.pointerLocation())")
-        }
+        // It rests there until its picture is taken, and goes back.
+        let patch = window.center(of: window.patches[1])
+        let onPatch = picture(patch)
+        let moving = Task { @MainActor in await call(.moveMouse, onPatch) }
+        let rests = await waitUntil(0.1) { input.lending.isHeld && isNear(input.pointerLocation(), patch, within: 1.6) }
+        _ = await moving.value
+        isHome = await pointerIsHome()
+        check("moving the pointer, and back", rests && isHome && !input.lending.cloak.isHidden,
+              otherwise: "rested there: \(rests), now \(input.pointerLocation()), from \(home)")
 
         // Which way things scroll.
         let scroller = window.scroller

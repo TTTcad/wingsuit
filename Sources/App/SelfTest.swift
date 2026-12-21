@@ -76,6 +76,7 @@ final class SelfTest {
         await runGroup("input") { await self.testInput() }
         await runGroup("clicks") { await self.testClicks() }
         await runGroup("acting") { await self.testActing() }
+        await runGroup("cursor") { await self.testCursor() }
         await runGroup("bridge") { await self.testBridge() }
         await runGroup("claude") { await self.testClaudeReadiness() }
         await runGroup("panel") { await self.testPanel() }

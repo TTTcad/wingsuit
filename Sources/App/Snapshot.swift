@@ -37,6 +37,7 @@ enum Snapshots {
         renderOverlay(into: folder)
         renderOverlay(into: folder, accent: .orange, name: "25-circles-in-orange")
         renderGlowStyles(into: folder)
+        renderCursor(into: folder)
         renderAreaPicker(into: folder)
         renderMenuBarIcon(into: folder)
         renderListeningDot(into: folder)
@@ -983,7 +984,7 @@ enum Snapshots {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
 
-    private static func makeCanvas(size: NSSize, scale: CGFloat) -> NSBitmapImageRep? {
+    static func makeCanvas(size: NSSize, scale: CGFloat) -> NSBitmapImageRep? {
         let canvas = NSBitmapImageRep(bitmapDataPlanes: nil,
                                       pixelsWide: Int((size.width * scale).rounded()),
                                       pixelsHigh: Int((size.height * scale).rounded()),
@@ -993,7 +994,7 @@ enum Snapshots {
         return canvas
     }
 
-    private static func draw(into canvas: NSBitmapImageRep, _ body: () -> Void) {
+    static func draw(into canvas: NSBitmapImageRep, _ body: () -> Void) {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: canvas)
         body()

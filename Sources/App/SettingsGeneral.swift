@@ -13,9 +13,12 @@ struct GeneralSettingsTab: View {
     var body: some View {
         Form {
             Section("Appearance") {
-                LabeledContent("Accent color") {
+                LabeledContent {
                     AccentSwatches(selection: app.accent, choose: { app.setAccent($0) },
                                    openWheel: { actions.openColorWheel(app.accent) })
+                } label: {
+                    Text("Accent color")
+                    Text("Also colors Claude’s cursor.")
                 }
                 Picker(selection: Binding(get: { app.glowStyle }, set: { app.setGlowStyle($0) })) {
                     ForEach(GlowStyle.allCases) { style in

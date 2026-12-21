@@ -9,8 +9,8 @@ import AppKit
 final class PointerRest {
     /// How often the pointer is looked at while it rests.
     static let lookInterval = 0.025
-    /// How far the pointer may be from where it was put and still be there: where it lands is rounded.
-    static let tolerance: CGFloat = 2
+    /// How far the pointer may be from where it was put and still be there.
+    static let tolerance = PointerLoan.tolerance
     /// The pointer is put there at once, so after this long it has got there. Seen elsewhere from
     /// then on, the user has taken the mouse, even if it was never seen there: a hand already on
     /// the way to Stop moves it on before it is first looked at.
@@ -136,15 +136,9 @@ extension ToolRouter {
     /// answer changes nothing; without a picture, the windows and the app in front still tell.
     func lookAtSpots(_ spots: [CGPoint], stopped: @escaping () -> Bool) async -> SpotsLook {
         let picture = try? await glance(at: displayID, as: lastMapping, stopped: stopped)
-        let lookup = AppLookup.current
-        let me = ProcessInfo.processInfo.processIdentifier
+        let front = AppLookup.current.frontmostApp()?.bundleID
         // Wingsuit's own windows, such as the bar asking the question and its circles, don't count.
-        let windows = lookup.windowsInFront().filter { $0.processID != me }
-        let front = lookup.frontmostApp()?.bundleID
-        return SpotsLook(picture: picture.map { ScreenSignature($0.image) },
-                         windows: spots.map { spot in
-                             windows.first { $0.frame.contains(spot) }.map { SpotsLook.Window(number: $0.windowID, frame: $0.frame) }
-                         },
+        return SpotsLook(picture: picture.map { ScreenSignature($0.image) }, windows: windowsInFront(at: spots),
                          front: front == Bundle.main.bundleIdentifier ? nil : front)
     }
 

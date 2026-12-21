@@ -218,6 +218,9 @@ final class SelfTest {
         check("bundle identifier", Bundle.main.bundleIdentifier == AppDelegate.bundleIdentifier,
               Bundle.main.bundleIdentifier ?? "none")
         check("it is a menu-bar app with no Dock icon", (plist["LSUIElement"] as? Bool) == true)
+        check("a copy that tests itself is not taken for the app: a new version would wait for it to go, and give up",
+              !AppDelegate.isTheAppItself(getpid()) && AppDelegate.isTheAppItself(getppid())
+                  && !AppDelegate.otherInstances().contains { ProcessArguments.of($0.processIdentifier)?.contains("--self-test") == true })
         for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"] {
             check("macOS is told why: \(key)", !((plist[key] as? String) ?? "").isEmpty)
         }

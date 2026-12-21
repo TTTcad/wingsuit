@@ -16,7 +16,10 @@ if let status = UpdateInstalling.swapIfAsked(CommandLine.arguments) {
 MainActor.assumeIsolated {
     let mode = LaunchMode.parse(CommandLine.arguments)
     if case .normal(let relaunch) = mode, !AppDelegate.claimSingleInstance(relaunch: relaunch) {
-        exit(0)    // already running; that copy has been asked to show itself
+        // Already running; that copy has been asked to show itself.
+        Log.write("Another Wingsuit is running, so this one quits")
+        Log.flush()
+        exit(0)
     }
 
     let application = NSApplication.shared

@@ -20,6 +20,7 @@ func runUpdatesTests() {
     testSafeArchives()
     testVerifiedArchives()
     testWhatWasUnpacked()
+    testProcessArguments()
 }
 
 private func version(_ text: String) -> AppVersion {
@@ -670,4 +671,43 @@ private func testWhatWasUnpacked() {
     expect(ZipListing.unpackedMatches([.folder("Wingsuit.app"), .folder("Wingsuit.app/Contents"), .folder("Wingsuit.app/Contents/MacOS"),
                                        .file("Wingsuit.app/Contents/MacOS/Wingsuit", size: 5)], onlyFiles),
            "the folders a listed file is in needn't be listed themselves")
+}
+
+// MARK: Which other copies of Wingsuit count
+
+/// A new version waits for the app before it to go, but not for copies that test themselves: it tells them by what they
+/// were started with.
+private func testProcessArguments() {
+    section("What another process was started with")
+    func block(_ count: Int32, _ parts: [String], padding: Int = 5) -> [UInt8] {
+        var bytes = withUnsafeBytes(of: count) { Array($0) }
+        bytes += Array("/Applications/Wingsuit.app/Contents/MacOS/Wingsuit".utf8) + [UInt8](repeating: 0, count: padding)
+        for part in parts { bytes += Array(part.utf8) + [0] }
+        return bytes
+    }
+    expectEqual(ProcessArguments.parse(block(3, ["Wingsuit", "--self-test", "/tmp/results é.json", "PATH=/usr/bin", "HOME=/"])),
+                ["Wingsuit", "--self-test", "/tmp/results é.json"], "the arguments, without the environment")
+    expectEqual(ProcessArguments.parse(block(1, ["Wingsuit", "--self-test"], padding: 1)), ["Wingsuit"],
+                "a variable of the environment that looks like an argument isn't one")
+    expectEqual(ProcessArguments.parse(block(3, ["Wingsuit", "", "--relaunch"])), ["Wingsuit", "", "--relaunch"], "an empty one counts")
+    expect(ProcessArguments.parse(block(3, ["Wingsuit", "--relaunch"])) == nil, "fewer than there should be")
+    expect(ProcessArguments.parse(block(0, [])) == nil && ProcessArguments.parse(block(-1, ["Wingsuit"])) == nil, "none at all")
+    expect(ProcessArguments.parse([]) == nil && ProcessArguments.parse([1, 0, 0]) == nil && ProcessArguments.parse([1, 0, 0, 0]) == nil
+            && ProcessArguments.parse([1, 0, 0, 0, 47, 97]) == nil, "a block cut short")
+
+    expectEqual(ProcessArguments.of(getpid()), CommandLine.arguments, "this process")
+    let other = Process()
+    other.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    other.arguments = ["20"]
+    guard (try? other.run()) != nil else {
+        expect(false, "a process to look at could be started")
+        return
+    }
+    // For a moment, it is still a copy of this one.
+    let deadline = Date().addingTimeInterval(5)
+    while ProcessArguments.of(other.processIdentifier)?.last != "20", Date() < deadline { usleep(10_000) }
+    expectEqual(ProcessArguments.of(other.processIdentifier), ["/bin/sleep", "20"], "another one")
+    other.terminate()
+    other.waitUntilExit()
+    expect(ProcessArguments.of(other.processIdentifier) == nil, "one that has gone")
 }

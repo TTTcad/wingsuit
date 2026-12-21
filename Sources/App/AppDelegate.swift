@@ -40,11 +40,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: One copy at a time
 
-    /// Other running copies of the app (not counting helper processes of this one).
+    /// Other running copies of the app (not counting helper processes of this one, nor copies that test themselves or draw
+    /// pictures: a new version would give up its place to one of those, and the update would be taken back).
     static func otherInstances() -> [NSRunningApplication] {
         let me = ProcessInfo.processInfo.processIdentifier
         return NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
-            .filter { $0.processIdentifier != me && !$0.isTerminated }
+            .filter { $0.processIdentifier != me && !$0.isTerminated && isTheAppItself($0.processIdentifier) }
+    }
+
+    /// Whether a running copy was started as the app somebody uses. One that macOS says nothing about counts as such.
+    static func isTheAppItself(_ pid: pid_t) -> Bool {
+        guard let arguments = ProcessArguments.of(pid) else { return true }
+        if case .normal = LaunchMode.parse(arguments) { return true }
+        return false
     }
 
     /// Returns false if another copy is already running; that copy is asked to show itself.

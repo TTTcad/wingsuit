@@ -106,6 +106,7 @@ extension SelfTest {
         router.onPermissionProblem = { permissionProblems += 1 }
         defer {
             router.endTurn()
+            overlay.setControlGlow(false)
             overlay.clearHighlights()
             capturer.displayForTesting = nil
             capturer.delayForTesting = 0
@@ -173,6 +174,10 @@ extension SelfTest {
 
         // MARK: Clicks without the way there
 
+        // As in the app, where the screen glows from the start of a request: the window Claude's cursor is drawn in is
+        // up by the first click, which would otherwise be held up while it is made.
+        overlay.setControlGlow(true)
+        await snooze(0.6)
         var ripplesWhenPressed: Int?
         onEvent = { event in
             if event.type == .leftMouseDown, ripplesWhenPressed == nil { ripplesWhenPressed = overlay.model.ripples.count }

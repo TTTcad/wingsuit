@@ -41,9 +41,9 @@ enum WakePhrase {
     static let greetingBeforePlural = "hey"
 
     /// Marks after which a new sentence begins, and so may the words: the end of one, a mark that opens a Spanish
-    /// question or exclamation, or a line break, which stands for a pause after which recognition began again from
+    /// question or exclamation, a line break, or the mark of a pause after which recognition began again from
     /// nothing (see `SpokenText`).
-    static let sentenceBreaks: Set<Character> = [".", "!", "?", "…", "¿", "¡", "。", "！", "？", "\n"]
+    static let sentenceBreaks: Set<Character> = [".", "!", "?", "…", "¿", "¡", "。", "！", "？", "\n", SpokenText.pauseMark]
     /// At most this many of `fillersBefore` may come between such a beginning and the words.
     static let mostFillersBefore = 2
 
@@ -301,8 +301,8 @@ enum WakePhrase {
         while let again = firstMatch(in: rest), again.firstWord == 0 {
             rest = String(rest[again.range.upperBound...]).trimmingLeadingSeparators()
         }
-        // A line break stands for a pause: in what was said, a space.
-        return rest.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        // The mark of a pause is a space in what was said. A line break is the user's own: they said “new line”.
+        return rest.replacingOccurrences(of: String(SpokenText.pauseMark), with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func isApostrophe(_ character: Character) -> Bool {

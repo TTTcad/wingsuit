@@ -1887,9 +1887,9 @@ final class AppState: ObservableObject {
         panel?.focusComposer()
     }
 
-    /// Spoken words follow whatever had been typed before.
+    /// Spoken words follow whatever had been typed before, on the next line if that ended with a line break.
     private static func joined(_ typed: String, _ heard: String) -> String {
-        typed.trimmed.isEmpty ? heard : typed.trimmed + " " + heard
+        typed.trimmed.isEmpty ? heard : SpokenText.joined(typed.trimmingCharacters(in: .whitespaces), heard, by: " ")
     }
 
     // MARK: The shortcut: press once to talk; or tap to open, hold to talk

@@ -794,7 +794,7 @@ extension SelfTest {
         let main = titles(includesShow: true)
         let talk = state.pressOnceTalks ? ["Talk to Wingsuit"] : []
         let rest = ["Ask About an Area…", "New Conversation", "—", "Saved Requests", "History…", "—",
-                    "Model", "Settings…", "Setup Checklist…", "—", "Wingsuit \(AppState.version)", "Quit Wingsuit"]
+                    "Model", "Settings…", "Check for Updates…", "Setup Checklist…", "—", "Wingsuit \(AppState.version)", "Quit Wingsuit"]
         check("the menu bar menu: ways to ask, then requests from before, then how Wingsuit works",
               main == ["Show Wingsuit"] + talk + rest, otherwise: main.joined(separator: " | "))
         let fromBar = titles(includesShow: false)

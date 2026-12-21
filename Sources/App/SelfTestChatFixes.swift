@@ -781,8 +781,9 @@ extension SelfTest {
               view.isAccessibilityElement() && view.accessibilityRole() == .layoutArea
                   && view.accessibilityLabel() == "Ask About an Area" && view.accessibilityHelp() == AreaPickerView.instructions
                   && state.areaPicker.announcementsForTesting.count == announced + 1
-                  && state.areaPicker.announcementsForTesting.last == "Drag over the part of the screen you want to ask about. Esc cancels.",
-              otherwise: "\(view.accessibilityRole()?.rawValue ?? "no role"), “\(view.accessibilityLabel() ?? "")”")
+                  && state.areaPicker.announcementsForTesting.last == "Drag over the area you want to ask about. Esc cancels.",
+              otherwise: "\(view.accessibilityRole()?.rawValue ?? "no role"), “\(view.accessibilityLabel() ?? "")”, "
+                  + "“\(view.accessibilityHelp() ?? "")”, announced \(state.areaPicker.announcementsForTesting.dropFirst(announced))")
         let cancelled = view.accessibilityPerformCancel()
         _ = await waitUntil(3) { !state.areaPicker.isShowing && harness.panel.isVisible }
         check("and VoiceOver's Escape cancels it, as Esc does", cancelled && !state.areaPicker.isShowing && state.tray.isEmpty)

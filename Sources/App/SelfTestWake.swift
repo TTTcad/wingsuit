@@ -372,6 +372,16 @@ extension SelfTest {
         check("and all of it is sent", gotReply && harness.received.count == received + 2
               && sentWords.contains("\nClose the windows except the ones in Safari\n"), harness.summary())
 
+        // A line break the user says, as “new line”, is part of the request, here just before such a pause.
+        hear("Hey Wingsuit, add eggs to my list\n")
+        _ = await listening()
+        hear(TestHarness.request("and milk", [["say": "Added them"]]))
+        _ = await lastWords()
+        gotReply = await replied("Added them")
+        sentWords = harness.received.last ?? ""
+        check("a line break the user says stays in what is sent", gotReply && harness.received.count == received + 3
+              && sentWords.contains("\nAdd eggs to my list\nand milk\n"), harness.summary())
+
         // Recognition that ends by itself in the middle of a request: another goes on from there.
         hear("Hey Wingsuit, open the")
         _ = await listening()
@@ -385,7 +395,7 @@ extension SelfTest {
         _ = await lastWords()
         gotReply = await replied("Opened Downloads")
         sentWords = harness.received.last ?? ""
-        check("all of which is sent", gotReply && harness.received.count == received + 3
+        check("all of which is sent", gotReply && harness.received.count == received + 4
               && sentWords.contains("\nOpen the Downloads folder\n"), harness.summary())
 
         // Pressing the shortcut sends at once.

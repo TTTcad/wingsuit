@@ -31,15 +31,16 @@ struct WakeTranscript: Equatable {
     /// they are not in it there. `startsMidway`: that recognition started in the middle of what was being said.
     init?(heard text: String, startsMidway: Bool = false) {
         guard let match = WakePhrase.firstMatch(in: text, startsMidway: startsMidway) else { return nil }
-        withWords = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        withWords = text.trimmingCharacters(in: .whitespaces)
         wordsBefore = match.firstWord
         calledAt = match.firstWord
     }
 
     /// Takes the next report of speech recognition.
     mutating func update(_ report: String) {
-        let report = report.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !report.isEmpty else { return }
+        guard !report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        // Line breaks at its ends stay, as in `SpokenText`: the user said them.
+        let report = report.trimmingCharacters(in: .whitespaces)
         // The words, about where they were: the nearest, as others may come before them, as in “et wingsuit” in
         // “parapente et wingsuit. Hey Wingsuit”.
         let nearest = isAnotherRecognition ? nil : WakePhrase.matches(in: report)
@@ -63,8 +64,7 @@ struct WakeTranscript: Equatable {
 
     /// Everything heard, the words included.
     var text: String {
-        let rest = later.text
-        return rest.isEmpty ? withWords : withWords + " " + rest
+        SpokenText.joined(withWords, later.withEnds, by: later.pause).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// What was said after the words; after the second time, when they were said twice in a row.

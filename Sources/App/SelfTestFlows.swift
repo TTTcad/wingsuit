@@ -2052,6 +2052,13 @@ extension SelfTest {
               && state.voiceState == .off, harness.summary())
         _ = await waitUntil(5) { state.phase == .idle }
         check("and the text field is empty again", state.draft.isEmpty)
+        state.draft = "Dear Anna,\n"
+        state.toggleVoice()
+        _ = await listening()
+        speech.rehearse(hearing: "thank you")
+        check("typed text that ends with a line break keeps it: the spoken words go on the next line",
+              state.draft == "Dear Anna,\nthank you", state.draft)
+        state.cancelVoice()
 
         // Cancelling.
         let received = harness.received.count

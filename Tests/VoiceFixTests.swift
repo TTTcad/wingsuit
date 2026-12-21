@@ -47,17 +47,19 @@ func runVoiceFixTests() {
         expectEqual(request("Hey wing suits, open Safari"), "open Safari")
         expectEqual(request("Hi wing suit, open Safari"), "open Safari", "the name in two words, after another greeting")
 
-        // A pause, after which recognition began again from nothing: a line break in what was heard.
-        expectEqual(request("the music is loud and then\nhey Wingsuit pause it"), "pause it", "at the start of what is said after a pause")
-        expectEqual(request("the music\nis loud hey Wingsuit pause it"), nil, "not further on in it")
-        expectEqual(request("Hey Wingsuit open\nSafari"), "open Safari", "a pause in the request is a space in what is sent")
+        // A pause, after which recognition began again from nothing: a mark in what was heard.
+        let pause = String(SpokenText.pauseMark)
+        expectEqual(request("the music is loud and then\(pause)hey Wingsuit pause it"), "pause it", "at the start of what is said after a pause")
+        expectEqual(request("the music\(pause)is loud hey Wingsuit pause it"), nil, "not further on in it")
+        expectEqual(request("Hey Wingsuit open\(pause)Safari"), "open Safari", "a pause in the request is a space in what is sent")
+        expectEqual(request("the music is loud and then\nhey Wingsuit pause it"), "pause it", "nor does a new line go on with the one before")
 
         // Recognition that started in the middle of what was being said.
         expectEqual(request("Hey Wingsuit open Mail", midway: true), nil, "its first words begin nothing")
         expectEqual(request("et wingsuit dans les Alpes", midway: true), nil)
         expectEqual(request("um hey Wingsuit open Mail", midway: true), nil)
         expectEqual(request("the cliffs. Hey Wingsuit open Mail", midway: true), "open Mail", "after the end of a sentence, they do")
-        expectEqual(request("the cliffs\nhey Wingsuit open Mail", midway: true), "open Mail", "and after a pause")
+        expectEqual(request("the cliffs\(pause)hey Wingsuit open Mail", midway: true), "open Mail", "and after a pause")
 
         // Every time they were said, and which of them call Wingsuit.
         let all = WakePhrase.matches(in: "Hey Wingsuit, tell Bob et wingsuit is fun. OK Wingsuit, stop")
@@ -104,13 +106,60 @@ func runVoiceFixTests() {
         stop?.update("Okay, hey Wingsuit, what's the weather, hey Wingsuit, stop")
         expectEqual(stop?.afterLast, "stop", "and “stop” after the last time")
 
-        var spoken = SpokenText(pause: "\n")
+        var spoken = SpokenText(marksPauses: true)
         for report in ["the music is loud and then", "hey Wingsuit", "hey Wingsuit pause it"] { spoken.update(report) }
-        expectEqual(spoken.text, "the music is loud and then\nhey Wingsuit pause it", "a line break where recognition began again")
+        expectEqual(spoken.text, "the music is loud and then\(SpokenText.pauseMark)hey Wingsuit pause it", "a mark where recognition began again")
         expectEqual(WakePhrase.request(in: spoken.text), "pause it", "and the words count there")
         var usual = SpokenText()
         for report in ["the music is loud and then", "hey Wingsuit", "hey Wingsuit pause it"] { usual.update(report) }
         expectEqual(usual.text, "the music is loud and then hey Wingsuit pause it", "otherwise a space, as before")
+    }
+
+    section("Line breaks the user says")
+    do {
+        // Recognition writes a line break for “new line”, and two for “new paragraph”: they are part of the request.
+        let list = "add to my note: eggs\nmilk\nbread"
+        expectEqual(request("Hey Wingsuit, \(list)"), list, "they stay in a request after “Hey Wingsuit”")
+        expectEqual(WakePhrase.requestAfterLast(in: "Hey Wingsuit, hey Wingsuit, \(list)"), list)
+        expectEqual(WakePhrase.afterLeadingWords(in: "Hey Wingsuit, \(list)"), list, "and when the words are said while Wingsuit listens already")
+        expectEqual(request("Hey Wingsuit, write: Dear Anna,\n\nThank you"), "write: Dear Anna,\n\nThank you", "a new paragraph too")
+        expectEqual(request("Hey Wingsuit\n\nopen Mail\n"), "open Mail", "but none before the first word, or after the last")
+        expectEqual(WakePhrase.tidied("open Mail\nand Safari"), "Open Mail\nand Safari")
+
+        // "|": another recognition takes over, or another microphone.
+        func shortcut(_ reports: String...) -> String {
+            var spoken = SpokenText()
+            for report in reports { if report == "|" { spoken.startOver() } else { spoken.update(report) } }
+            return spoken.text
+        }
+        func wake(_ reports: String...) -> String? {
+            var transcript = WakeTranscript(heard: "Hey Wingsuit")
+            for report in reports { if report == "|" { transcript?.startOver() } else { transcript?.update(report) } }
+            return transcript?.request
+        }
+        let note = "add to my note eggs"
+        expectEqual(shortcut("\(note)\nmilk"), "\(note)\nmilk", "after the shortcut as well")
+        expectEqual(wake("Hey Wingsuit, \(note)\nmilk"), "\(note)\nmilk")
+        // Beside a pause after which recognition began again from nothing, the line break takes the place of the space.
+        expectEqual(shortcut("\(note)\n", "milk", "milk and bread"), "\(note)\nmilk and bread", "said just before a pause")
+        expectEqual(wake("Hey Wingsuit, \(note)\n", "milk", "milk and bread"), "\(note)\nmilk and bread")
+        expectEqual(shortcut(note, "\nmilk", "\nmilk and bread"), "\(note)\nmilk and bread", "or just after it")
+        expectEqual(wake("Hey Wingsuit, \(note)", "\nmilk", "\nmilk and bread"), "\(note)\nmilk and bread")
+        expectEqual(shortcut("\(note)\n\n", "|", "Thank you"), "\(note)\n\nThank you", "or before another recognition takes over")
+        expectEqual(wake("Hey Wingsuit, \(note)\n\n", "|", "Thank you"), "\(note)\n\nThank you")
+        expectEqual(wake("Hey Wingsuit", "\(note)\n", "milk", "|", "\nbread"), "\(note)\nmilk\nbread", "each time")
+        // Nothing hangs on at the end, and a report that holds nothing else changes nothing.
+        expectEqual(shortcut("\(note)\n"), note, "at the end of what was said, there is none")
+        expectEqual(wake("Hey Wingsuit, \(note)\n"), note)
+        expectEqual(shortcut(note, "\n"), note, "nor for a new line with nothing in it")
+        expectEqual(wake("Hey Wingsuit, \(note)", "\n"), note)
+        // “Hey Wingsuit” on a new line begins what is said there, a pause or not.
+        var spoken = SpokenText(marksPauses: true)
+        for report in ["the music is loud\n", "hey Wingsuit", "hey Wingsuit pause it\nplease"] { spoken.update(report) }
+        expectEqual(spoken.text, "the music is loud\nhey Wingsuit pause it\nplease", "no mark where a line break is")
+        expectEqual(request(spoken.text), "pause it\nplease")
+        expectEqual(WakePhrase.stopIntent(of: WakePhrase.requestAfterLast(in: "Hey Wingsuit\nstop") ?? ""), .stop, "“stop” counts all the same")
+        expect(WakePhrase.isNeverMind("Never\nmind"), "and so does “never mind”")
     }
 
     section("Recognition that starts in the middle of what is said")

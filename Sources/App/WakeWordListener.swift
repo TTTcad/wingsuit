@@ -123,9 +123,9 @@ final class WakeWordListener: ObservableObject {
     private var recognitionID = 0
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    /// What the recognition going on heard. A line break goes where it began again from nothing after a pause, as
+    /// What the recognition going on heard. A mark goes where it began again from nothing after a pause, as
     /// someone may start saying something new there: “Hey Wingsuit” counts there as it does at the start.
-    private var spoken = SpokenText(pause: "\n")
+    private var spoken = SpokenText(marksPauses: true)
     /// The words were heard in the recognition going on, and dealt with: once is enough.
     private var phraseDealtWith = false
     private var following = Following.nothing
@@ -479,7 +479,7 @@ final class WakeWordListener: ObservableObject {
         request = nil
         task?.cancel()
         task = nil
-        spoken = SpokenText(pause: "\n")
+        spoken = SpokenText(marksPauses: true)
         phraseDealtWith = false
     }
 
@@ -522,7 +522,7 @@ final class WakeWordListener: ObservableObject {
         }
         // From here on, what is said after the words is worked out from where they were heard, also should
         // recognition begin again from nothing after a pause.
-        transcript = WakeTranscript(heard: spoken.text, startsMidway: gate.startsMidway)
+        transcript = WakeTranscript(heard: spoken.withEnds, startsMidway: gate.startsMidway)
         recognitionsGoneOn = 0
         switch use {
         case .request(let timings):

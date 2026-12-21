@@ -317,20 +317,28 @@ extension SelfTest {
                   && sentWords.contains("\nWhat time is it\n") && !sentWords.contains("Remind me"), otherwise: harness.summary())
         check("and what was typed stays in the text field, as it was", state.draft == "Remind me to call", otherwise: state.draft)
 
-        _ = await waitUntil(2) { panel.isKey }
+        await snooze(ListeningSound.stop.length + 0.2)    // until then the listener passes over its own stop sound
+        // Claude has just worked, so the chat has given the keyboard back: the user clicks in its text field first.
+        state.showPanel(focus: true)
+        let chatHasKeyboardAgain = await waitUntil(2) { panel.isKey }
         await typeKey(15, "r")    // the user types in the chat
         let typing = state.wakeWhileTyping == .passesOver
         state.draft = "Remind me to call Sam"
         received = harness.received.count
         for _ in 0..<3 { listener.rehearse(soundLevel: -62) }    // the room
         listener.rehearse(soundLevel: -30)    // they say something
+        let heardThem = listener.isRecognizing
         hear("Hey Wingsuit, open Safari")
         await snooze(0.3)
         check("while the user types in the chat, “Hey Wingsuit” is passed over: what they type stays theirs",
-              typing && state.voiceState == .off && !listener.isTakingDownRequest && harness.received.count == received
-                  && state.draft == "Remind me to call Sam", otherwise: "\(state.voiceState), \(state.draft)")
+              chatHasKeyboardAgain && typing && heardThem && state.voiceState == .off && !listener.isTakingDownRequest
+                  && harness.received.count == received && state.draft == "Remind me to call Sam",
+              otherwise: "\(state.voiceState), \(state.draft); the chat has the keyboard: \(chatHasKeyboardAgain), "
+                  + "typing noticed: \(typing), heard them: \(heardThem)")
         // They talk on. Recognition starts again in the middle of it, and once they have stopped typing, hears this.
+        let endedThere = !listener.isRecognizing
         listener.rehearse(soundLevel: -30)
+        let startedAgain = listener.isRecognizing
         let talkingUntil = SpeechController.clock() + WakeWhileTyping.stillTyping + 0.3
         while SpeechController.clock() < talkingUntil {
             await snooze(0.2)
@@ -339,19 +347,20 @@ extension SelfTest {
         hear("OK Wingsuit did it")
         await snooze(0.3)
         check("what recognition then hears first is in the middle of what they say: the words there begin nothing",
-              state.voiceState == .off && !listener.isTakingDownRequest && state.wakeWhileTyping != .passesOver,
-              otherwise: "\(state.voiceState), \(state.wakeWhileTyping)")
+              endedThere && startedAgain && state.voiceState == .off && !listener.isTakingDownRequest
+                  && state.wakeWhileTyping != .passesOver,
+              otherwise: "\(state.voiceState), \(state.wakeWhileTyping), recognition ended \(endedThere) and started again \(startedAgain)")
         hear("OK Wingsuit did it. Hey Wingsuit, open Safari")
         check("unless they begin a sentence there", state.voiceSource == .wakeWord && state.voiceState != .off,
               otherwise: "\(state.voiceState)")
         state.cancelVoice()
         hear(nil, isFinal: true)
 
-        _ = await waitUntil(2) { panel.isKey }
         state.draft = "Note: "
         received = harness.received.count
         hear("Hey Wingsuit, open")
         let takingDown = await listening()
+        state.showPanel(focus: true)    // the user clicks in the chat, in case another app has taken the keyboard meanwhile
         await typeKey(7, "x")
         check("a key typed in the chat while Wingsuit takes down a request after “Hey Wingsuit” ends that, "
                 + "and goes into the text field, after what was there",

@@ -310,9 +310,11 @@ final class SpeechController {
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return "No microphone was found." }
 
-        let tap = Self.makeTap(feeding: request) { [weak self] decibels, time in
+        let tap = Self.makeTap(feeding: request, voicing: VoicedSoundTap()) { [weak self] decibels, voicedFor, stillVoicedFor, time in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.heard(decibels: decibels, at: time, id: id) }
+                MainActor.assumeIsolated {
+                    self?.heard(decibels: decibels, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time, id: id)
+                }
             }
         }
         // Without a format of its own, the tap takes whatever the microphone delivers.
@@ -392,11 +394,14 @@ final class SpeechController {
         }
     }
 
-    nonisolated private static func makeTap(feeding request: SFSpeechAudioBufferRecognitionRequest,
-                                            report: @escaping @Sendable (_ decibels: Double, _ time: Double) -> Void) -> AVAudioNodeTapBlock {
+    nonisolated private static func makeTap(
+        feeding request: SFSpeechAudioBufferRecognitionRequest, voicing: VoicedSoundTap,
+        report: @escaping @Sendable (_ decibels: Double, _ voicedFor: Double, _ stillVoicedFor: Double, _ time: Double) -> Void
+    ) -> AVAudioNodeTapBlock {
         { buffer, _ in
             request.append(buffer)
-            report(decibels(of: buffer), clock())
+            let voiced = voicing.voicing(buffer)
+            report(decibels(of: buffer), voiced.longest, voiced.still, clock())
         }
     }
 
@@ -410,10 +415,11 @@ final class SpeechController {
 
     // MARK: While listening
 
-    /// The level of a piece of the microphone's sound, in dBFS.
-    private func heard(decibels: Double, at time: Double, id: Int) {
+    /// The level of a piece of the microphone's sound, in dBFS; for how long steady voiced sound had gone on at the most
+    /// in it, and for how long that still going on at its end had, in seconds: see `VoicedSound`.
+    private func heard(decibels: Double, voicedFor: Double, stillVoicedFor: Double, at time: Double, id: Int) {
         guard recognitionID == id, stage == .listening else { return }
-        activity.hear(decibels, at: time)
+        activity.hear(decibels, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time)
         onLevel?(Self.shownLevel(decibels))
     }
 
@@ -450,7 +456,7 @@ final class SpeechController {
             // It ended by itself, which it does after about a minute. That is
             // fine if the user had stopped talking by then.
             isComplete = isComplete && timings.map {
-                !$0.mayStillBeTalking(now: Self.clock(), lastWordsAt: lastWordsAt ?? startedAt, lastSpeechAt: activity.lastSpeechAt)
+                !$0.mayStillBeTalking(now: Self.clock(), lastWordsAt: lastWordsAt ?? startedAt, lastFillerAt: activity.lastFillerAt)
             } == true
         }
         deliver(isComplete: isComplete)
@@ -460,7 +466,8 @@ final class SpeechController {
     private func checkWhetherDone() {
         guard stage == .listening, let timings else { return }
         let now = Self.clock()
-        switch timings.verdict(startedAt: startedAt, now: now, lastWordsAt: lastWordsAt, lastSpeechAt: activity.lastSpeechAt) {
+        switch timings.verdict(startedAt: startedAt, now: now, lastWordsAt: lastWordsAt, lastFillerAt: activity.lastFillerAt,
+                               lastVoiceAt: activity.lastVoiceAt, voicedSince: activity.voicedSince) {
         case .listen(let until):
             silenceTimer?.cancel()
             let id = sessionID
@@ -470,15 +477,15 @@ final class SpeechController {
                 self.checkWhetherDone()
             }
         case .done:
-            // Speech-like sound that goes on with no new words is most likely the room. It may
-            // be the user, though, with their words not made out yet: then nothing is sent by itself.
-            finish(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastWordsAt, lastSpeechAt: activity.lastSpeechAt))
+            // An “umm” that goes on and on with no new words is most likely the room. It may be the user, though,
+            // with their words not made out yet: then nothing is sent by itself.
+            finish(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastWordsAt, lastFillerAt: activity.lastFillerAt))
         case .nothingSaid:
             // Words that only come in after this are the start of something the user was still saying.
             finish(cutShort: true)
         case .tooLong:
             Log.write("Listened for as long as it may")
-            finish(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastWordsAt, lastSpeechAt: activity.lastSpeechAt))
+            finish(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastWordsAt, lastFillerAt: activity.lastFillerAt))
         }
     }
 
@@ -489,10 +496,12 @@ final class SpeechController {
         recognitionUpdate(id: recognitionID, text: words, isFinal: isFinal, trouble: nil)
     }
 
-    /// Behaves as if the microphone had picked up sound this loud, in dBFS, in the self-test's safe mode.
-    func rehearse(soundLevel decibels: Double) {
+    /// Behaves as if the microphone had picked up sound this loud, in dBFS, in the self-test's safe mode; voiced, and
+    /// steady for `voicedFor` seconds by now and still going on, as a held “ummm” is once that is 0.5 or more (see
+    /// `VoicedSound`). Sound that is not voiced, such as the room's, ends it.
+    func rehearse(soundLevel decibels: Double, voicedFor: Double = 0) {
         guard SafeMode.isOn else { return }
-        heard(decibels: decibels, at: Self.clock(), id: recognitionID)
+        heard(decibels: decibels, voicedFor: voicedFor, stillVoicedFor: voicedFor, at: Self.clock(), id: recognitionID)
     }
 
     /// Whether listening ends by itself, and when; for the self-test.

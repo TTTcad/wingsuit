@@ -46,11 +46,19 @@ struct WakeGate: Equatable {
     var isRecognizing: Bool { recognizingSince != nil }
     /// When speech-like sound was last heard; nil if it never was.
     var lastSpeechAt: Double? { activity.lastSpeechAt }
+    /// When an “umm” was last heard; nil if one never was. See `VoiceActivity.lastFillerAt`.
+    var lastFillerAt: Double? { activity.lastFillerAt }
+    /// When a voice was last heard; nil if one never was. See `VoiceActivity.lastVoiceAt`.
+    var lastVoiceAt: Double? { activity.lastVoiceAt }
+    /// When the steady voiced sound going on now began; nil while there is none. See `VoiceActivity.voicedSince`.
+    var voicedSince: Double? { activity.voicedSince }
 
-    /// Takes the level of one piece of the microphone's sound, in dBFS, heard at `time`.
-    mutating func hear(_ level: Double, at time: Double) -> Decision {
+    /// Takes the level of one piece of the microphone's sound, in dBFS, heard at `time`; for how long steady voiced
+    /// sound had gone on at the most in it, and for how long that still going on at its end had, in seconds (see
+    /// `VoiceActivity.hear` and `VoicedSound`). Any speech-like sound starts recognition.
+    mutating func hear(_ level: Double, voicedFor: Double = 0, stillVoicedFor: Double? = nil, at time: Double) -> Decision {
         let speechBefore = activity.lastSpeechAt
-        let speechLike = activity.hear(level, at: time)
+        let speechLike = activity.hear(level, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time)
         guard let since = recognizingSince else {
             guard speechLike else { return .none }
             recognizingSince = time

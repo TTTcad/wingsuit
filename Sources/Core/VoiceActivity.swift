@@ -8,6 +8,12 @@ import Foundation
 /// someone who keeps talking is not taken for the background. Sound counts as
 /// speech-like when it is well above the background, and not very quiet in itself.
 ///
+/// It also tells an “umm” from other sounds: speech-like sound that is steady and voiced (see
+/// `VoicedSound`), and has gone on for at least `shortestFiller`, as when someone holds an
+/// “ummm” while they think. A grunt, a cough, a laugh or a click is speech-like, but no “umm”.
+/// Steady voiced sound that is shorter may still be a voice: a word, or the start of one, as
+/// well as a grunt or a laugh.
+///
 /// Times are in seconds, on any clock that only goes forward.
 struct VoiceActivity: Equatable {
     /// Speech-like sound is at least this much louder than the background, in decibels.
@@ -19,11 +25,27 @@ struct VoiceActivity: Equatable {
     /// A microphone that delivers nothing at all, as when it is only starting up,
     /// says nothing about the room. Levels at or below this, in dBFS, are passed over.
     static let silence = -100.0
+    /// Steady voiced sound is an “umm” once it has gone on for this long, in seconds. A grunt is shorter.
+    static let shortestFiller = 0.5
+    /// Steady voiced sound this long, in seconds, may be the user's voice: a syllable, short as some are, as well as a
+    /// grunt or a laugh. Shorter, it is more likely a knock, or the clatter of a keyboard. `VoicedSound` counts in steps
+    /// of 10 milliseconds: this is 6 of them, as a number between two counts is never rounded the wrong way.
+    static let shortestVoice = 0.055
 
     /// How loud the background is, in dBFS. Nil until there has been sound to learn it from.
     private(set) var background: Double?
     /// When speech-like sound was last heard. Nil until it has been.
     private(set) var lastSpeechAt: Double?
+    /// When an “umm” was last heard: speech-like sound that had been steady and voiced for at least
+    /// `shortestFiller` by then. While one goes on, this keeps up with it; once it ends, it is when it ended.
+    /// Nil until one has been heard.
+    private(set) var lastFillerAt: Double?
+    /// When a voice was last heard: speech-like sound that had been steady and voiced for at least `shortestVoice`.
+    /// Every “umm” is one. Nil until one has been heard.
+    private(set) var lastVoiceAt: Double?
+    /// When the steady voiced sound going on at the end of the last piece of sound began, if that piece was
+    /// speech-like; nil while there is none. It may be too short yet to tell whether it is a voice.
+    private(set) var voicedSince: Double?
     /// When the last sound that counted was heard.
     private var lastHeardAt: Double?
     /// Sound before this moment is passed over altogether: the microphone is settling,
@@ -34,11 +56,19 @@ struct VoiceActivity: Equatable {
         ignoredUntil = ignoringUntil
     }
 
-    /// Takes the level of one piece of sound, in dBFS, heard at `time`.
-    /// Returns whether it sounded like speech.
+    /// Takes the level of one piece of sound, in dBFS, heard at `time`, and, as `VoicedSound` tells, `voicedFor`: for
+    /// how long, in seconds, steady voiced sound had gone on at the most in it (0 if it was not voiced); and
+    /// `stillVoicedFor`: for how long the steady voiced sound still going on at its end had (0 if none was).
+    /// Without that, voiced sound is taken to go on. Returns whether it sounded like speech.
     @discardableResult
-    mutating func hear(_ level: Double, at time: Double) -> Bool {
-        guard !level.isNaN, level > Self.silence, time >= ignoredUntil else { return false }
+    mutating func hear(_ level: Double, voicedFor: Double = 0, stillVoicedFor: Double? = nil, at time: Double) -> Bool {
+        guard time >= ignoredUntil else { return false }
+        // The latest piece of sound tells whether voiced sound is going on; one that comes in late does not.
+        let isLatest = time >= (lastHeardAt ?? -.infinity)
+        guard !level.isNaN, level > Self.silence else {
+            if isLatest { voicedSince = nil }
+            return false
+        }
         let level = min(level, 0)    // nothing a microphone delivers is louder than full scale
         let speechLike = background.map { level >= $0 + Self.margin } == true && level >= Self.quietest
 
@@ -51,45 +81,76 @@ struct VoiceActivity: Equatable {
         }
         lastHeardAt = max(lastHeardAt ?? time, time)
         if speechLike { lastSpeechAt = max(lastSpeechAt ?? time, time) }
+        // Only what was heard since sound counts again: what went before was passed over, such as Wingsuit's own sound.
+        // Nonsense, such as a length that is not a number, counts for nothing.
+        let counted = time - ignoredUntil
+        let voiced = voicedFor >= 0 ? min(voicedFor, counted) : 0
+        let stillVoiced = stillVoicedFor ?? voicedFor
+        let goingOn = stillVoiced >= 0 ? min(stillVoiced, voiced) : 0
+        if speechLike, voiced >= Self.shortestVoice { lastVoiceAt = max(lastVoiceAt ?? time, time) }
+        if speechLike, voiced >= Self.shortestFiller { lastFillerAt = max(lastFillerAt ?? time, time) }
+        if isLatest { voicedSince = speechLike && goingOn > 0 ? time - goingOn : nil }
         return speechLike
     }
 
     /// Sound until `time` is passed over, for example while a sound of Wingsuit's own plays.
     mutating func ignore(until time: Double) {
-        ignoredUntil = max(ignoredUntil, time)
+        guard time > ignoredUntil else { return }
+        ignoredUntil = time
+        // What goes on meanwhile does not count: voiced sound counts again from then on.
+        voicedSince = nil
     }
 
-    /// Another microphone has taken over: its background is learnt anew.
-    /// When speech-like sound was last heard is kept.
+    /// Another microphone has taken over: its background is learnt anew, and it hears voiced sound anew.
+    /// When speech-like sound, a voice and an “umm” were last heard is kept.
     mutating func forgetBackground() {
         background = nil
         lastHeardAt = nil
+        voicedSince = nil
     }
 }
 
 /// When listening ends by itself, rather than when the user lets go of the shortcut.
+///
+/// Only the user talking keeps it listening: new words from speech recognition, “umm” and the like among them, and an
+/// “umm” held while they think, which recognition may write nothing for (see `VoiceActivity.lastFillerAt`). Other
+/// sounds, such as a grunt, a cough, a laugh, a clap or the clatter of a keyboard, do not. Recognition takes a moment
+/// to make out words, though: a voice heard just as listening would end may be more words, and is given that moment,
+/// a second at most (see `longestWaitForWords`).
 struct ListeningTimings: Equatable {
     /// With no words at all, listening ends after this long, in seconds...
     var firstWords: Double
-    /// ...unless speech-like sound is going on then. It then waits for words up to this long in all.
+    /// ...unless an “umm” is going on then. It then waits for words up to this long in all.
     var longestWithoutWords: Double
-    /// Speech-like sound counts as going on for this long after it was heard.
+    /// Before any words, an “umm” counts as going on for this long after it was last heard.
     var speechLingers: Double = 0.6
-    /// After words, listening ends once there have been no new ones, nor speech-like sound, for this long.
+    /// After words, listening ends once there have been no new ones, nor an “umm”, for this long.
     var quiet: Double
-    /// After words, speech-like sound with no new words counts for at most this long. Someone talking
-    /// is soon made out; sound that goes on without words, such as a television, is not the user.
+    /// After words, an “umm” with no new words counts for at most this long after them. Someone thinking aloud soon
+    /// goes on with words; voiced sound that goes on and on without them, such as a television, is not the user.
     var soundWithoutNewWords: Double = 4
     /// Listening ends after this long whatever is going on. Nil: there is no limit of its own.
     var longest: Double?
-    /// Whether speech-like sound counts, as well as recognised words.
+    /// Whether an “umm” held without words counts, as well as recognised words, and a voice just as listening would end.
     var hearsSound: Bool
 
     /// Someone who said something less than this long ago may still be talking, in seconds.
     static let stillTalking = 1.0
+    /// A voice heard just as listening would end, other than an “umm”, counts as going on for this long after it was
+    /// last heard, in seconds: it may be words that speech recognition has not made out yet...
+    static let voiceLingers = 0.6
+    /// ...but listening goes on for it, and for voiced sound too short yet to tell, by this much at most, in seconds.
+    /// A grunt, a laugh or a cough just then holds it up no longer than that; anywhere else, not at all.
+    static let longestWaitForWords = 1.0
+    /// The microphone's sound comes in pieces, each heard by this long after it ends at the latest, in seconds. Voiced
+    /// sound going on just as listening would end is given this long, besides `VoiceActivity.shortestVoice`, to tell
+    /// whether it is a voice.
+    static let soundComesWithin = 0.15
+    /// An “umm” heard less than this long ago is still going on, in seconds.
+    static let fillerGoesOn = 0.5
 
-    /// The chat's microphone button, as it has always been.
-    static let microphoneButton = ListeningTimings(firstWords: 7, longestWithoutWords: 7, quiet: 2, longest: nil, hearsSound: false)
+    /// The chat's microphone button: it waits longer for the first words, and ends after a shorter quiet.
+    static let microphoneButton = ListeningTimings(firstWords: 7, longestWithoutWords: 7, quiet: 2, longest: nil, hearsSound: true)
     /// A single press of the shortcut.
     static let pressOnce = ListeningTimings(firstWords: 3, longestWithoutWords: 8, quiet: 3, longest: 60, hearsSound: true)
 
@@ -115,42 +176,60 @@ struct ListeningTimings: Equatable {
         case tooLong
     }
 
-    /// Whether listening that began at `startedAt` should go on at `now`. `lastWordsAt` is
-    /// when recognition last found new words, `lastSpeechAt` when speech-like sound was
-    /// last heard; nil if never.
-    func verdict(startedAt: Double, now: Double, lastWordsAt: Double?, lastSpeechAt: Double?) -> Verdict {
+    /// Whether listening that began at `startedAt` should go on at `now`. `lastWordsAt` is when recognition last found
+    /// new words, `lastFillerAt` when an “umm” was last heard, and `lastVoiceAt` when a voice was; nil if never.
+    /// `voicedSince` is when the steady voiced sound going on now began; nil while there is none. See `VoiceActivity`.
+    /// Other sounds have no say.
+    func verdict(startedAt: Double, now: Double, lastWordsAt: Double?, lastFillerAt: Double?,
+                 lastVoiceAt: Double? = nil, voicedSince: Double? = nil) -> Verdict {
         let cap = longest.map { startedAt + $0 } ?? .infinity
         if now >= cap { return .tooLong }
-        let speech = soundThatCounts(lastWordsAt: lastWordsAt, lastSpeechAt: lastSpeechAt)
-        let end: Double
+        let filler = fillerThatCounts(lastWordsAt: lastWordsAt, lastFillerAt: lastFillerAt)
+        // When it ends by the words and an “umm”; and the latest it may end.
+        let byWords: Double, latest: Double
         if let lastWordsAt {
-            // The quiet counts from whichever came last: the words, or sound that may be more of them.
-            end = max(lastWordsAt, speech ?? -.infinity) + quiet
-            if now >= end { return .done }
+            // The quiet counts from whichever came last: the words, or the end of an “umm” after them.
+            byWords = max(lastWordsAt, filler ?? -.infinity) + quiet
+            latest = cap
         } else {
-            // Someone who is talking, though no words have been made out yet, is given longer.
-            let talking = (speech ?? -.infinity) + speechLingers
-            end = min(max(startedAt + firstWords, talking), startedAt + max(longestWithoutWords, firstWords))
-            if now >= end { return .nothingSaid }
+            // Someone who says “ummm”, with no words made out yet, is given longer.
+            latest = min(startedAt + max(longestWithoutWords, firstWords), cap)
+            byWords = min(max(startedAt + firstWords, (filler ?? -.infinity) + speechLingers), latest)
         }
+        var end = byWords
+        if hearsSound {
+            let mostForWords = min(byWords + Self.longestWaitForWords, latest)
+            // A voice just then may be more words, which recognition makes out a moment later. An “umm” is not waited
+            // for this way: it counts by itself, for as long as it may.
+            if let lastVoiceAt, lastVoiceAt > (lastFillerAt ?? -.infinity) {
+                end = max(end, min(lastVoiceAt + Self.voiceLingers, mostForWords))
+            }
+            // Voiced sound going on then, too short yet to tell whether it is a voice, is given the moment that takes.
+            if now >= end, let voicedSince, voicedSince < end {
+                end = max(end, min(voicedSince + VoiceActivity.shortestVoice + Self.soundComesWithin, mostForWords))
+            }
+        }
+        if now >= end { return lastWordsAt == nil ? .nothingSaid : .done }
         return .listen(until: min(end, cap))
     }
 
-    /// Whether the user may still have been talking at `now`, so that what was heard may not be all of it:
-    /// there were new words a moment ago, or speech-like sound. Sound counts here however long it has gone
-    /// on without new words. That it stops keeping listening going only means listening does not go on
-    /// for ever; it can still be the user, with their words not made out yet.
-    func mayStillBeTalking(now: Double, lastWordsAt: Double?, lastSpeechAt: Double?) -> Bool {
-        let sound = hearsSound ? lastSpeechAt : nil
-        let latest = max(lastWordsAt ?? -.infinity, sound ?? -.infinity)
-        return now - latest < Self.stillTalking
+    /// Whether the user may still have been talking at `now`, so that what was heard may not be all of it, and
+    /// should not go by itself: there were new words a moment ago, or an “umm” is still going on (`lastFillerAt`: when
+    /// one was last heard; see `VoiceActivity.lastFillerAt`). An “umm” counts however long it has gone on without new
+    /// words: one that goes on and on stops keeping listening going only so that listening does not go on for ever.
+    /// Other sounds do not count, a grunt or a cough just before the end among them: they are no reason to hold back
+    /// what was said.
+    func mayStillBeTalking(now: Double, lastWordsAt: Double?, lastFillerAt: Double?) -> Bool {
+        if let lastWordsAt, now - lastWordsAt < Self.stillTalking { return true }
+        guard hearsSound, let lastFillerAt else { return false }
+        return now - lastFillerAt < Self.fillerGoesOn
     }
 
-    /// When speech-like sound that counts was last heard, if any did.
-    private func soundThatCounts(lastWordsAt: Double?, lastSpeechAt: Double?) -> Double? {
-        guard hearsSound, let lastSpeechAt else { return nil }
-        guard let lastWordsAt else { return lastSpeechAt }
-        return min(lastSpeechAt, lastWordsAt + soundWithoutNewWords)
+    /// When an “umm” that counts was last heard, if one did.
+    private func fillerThatCounts(lastWordsAt: Double?, lastFillerAt: Double?) -> Double? {
+        guard hearsSound, let lastFillerAt else { return nil }
+        guard let lastWordsAt else { return lastFillerAt }
+        return min(lastFillerAt, lastWordsAt + soundWithoutNewWords)
     }
 }
 

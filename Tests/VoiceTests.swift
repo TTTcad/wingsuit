@@ -3,6 +3,7 @@ import Foundation
 
 // Unit tests for talking to Wingsuit: telling speech-like sound from the room, when
 // listening ends by itself, what a press of the shortcut does, and where the dot goes.
+// What counts as an “umm”, with made-up sound, is in VoiceSoundsTests.swift.
 
 func runVoiceTests() {
     section("Speech-like sound")
@@ -103,82 +104,142 @@ func runVoiceTests() {
     section("When listening ends")
     do {
         let button = ListeningTimings.microphoneButton
-        expect(button.firstWords == 7 && button.quiet == 2 && button.longest == nil && !button.hearsSound,
-               "the chat's microphone button waits 7 seconds for words and ends after 2 quiet seconds, as before")
+        expect(button.firstWords == 7 && button.longestWithoutWords == 7 && button.quiet == 2 && button.longest == nil
+               && button.hearsSound,
+               "the chat's microphone button waits 7 seconds for words and ends after 2 quiet seconds, as before; an “umm” counts there too")
         let press = ListeningTimings.pressOnce
         expect(press.firstWords == 3 && press.quiet == 3 && press.longestWithoutWords == 8 && press.longest == 60
-               && press.hearsSound && press.speechLingers == 0.6, "a single press: 3 seconds, up to 8 for someone talking, at most a minute")
+               && press.hearsSound && press.speechLingers == 0.6, "a single press: 3 seconds, up to 8 for someone saying “ummm”, at most a minute")
 
         // The microphone button.
-        expectEqual(button.verdict(startedAt: 100, now: 106.9, lastWordsAt: nil, lastSpeechAt: nil), .listen(until: 107))
-        expectEqual(button.verdict(startedAt: 100, now: 107, lastWordsAt: nil, lastSpeechAt: 106.9), .nothingSaid,
-                    "it pays no attention to sound without words")
-        expectEqual(button.verdict(startedAt: 100, now: 102.9, lastWordsAt: 101, lastSpeechAt: nil), .listen(until: 103))
-        expectEqual(button.verdict(startedAt: 100, now: 103, lastWordsAt: 101, lastSpeechAt: 102.9), .done)
-        expectEqual(button.verdict(startedAt: 0, now: 600, lastWordsAt: 599, lastSpeechAt: nil), .listen(until: 601),
+        expectEqual(button.verdict(startedAt: 100, now: 106.9, lastWordsAt: nil, lastFillerAt: nil), .listen(until: 107))
+        expectEqual(button.verdict(startedAt: 100, now: 107, lastWordsAt: nil, lastFillerAt: 106.9), .nothingSaid,
+                    "before any words it waits 7 seconds, “umm” or not")
+        expectEqual(button.verdict(startedAt: 100, now: 102.9, lastWordsAt: 101, lastFillerAt: nil), .listen(until: 103))
+        expectEqual(button.verdict(startedAt: 100, now: 103, lastWordsAt: 101, lastFillerAt: nil), .done)
+        expectEqual(button.verdict(startedAt: 100, now: 103, lastWordsAt: 101, lastFillerAt: 102.5), .listen(until: 104.5),
+                    "after words, the quiet counts from the end of an “umm”, as for a single press")
+        expectEqual(button.verdict(startedAt: 100, now: 107, lastWordsAt: 101, lastFillerAt: 106), .done,
+                    "for 4 seconds after the words at most")
+        expectEqual(button.verdict(startedAt: 0, now: 600, lastWordsAt: 599, lastFillerAt: nil), .listen(until: 601),
                     "and has no limit of its own")
 
         // A single press, with nothing said.
-        expectEqual(press.verdict(startedAt: 0, now: 0, lastWordsAt: nil, lastSpeechAt: nil), .listen(until: 3))
-        expectEqual(press.verdict(startedAt: 0, now: 2.99, lastWordsAt: nil, lastSpeechAt: nil), .listen(until: 3))
-        expectEqual(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastSpeechAt: nil), .nothingSaid)
-        expectEqual(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastSpeechAt: 1.0), .nothingSaid,
-                    "sound some time ago does not keep it going")
-        expectEqual(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastSpeechAt: 2.3), .nothingSaid)
-        expectEqual(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastSpeechAt: 2.5), .listen(until: 3.1),
-                    "someone who is talking without words made out yet is given longer")
-        expectEqual(press.verdict(startedAt: 0, now: 3.1, lastWordsAt: nil, lastSpeechAt: 2.5), .nothingSaid)
-        expectEqual(press.verdict(startedAt: 0, now: 6, lastWordsAt: nil, lastSpeechAt: 5.9), .listen(until: 6.5))
-        expectEqual(press.verdict(startedAt: 0, now: 7.95, lastWordsAt: nil, lastSpeechAt: 7.9), .listen(until: 8))
-        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: nil, lastSpeechAt: 7.99), .nothingSaid,
+        expectEqual(press.verdict(startedAt: 0, now: 0, lastWordsAt: nil, lastFillerAt: nil), .listen(until: 3))
+        expectEqual(press.verdict(startedAt: 0, now: 2.99, lastWordsAt: nil, lastFillerAt: nil), .listen(until: 3))
+        expectEqual(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastFillerAt: nil), .nothingSaid)
+        expectEqual(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastFillerAt: 1.0), .nothingSaid,
+                    "an “umm” some time ago does not keep it going")
+        expectEqual(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastFillerAt: 2.3), .nothingSaid)
+        expectEqual(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastFillerAt: 2.5), .listen(until: 3.1),
+                    "someone saying “ummm”, with no words made out yet, is given longer")
+        expectEqual(press.verdict(startedAt: 0, now: 3.1, lastWordsAt: nil, lastFillerAt: 2.5), .nothingSaid)
+        expectEqual(press.verdict(startedAt: 0, now: 6, lastWordsAt: nil, lastFillerAt: 5.9), .listen(until: 6.5))
+        expectEqual(press.verdict(startedAt: 0, now: 7.95, lastWordsAt: nil, lastFillerAt: 7.9), .listen(until: 8))
+        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: nil, lastFillerAt: 7.99), .nothingSaid,
                     "but no more than 8 seconds in all without words")
 
         // After words.
-        expectEqual(press.verdict(startedAt: 0, now: 3.5, lastWordsAt: 1, lastSpeechAt: nil), .listen(until: 4))
-        expectEqual(press.verdict(startedAt: 0, now: 4, lastWordsAt: 1, lastSpeechAt: nil), .done)
-        expectEqual(press.verdict(startedAt: 0, now: 5.4, lastWordsAt: 1, lastSpeechAt: 2.5), .listen(until: 5.5),
-                    "the quiet counts from the last speech-like sound if that came after the words")
-        expectEqual(press.verdict(startedAt: 0, now: 5.5, lastWordsAt: 1, lastSpeechAt: 2.5), .done)
-        expectEqual(press.verdict(startedAt: 0, now: 6.9, lastWordsAt: 4, lastSpeechAt: 2), .listen(until: 7),
+        expectEqual(press.verdict(startedAt: 0, now: 3.5, lastWordsAt: 1, lastFillerAt: nil), .listen(until: 4))
+        expectEqual(press.verdict(startedAt: 0, now: 4, lastWordsAt: 1, lastFillerAt: nil), .done)
+        expectEqual(press.verdict(startedAt: 0, now: 5.4, lastWordsAt: 1, lastFillerAt: 2.5), .listen(until: 5.5),
+                    "the quiet counts from the end of an “umm” if that came after the words")
+        expectEqual(press.verdict(startedAt: 0, now: 5.5, lastWordsAt: 1, lastFillerAt: 2.5), .done)
+        expectEqual(press.verdict(startedAt: 0, now: 6.9, lastWordsAt: 4, lastFillerAt: 2), .listen(until: 7),
                     "or from the words, if they came last")
-        expectEqual(press.verdict(startedAt: 0, now: 7, lastWordsAt: 4, lastSpeechAt: 2), .done)
+        expectEqual(press.verdict(startedAt: 0, now: 7, lastWordsAt: 4, lastFillerAt: 2), .done)
         expectEqual(press.soundWithoutNewWords, 4)
-        expectEqual(press.verdict(startedAt: 0, now: 7.9, lastWordsAt: 1, lastSpeechAt: 7.5), .listen(until: 8),
-                    "sound that goes on without new words counts for 4 seconds after them at most")
-        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: 1, lastSpeechAt: 7.9), .done,
+        expectEqual(press.verdict(startedAt: 0, now: 7.9, lastWordsAt: 1, lastFillerAt: 7.5), .listen(until: 8),
+                    "an “umm” that goes on without new words counts for 4 seconds after them at most")
+        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: 1, lastFillerAt: 7.9), .done,
                     "a television talking in the room does not keep it listening")
-        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: 1, lastSpeechAt: 5), .done)
-        expectEqual(press.verdict(startedAt: 0, now: 7.99, lastWordsAt: 1, lastSpeechAt: 5), .listen(until: 8))
+        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: 1, lastFillerAt: 5), .done)
+        expectEqual(press.verdict(startedAt: 0, now: 7.99, lastWordsAt: 1, lastFillerAt: 5), .listen(until: 8))
 
         // The longest it may go on.
-        expectEqual(press.verdict(startedAt: 0, now: 59.5, lastWordsAt: 59, lastSpeechAt: 59.4), .listen(until: 60))
-        expectEqual(press.verdict(startedAt: 0, now: 60, lastWordsAt: 59.9, lastSpeechAt: 59.95), .tooLong)
-        expectEqual(press.verdict(startedAt: 10, now: 69.99, lastWordsAt: 69, lastSpeechAt: nil), .listen(until: 70))
+        expectEqual(press.verdict(startedAt: 0, now: 59.5, lastWordsAt: 59, lastFillerAt: 59.4), .listen(until: 60))
+        expectEqual(press.verdict(startedAt: 0, now: 60, lastWordsAt: 59.9, lastFillerAt: 59.95), .tooLong)
+        expectEqual(press.verdict(startedAt: 10, now: 69.99, lastWordsAt: 69, lastFillerAt: nil), .listen(until: 70))
         var short = ListeningTimings(firstWords: 1, longestWithoutWords: 4, quiet: 1, longest: 2.5, hearsSound: true)
-        expectEqual(short.verdict(startedAt: 0, now: 2.5, lastWordsAt: nil, lastSpeechAt: 2.4), .tooLong,
+        expectEqual(short.verdict(startedAt: 0, now: 2.5, lastWordsAt: nil, lastFillerAt: 2.4), .tooLong,
                     "the limit comes first, also before any words")
         short.longestWithoutWords = 0.5
-        expectEqual(short.verdict(startedAt: 0, now: 0.9, lastWordsAt: nil, lastSpeechAt: 0.85), .listen(until: 1),
+        expectEqual(short.verdict(startedAt: 0, now: 0.9, lastWordsAt: nil, lastFillerAt: 0.85), .listen(until: 1),
                     "a wait for words shorter than the first one is the first one")
+        var wordsOnly = press
+        wordsOnly.hearsSound = false
+        expectEqual(wordsOnly.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastFillerAt: 2.9), .nothingSaid,
+                    "without listening for “umm”, only words count")
+        expectEqual(wordsOnly.verdict(startedAt: 0, now: 4, lastWordsAt: 1, lastFillerAt: 3.9), .done)
+
+        // A voice just as listening would end, other than an “umm”, may be more words that recognition has not made out
+        // yet: it is given a moment, until 0.6 seconds after it, and a second past the end at most.
+        func expectListening(_ verdict: ListeningTimings.Verdict, until expected: Double, _ message: String = "", line: UInt = #line) {
+            if case .listen(let until) = verdict, abs(until - expected) < 1e-9 { return expect(true, line: line) }
+            expect(false, "\(message)\n       got: \(verdict)\n  expected: listen(until: \(expected))", line: line)
+        }
+        expect(ListeningTimings.voiceLingers == 0.6 && ListeningTimings.longestWaitForWords == 1,
+               "a voice counts for 0.6 seconds after it, and a second past the end at most")
+        expectEqual(press.verdict(startedAt: 0, now: 4, lastWordsAt: 1, lastFillerAt: nil, lastVoiceAt: 3.3), .done,
+                    "a voice a while before the end changes nothing")
+        expectListening(press.verdict(startedAt: 0, now: 4, lastWordsAt: 1, lastFillerAt: nil, lastVoiceAt: 3.7), until: 4.3,
+                        "one just before it is given a moment")
+        expectEqual(press.verdict(startedAt: 0, now: 4.31, lastWordsAt: 1, lastFillerAt: nil, lastVoiceAt: 3.7), .done,
+                    "after which listening ends, with no words made out")
+        expectListening(press.verdict(startedAt: 0, now: 4.5, lastWordsAt: 1, lastFillerAt: nil, lastVoiceAt: 4.45), until: 5,
+                        "a voice that goes on, such as a laugh, is given a second past the end at most")
+        expectEqual(press.verdict(startedAt: 0, now: 5, lastWordsAt: 1, lastFillerAt: nil, lastVoiceAt: 4.95), .done)
+        expectListening(press.verdict(startedAt: 0, now: 4.3, lastWordsAt: 4.2, lastFillerAt: nil, lastVoiceAt: 4.25), until: 7.2,
+                        "words made out meanwhile: the usual quiet counts from them")
+        expectListening(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastFillerAt: nil, lastVoiceAt: 2.8), until: 3.4,
+                        "before any words too")
+        expectEqual(press.verdict(startedAt: 0, now: 3.41, lastWordsAt: nil, lastFillerAt: nil, lastVoiceAt: 2.8), .nothingSaid)
+        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: nil, lastFillerAt: 7.4, lastVoiceAt: 7.9), .nothingSaid,
+                    "but never past the longest wait without words")
+        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: 1, lastFillerAt: 7.9, lastVoiceAt: 7.9), .done,
+                    "an “umm” that goes on and on counts by itself, as long as it may, and is given no more")
+        expectListening(press.verdict(startedAt: 0, now: 8, lastWordsAt: 1, lastFillerAt: 6, lastVoiceAt: 7.75), until: 8.35,
+                        "but a voice after it is")
+        expectEqual(press.verdict(startedAt: 0, now: 60, lastWordsAt: 58, lastFillerAt: nil, lastVoiceAt: 59.9), .tooLong,
+                    "nor past the limit")
+        expectEqual(wordsOnly.verdict(startedAt: 0, now: 4, lastWordsAt: 1, lastFillerAt: nil, lastVoiceAt: 3.9), .done,
+                    "without listening for “umm”, only words count")
+        // Voiced sound that has only just begun as listening would end is given the moment it takes to tell whether it is a
+        // voice: the microphone's sound comes in pieces.
+        expectListening(press.verdict(startedAt: 0, now: 4, lastWordsAt: 1, lastFillerAt: nil, voicedSince: 3.95), until: 4.155,
+                        "voiced sound just begun is given a moment")
+        expectEqual(press.verdict(startedAt: 0, now: 4.16, lastWordsAt: 1, lastFillerAt: nil, voicedSince: 3.95), .done,
+                    "and no more, if it was no voice")
+        expectEqual(press.verdict(startedAt: 0, now: 4.05, lastWordsAt: 1, lastFillerAt: nil, voicedSince: 4.02), .done,
+                    "voiced sound that began after the end has no say")
+        expectListening(press.verdict(startedAt: 0, now: 3, lastWordsAt: nil, lastFillerAt: nil, voicedSince: 2.9), until: 3.105,
+                        "before any words too")
+        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: nil, lastFillerAt: 7.4, voicedSince: 7.95), .nothingSaid,
+                    "but never past the longest wait without words")
+        expectEqual(wordsOnly.verdict(startedAt: 0, now: 4, lastWordsAt: 1, lastFillerAt: nil, voicedSince: 3.95), .done)
 
         // Whether a request cut off at the limit, or ended by quiet, may be missing its end.
-        expect(press.mayStillBeTalking(now: 60, lastWordsAt: 59.5, lastSpeechAt: nil), "new words a moment ago: perhaps")
-        expect(press.mayStillBeTalking(now: 60, lastWordsAt: 57, lastSpeechAt: 59.2), "speech-like sound a moment ago: perhaps")
-        expect(!press.mayStillBeTalking(now: 60, lastWordsAt: 58.9, lastSpeechAt: 58), "over a second of quiet: no")
-        expect(!press.mayStillBeTalking(now: 60, lastWordsAt: 59, lastSpeechAt: 59), "exactly a second: no")
-        expect(!button.mayStillBeTalking(now: 60, lastWordsAt: 57, lastSpeechAt: 59.9), "without listening for sound, only words count")
-        expect(!press.mayStillBeTalking(now: 60, lastWordsAt: nil, lastSpeechAt: nil))
-        expect(press.mayStillBeTalking(now: 60, lastWordsAt: 50, lastSpeechAt: 59.9),
-               "sound long after the last words no longer keeps listening going, but it may still be the user")
-        expect(press.mayStillBeTalking(now: 60, lastWordsAt: nil, lastSpeechAt: 59.5), "before any words, sound is all there is to go by")
-        // Where listening ends after quiet, the words are always a while ago, so only sound going on can say so.
-        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: 1, lastSpeechAt: 7.9), .done)
-        expect(press.mayStillBeTalking(now: 8, lastWordsAt: 1, lastSpeechAt: 7.9),
-               "ended with sound still going on: what was heard is checked by the user, not sent")
-        expectEqual(press.verdict(startedAt: 0, now: 5.5, lastWordsAt: 1, lastSpeechAt: 2.5), .done)
-        expect(!press.mayStillBeTalking(now: 5.5, lastWordsAt: 1, lastSpeechAt: 2.5), "ended after real quiet: sent")
-        expectEqual(button.verdict(startedAt: 0, now: 3, lastWordsAt: 1, lastSpeechAt: 2.9), .done)
-        expect(!button.mayStillBeTalking(now: 3, lastWordsAt: 1, lastSpeechAt: 2.9), "the microphone button goes by words alone, as before")
+        expectEqual(ListeningTimings.fillerGoesOn, 0.5)
+        expect(press.mayStillBeTalking(now: 60, lastWordsAt: 59.5, lastFillerAt: nil), "new words a moment ago: perhaps")
+        expect(!press.mayStillBeTalking(now: 60, lastWordsAt: 58.9, lastFillerAt: nil), "over a second since the words: no")
+        expect(!press.mayStillBeTalking(now: 60, lastWordsAt: 59, lastFillerAt: nil), "exactly a second: no")
+        expect(press.mayStillBeTalking(now: 60, lastWordsAt: 50, lastFillerAt: 59.9),
+               "an “umm” going on long after the last words no longer keeps listening going, but it may still be the user")
+        expect(!press.mayStillBeTalking(now: 60, lastWordsAt: 50, lastFillerAt: 59.5), "one that ended half a second ago: no")
+        expect(!wordsOnly.mayStillBeTalking(now: 60, lastWordsAt: 57, lastFillerAt: 59.9), "without listening for “umm”, only words count")
+        expect(!press.mayStillBeTalking(now: 60, lastWordsAt: nil, lastFillerAt: nil))
+        expect(press.mayStillBeTalking(now: 60, lastWordsAt: nil, lastFillerAt: 59.8), "before any words, an “umm” is all there is to go by")
+        // Where listening ends after quiet, the words are always a while ago, so only an “umm” going on can say so.
+        expectEqual(press.verdict(startedAt: 0, now: 8, lastWordsAt: 1, lastFillerAt: 7.9, lastVoiceAt: 7.9), .done)
+        expect(press.mayStillBeTalking(now: 8, lastWordsAt: 1, lastFillerAt: 7.9),
+               "ended with an “umm” still going on: what was heard is checked by the user, not sent")
+        expectEqual(press.verdict(startedAt: 0, now: 5.5, lastWordsAt: 1, lastFillerAt: 2.5, lastVoiceAt: 2.5), .done)
+        expect(!press.mayStillBeTalking(now: 5.5, lastWordsAt: 1, lastFillerAt: 2.5), "ended after real quiet: sent")
+        expect(press.verdict(startedAt: 0, now: 4.31, lastWordsAt: 1, lastFillerAt: nil, lastVoiceAt: 3.7) == .done
+               && !press.mayStillBeTalking(now: 4.31, lastWordsAt: 1, lastFillerAt: nil),
+               "a grunt or a voiced cough just before the end holds it up a moment at most, and what was said goes")
+        expectEqual(button.verdict(startedAt: 0, now: 3, lastWordsAt: 1, lastFillerAt: nil), .done)
+        expect(!button.mayStillBeTalking(now: 3, lastWordsAt: 1, lastFillerAt: nil), "the microphone button by the same rules")
     }
 
     section("A press of the shortcut")

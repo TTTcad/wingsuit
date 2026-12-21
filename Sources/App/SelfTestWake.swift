@@ -713,13 +713,42 @@ extension SelfTest {
         _ = await listensOn()
         _ = await endOfFollowUp()
 
-        // Listening on that is cut short, perhaps by the sound of the room going on: nothing goes to Claude by itself.
+        // A grunt just as listening on would end may be the start of more words: it holds it up a moment at most, and is no
+        // reason to hold back what was said, also with the chat closed.
+        listenedOn = await listenOnAfter("open my pictures folder", reply: "Opened your pictures folder")
+        received = harness.received.count
+        speech.rehearse(hearing: TestHarness.request("and my music folder", [["say": "Opened your music folder"]]))
+        let saidAt = SpeechController.clock()
+        var gruntedAfter = 0.0
+        while state.voiceState == .listening, SpeechController.clock() - saidAt < 4 {
+            speech.rehearse(soundLevel: -70)    // the room
+            if gruntedAfter == 0, SpeechController.clock() - saidAt > shortTimings.quiet - 0.4 {
+                speech.rehearse(soundLevel: -30, voicedFor: 0.3)    // a grunt, in the last moment before it would end
+                gruntedAfter = SpeechController.clock() - saidAt
+            }
+            await snooze(0.1)
+        }
+        let heldUpFor = SpeechController.clock() - saidAt
+        ended = await endOfFollowUp()
+        gotReply = await replied("Opened your music folder")
+        sentWords = harness.received.last ?? ""
+        check("a grunt just as listening on would end holds it up a moment at most, and what was said still goes, chat closed",
+              listenedOn && gruntedAfter > 0 && heldUpFor < shortTimings.quiet + ListeningTimings.longestWaitForWords + 0.5
+                  && ended && gotReply && harness.received.count == received + 1 && sentWords.contains("\nand my music folder\n")
+                  && !panel.isVisible && state.hint == nil,
+              "ended \(heldUpFor) s after the words, the grunt after \(gruntedAfter) s; \(state.hint?.text ?? "no remark"), "
+                  + harness.summary())
+        _ = await listensOn()
+        _ = await endOfFollowUp()
+
+        // Listening on that is cut short, perhaps by an “ummm” that goes on and on, such as a television's: nothing goes to
+        // Claude by itself.
         state.pressOnceTimings.soundWithoutNewWords = 1.5
         func keepSoundGoing() async {
             let since = SpeechController.clock()
             while SpeechController.clock() - since < 6, state.voiceState == .listening {
                 speech.rehearse(soundLevel: -70)
-                speech.rehearse(soundLevel: -30)
+                speech.rehearse(soundLevel: -30, voicedFor: SpeechController.clock() - since)
                 await snooze(0.12)
             }
         }

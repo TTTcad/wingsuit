@@ -354,9 +354,11 @@ final class WakeWordListener: ObservableObject {
         guard format.sampleRate > 0, format.channelCount > 0 else { return "No microphone was found." }
 
         let relay = SoundRelay<AVAudioPCMBuffer>(keeping: WakeGate.soundBefore)
-        let tap = Self.makeTap(relay: relay) { [weak self] decibels, time in
+        let tap = Self.makeTap(relay: relay, voicing: VoicedSoundTap()) { [weak self] decibels, voicedFor, stillVoicedFor, time in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.heard(decibels: decibels, at: time, id: id) }
+                MainActor.assumeIsolated {
+                    self?.heard(decibels: decibels, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time, id: id)
+                }
             }
         }
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil, block: tap)
@@ -432,10 +434,11 @@ final class WakeWordListener: ObservableObject {
 
     // MARK: What the microphone hears
 
-    /// The level of a piece of the microphone's sound, in dBFS.
-    private func heard(decibels: Double, at time: Double, id: Int) {
+    /// The level of a piece of the microphone's sound, in dBFS; for how long steady voiced sound had gone on at the most
+    /// in it, and for how long that still going on at its end had, in seconds: see `VoicedSound`.
+    private func heard(decibels: Double, voicedFor: Double, stillVoicedFor: Double, at time: Double, id: Int) {
         guard id == microphoneID, isOn else { return }
-        switch gate.hear(decibels, at: time) {
+        switch gate.hear(decibels, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time) {
         case .none: break
         case .start, .startOver: startRecognition()
         case .end: endRecognition()
@@ -559,6 +562,23 @@ final class WakeWordListener: ObservableObject {
         gate.lastSpeechAt.flatMap { $0 >= request.startedAt + margin ? $0 : nil }
     }
 
+    /// When an “umm” was last heard after the words, if one was: only that, besides new words, keeps listening going.
+    private func fillerAfterWords(_ request: Request) -> Double? {
+        gate.lastFillerAt.flatMap { $0 >= request.startedAt ? $0 : nil }
+    }
+
+    /// When a voice was last heard after the words, if one was: just as listening would end, it may be more words.
+    private func voiceAfterWords(_ request: Request) -> Double? {
+        gate.lastVoiceAt.flatMap { $0 >= request.startedAt ? $0 : nil }
+    }
+
+    /// What the request's rules say now.
+    private func verdict(_ request: Request, at now: Double) -> ListeningTimings.Verdict {
+        request.timings.verdict(startedAt: request.startedAt, now: now, lastWordsAt: request.lastWordsAt,
+                                lastFillerAt: fillerAfterWords(request), lastVoiceAt: voiceAfterWords(request),
+                                voicedSince: gate.voicedSince)
+    }
+
     /// How long the end of “Wingsuit” may still be heard after it is made out, in seconds.
     static let endOfWords = 0.4
 
@@ -566,9 +586,9 @@ final class WakeWordListener: ObservableObject {
     private func checkWhetherDone() {
         guard case .request(let request) = following, !request.isFinishing else { return }
         let now = Self.clock()
-        let speech = speechAfterWords(request)
-        let mayStillBeTalking = request.timings.mayStillBeTalking(now: now, lastWordsAt: request.lastWordsAt, lastSpeechAt: speech)
-        switch request.timings.verdict(startedAt: request.startedAt, now: now, lastWordsAt: request.lastWordsAt, lastSpeechAt: speech) {
+        let mayStillBeTalking = request.timings.mayStillBeTalking(now: now, lastWordsAt: request.lastWordsAt,
+                                                                  lastFillerAt: fillerAfterWords(request))
+        switch verdict(request, at: now) {
         case .listen(let until):
             timer?.cancel()
             let id = recognitionID
@@ -654,9 +674,9 @@ final class WakeWordListener: ObservableObject {
                 }
             }
             // It ended by itself, again and again, or broke down. That is fine if the user had stopped talking by then.
-            let speech = speechAfterWords(request)
             let isComplete = endedByItself
-                && !request.timings.mayStillBeTalking(now: Self.clock(), lastWordsAt: request.lastWordsAt, lastSpeechAt: speech)
+                && !request.timings.mayStillBeTalking(now: Self.clock(), lastWordsAt: request.lastWordsAt,
+                                                      lastFillerAt: fillerAfterWords(request))
             deliver(isComplete: isComplete)
         case .stopWord(let since):
             // “Stop” may still come, and another recognition hears it.
@@ -738,9 +758,7 @@ final class WakeWordListener: ObservableObject {
 
     /// Whether the rules of the request being taken down say to listen on now.
     private func keepsListening(_ request: Request) -> Bool {
-        let verdict = request.timings.verdict(startedAt: request.startedAt, now: Self.clock(),
-                                              lastWordsAt: request.lastWordsAt, lastSpeechAt: speechAfterWords(request))
-        if case .listen = verdict { return true }
+        if case .listen = verdict(request, at: Self.clock()) { return true }
         return false
     }
 
@@ -780,10 +798,12 @@ final class WakeWordListener: ObservableObject {
 
     // MARK: Rehearsals, for the self-test
 
-    /// Behaves as if the microphone had picked up sound this loud, in dBFS. Safe mode only.
-    func rehearse(soundLevel decibels: Double) {
+    /// Behaves as if the microphone had picked up sound this loud, in dBFS; voiced, and steady for `voicedFor` seconds
+    /// by now and still going on, as a held “ummm” is once that is 0.5 or more (see `VoicedSound`). Sound that is not
+    /// voiced, such as the room's, ends it. Safe mode only.
+    func rehearse(soundLevel decibels: Double, voicedFor: Double = 0) {
         guard SafeMode.isOn else { return }
-        heard(decibels: decibels, at: Self.clock(), id: microphoneID)
+        heard(decibels: decibels, voicedFor: voicedFor, stillVoicedFor: voicedFor, at: Self.clock(), id: microphoneID)
     }
 
     /// Behaves as if recognition had reported these words: normally all of them since it started, but a report
@@ -819,13 +839,16 @@ final class WakeWordListener: ObservableObject {
         }
     }
 
-    nonisolated private static func makeTap(relay: SoundRelay<AVAudioPCMBuffer>,
-                                            report: @escaping @Sendable (_ decibels: Double, _ time: Double) -> Void) -> AVAudioNodeTapBlock {
+    nonisolated private static func makeTap(
+        relay: SoundRelay<AVAudioPCMBuffer>, voicing: VoicedSoundTap,
+        report: @escaping @Sendable (_ decibels: Double, _ voicedFor: Double, _ stillVoicedFor: Double, _ time: Double) -> Void
+    ) -> AVAudioNodeTapBlock {
         { buffer, _ in
             // A copy of its own: the moments kept for the next recognition outlive the engine's buffer.
             guard let copy = copied(buffer) else { return }
             relay.take(copy, seconds: Double(copy.frameLength) / max(copy.format.sampleRate, 1))
-            report(SpeechController.decibels(of: copy), clock())
+            let voiced = voicing.voicing(copy)
+            report(SpeechController.decibels(of: copy), voiced.longest, voiced.still, clock())
         }
     }
 

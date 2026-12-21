@@ -215,8 +215,9 @@ extension SelfTest {
         _ = await dotIsGone()
         state.draft = ""
 
-        // Speech-like sound, before any words are made out.
-        state.pressOnceTimings = ListeningTimings(firstWords: 1.4, longestWithoutWords: 3.6, speechLingers: 1.0, quiet: 1.0,
+        // “Ummm”, before any words are made out. The first wait is long enough here for the “ummm” to be heard as one
+        // before it ends, however slowly this Mac's double-click speed holds up the start sound, and so the “ummm”.
+        state.pressOnceTimings = ListeningTimings(firstWords: 2.4, longestWithoutWords: 4.4, speechLingers: 1.0, quiet: 1.0,
                                                   longest: 20, hearsSound: true)
         sounds = []
         press()
@@ -226,23 +227,51 @@ extension SelfTest {
         await snooze(0.35)    // the start sound is not the user talking
         var listenedLonger = false
         var endedAt = 0.0
+        let ummFrom = SpeechController.clock()
         while SpeechController.clock() - pressedAt < 6 {
             if state.voiceState != .listening {
                 endedAt = SpeechController.clock() - pressedAt
                 break
             }
-            if SpeechController.clock() - pressedAt > 1.4 + 0.3 { listenedLonger = true }
+            if SpeechController.clock() - pressedAt > 2.4 + 0.3 { listenedLonger = true }
             speech.rehearse(soundLevel: -70)    // the room
-            speech.rehearse(soundLevel: -32)    // someone talking
+            speech.rehearse(soundLevel: -32, voicedFor: SpeechController.clock() - ummFrom)    // someone saying “ummm”
             await snooze(0.12)
         }
-        check("someone talking whose words are not made out yet is given longer than the first wait", listenedLonger,
+        check("someone saying “ummm”, with no words made out yet, is given longer than the first wait", listenedLonger,
               "ended after \(endedAt) s")
-        check("but not longer than the longest wait without words", endedAt > 3.5 && endedAt < 5, "ended after \(endedAt) s")
-        check("then, as someone was heard talking and not understood, the chat opens to say so",
+        check("but not longer than the longest wait without words", endedAt > 4.3 && endedAt < 5.8, "ended after \(endedAt) s")
+        check("then, as someone was heard and not understood, the chat opens to say so",
               await lastWords() && state.hint == didNotCatchThat && panel.isVisible && harness.received.count == before
                   && state.draft.isEmpty && sounds == [.start, .stop], "\(state.hint?.text ?? "no remark"), \(sounds.map(\.rawValue))")
         state.hidePanel()
+
+        // Sounds that aren't words, nor “umm”: they don't keep it waiting for words. A grunt just as it would end may be
+        // the start of words, which recognition makes out a moment later: that holds it up a second at most.
+        sounds = []
+        press()
+        let gruntsPressedAt = SpeechController.clock()
+        _ = await listening()
+        _ = await startSound()
+        await snooze(0.35)
+        var burst = 0
+        while state.voiceState == .listening, SpeechController.clock() - gruntsPressedAt < 5 {
+            speech.rehearse(soundLevel: -70)    // the room
+            // Short bursts: voiced for a moment, as a grunt is, or with no pitch at all, as a cough or a clap.
+            speech.rehearse(soundLevel: -30, voicedFor: burst % 2 == 0 ? 0.3 : 0)
+            burst += 1
+            await snooze(0.12)
+        }
+        let gruntsEndedAfter = SpeechController.clock() - gruntsPressedAt
+        check("grunts, coughs and other sounds that aren't words or “umm” don't keep it waiting for words",
+              state.voiceState != .listening && gruntsEndedAfter < 2.4 + ListeningTimings.longestWaitForWords + 0.5,
+              "ended after \(gruntsEndedAfter) s")
+        _ = await lastWords()
+        state.hidePanel()
+
+        // The steady sound of the room.
+        state.pressOnceTimings = ListeningTimings(firstWords: 1.4, longestWithoutWords: 3.6, speechLingers: 1.0, quiet: 1.0,
+                                                  longest: 20, hearsSound: true)
         sounds = []
         press()
         let roomPressedAt = SpeechController.clock()
@@ -272,7 +301,7 @@ extension SelfTest {
               "\(state.hint?.text ?? "no remark")")
         state.hidePanel()
 
-        // Speech-like sound after the words: the quiet counts from that.
+        // “Ummm” after the words: the quiet counts from its end.
         sounds = []
         press()
         _ = await listening()
@@ -283,20 +312,46 @@ extension SelfTest {
         var lastSoundAt = wordsAt
         while SpeechController.clock() - wordsAt < 2.2, state.voiceState == .listening {
             speech.rehearse(soundLevel: -70)
-            speech.rehearse(soundLevel: -30)
+            speech.rehearse(soundLevel: -30, voicedFor: SpeechController.clock() - wordsAt)
             lastSoundAt = SpeechController.clock()
             await snooze(0.12)
         }
         let keptListening = state.voiceState == .listening
         let quietEnded = await finishing()
         let quietFor = SpeechController.clock() - lastSoundAt
-        check("after words, talking that is not made out yet keeps it listening", keptListening, "\(state.voiceState)")
+        check("after words, an “ummm” keeps it listening", keptListening, "\(state.voiceState)")
         check("and it ends once that has stopped too", quietEnded && quietFor < 2.5, "after \(quietFor) s")
         speech.rehearse(hearing: nil, isFinal: true)
         let sentAll = await waitUntil(5) { state.phase == .idle && harness.lastAssistantText == "Heard it all" }
         check("then all of it is sent", sentAll, harness.summary())
 
-        // Sound that goes on and on after the words, with no new ones, such as a television: it does not keep
+        // Coughs, clicks and claps after the words: they don't hold them up.
+        let beforeCoughs = harness.received.count
+        sounds = []
+        press()
+        _ = await listening()
+        _ = await startSound()
+        await snooze(0.35)
+        speech.rehearse(hearing: TestHarness.request("over the coughing", [["say": "Heard over the coughing"]]))
+        let coughWordsAt = SpeechController.clock()
+        var coughsEndedAfter = 0.0
+        while SpeechController.clock() - coughWordsAt < 4 {
+            if state.voiceState != .listening {
+                coughsEndedAfter = SpeechController.clock() - coughWordsAt
+                break
+            }
+            speech.rehearse(soundLevel: -70)
+            speech.rehearse(soundLevel: -25)    // loud, with no pitch
+            await snooze(0.12)
+        }
+        check("after words, coughs, clicks and claps don't keep it listening",
+              coughsEndedAfter > 0.8 && coughsEndedAfter < 1.5, "ended \(coughsEndedAfter) s after the words")
+        speech.rehearse(hearing: nil, isFinal: true)
+        let sentOverCoughs = await waitUntil(5) { state.phase == .idle && harness.lastAssistantText == "Heard over the coughing" }
+        check("and what was said goes by itself: they are no voice", sentOverCoughs && harness.received.count == beforeCoughs + 1,
+              harness.summary())
+
+        // “Ummm” that goes on and on after the words, with no new ones, as a television could: it does not keep
         // listening going. But it may be the user, with their words not made out yet, so nothing is sent by itself.
         state.pressOnceTimings.soundWithoutNewWords = 1.5
         let beforeNoise = harness.received.count
@@ -314,10 +369,10 @@ extension SelfTest {
                 break
             }
             speech.rehearse(soundLevel: -70)
-            speech.rehearse(soundLevel: -30)
+            speech.rehearse(soundLevel: -30, voicedFor: SpeechController.clock() - noiseWordsAt)
             await snooze(0.12)
         }
-        check("sound that goes on without new words keeps it listening only for a while",
+        check("an “ummm” that goes on without new words keeps it listening only for a while",
               noiseEndedAfter > 2.3 && noiseEndedAfter < 4, "ended \(noiseEndedAfter) s after the words")
         speech.rehearse(hearing: nil, isFinal: true)
         _ = await waitUntil(3) { state.voiceState == .off }

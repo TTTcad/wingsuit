@@ -8,6 +8,11 @@ if CommandLine.arguments.contains("--mcp-bridge") {
     exit(BridgeRelay.run())
 }
 
+// Run by the update helper to swap the new Wingsuit in: that, and nothing else.
+if let status = UpdateInstalling.swapIfAsked(CommandLine.arguments) {
+    exit(status)
+}
+
 MainActor.assumeIsolated {
     let mode = LaunchMode.parse(CommandLine.arguments)
     if case .normal(let relaunch) = mode, !AppDelegate.claimSingleInstance(relaunch: relaunch) {

@@ -19,7 +19,7 @@ extension SelfTest {
     /// A picture the size of a screenshot of the main display.
     func practicePicture() -> CGImage? {
         let bounds = Displays.bounds(CGMainDisplayID())
-        let size = ImageSizing.modelSize(width: Int(bounds.width) * 2, height: Int(bounds.height) * 2)
+        let size = ImageSizing.screenshotSize(width: Int(bounds.width) * 2, height: Int(bounds.height) * 2)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }

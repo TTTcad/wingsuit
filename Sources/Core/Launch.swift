@@ -22,10 +22,11 @@ enum ModelCatalog {
         ModelOption(id: "fable", title: "Fable", detail: "Most capable, slowest", mayCostExtra: true),
     ]
 
-    static let defaultID = "sonnet"
+    /// What a new install starts on. Before Auto, it was Sonnet.
+    static let defaultID = autoID
 
-    /// Names in Claude Code's own list that are not models of their own.
-    private static let leftOut: Set<String> = ["default", "best", "opusplan"]
+    /// Names in Claude Code's own list that are not models of their own, or that mean something else here.
+    private static let leftOut: Set<String> = ["default", "best", "opusplan", autoID]
 
     /// The choices for the model menu. `listed` is what the user's Claude Code
     /// says it offers: it supplies the version of each family, and adds any
@@ -53,7 +54,8 @@ enum ModelCatalog {
 
     /// A model's name for the user, e.g. "Sonnet 5.5", or just "Sonnet" while the version is unknown.
     static func title(for id: String, listed: [ListedModel] = []) -> String {
-        options(listed: listed).first { $0.id == id }?.title ?? displayName(forResolved: id)
+        if id == autoID { return "Auto" }
+        return options(listed: listed).first { $0.id == id }?.title ?? displayName(forResolved: id)
     }
 
     /// "opus[1m]" gives "opus": the suffix asks for a larger memory, not for another model.

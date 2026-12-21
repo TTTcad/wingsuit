@@ -191,6 +191,11 @@ enum ClaudeStream {
                                          "data": .string(image.base64EncodedString())]]
         }
         content.append(["type": "text", "text": .string(text)])
+        return userMessageLine(content: content)
+    }
+
+    /// A message made of content blocks, such as a request with its attachments.
+    static func userMessageLine(content: [JSONValue]) -> Data {
         let message: JSONValue = [
             "type": "user",
             "message": ["role": "user", "content": .array(content)],

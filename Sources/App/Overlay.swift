@@ -88,9 +88,13 @@ enum HighlightGeometry {
 final class OverlayModel: ObservableObject {
     @Published var highlights: [HighlightItem] = []
     @Published var ripples: [ClickRipple] = []
-    /// A soft glow around the screen while Claude is in control.
+    /// A glow around the screen while Claude is in control.
     @Published var showsControlGlow = false
     @Published var accent = AccentColor.standard
+    /// Chosen in Settings.
+    @Published var glowStyle = GlowStyle.standard
+    /// Reduce Motion is on in the accessibility settings: nothing in the glow moves.
+    @Published var reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 }
 
 /// A transparent, click-through window that covers one display. Circles,
@@ -108,6 +112,36 @@ final class OverlayController {
 
     var windowNumber: Int? { window?.windowNumber }
     var hasHighlights: Bool { !model.highlights.isEmpty }
+    /// The glow has been turned off and is fading out: the window stays up until it has.
+    private(set) var glowIsFading = false
+    /// Goes up whenever the glow is turned on or off, so a fade that has been overtaken leaves the window alone.
+    private var glowSerial = 0
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    init() {
+        // Reduce Motion can be switched on and off at any time.
+        displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                if self?.model.reducesMotion != reduces { self?.model.reducesMotion = reduces }
+            }
+        }
+    }
+
+    /// The view the glow is drawn in, once the overlay has been shown. For the self-test.
+    var glowViewForTesting: GlowLayerView? {
+        func find(in view: NSView) -> GlowLayerView? {
+            if let glow = view as? GlowLayerView { return glow }
+            for subview in view.subviews { if let glow = find(in: subview) { return glow } }
+            return nil
+        }
+        return window?.contentView.flatMap(find)
+    }
+
+    /// Whether the overlay is on the screen, and lets every click through.
+    var isShownClickThrough: Bool { window?.isVisible == true && window?.ignoresMouseEvents == true }
 
     /// Moves the drawing to another display. Circles belong to the display
     /// they were drawn on, so they do not come along.
@@ -138,9 +172,9 @@ final class OverlayController {
         return created
     }
 
-    /// Shows the overlay only while there is something in it.
+    /// Shows the overlay only while there is something in it, a glow fading out included.
     private func refreshVisibility() {
-        let needed = !model.highlights.isEmpty || !model.ripples.isEmpty || model.showsControlGlow
+        let needed = !model.highlights.isEmpty || !model.ripples.isEmpty || model.showsControlGlow || glowIsFading
         if needed {
             ensureWindow()?.orderFrontRegardless()
         } else {
@@ -221,7 +255,18 @@ final class OverlayController {
     func setControlGlow(_ on: Bool) {
         guard model.showsControlGlow != on else { return }
         model.showsControlGlow = on
+        glowSerial += 1
+        // Turned off, it fades out as it faded in: the window it is drawn in stays until it has.
+        glowIsFading = !on && window?.isVisible == true
         refreshVisibility()
+        guard glowIsFading else { return }
+        let serial = glowSerial
+        Task { [weak self] in
+            await snooze(GlowLayerView.fadeSeconds + 0.05)
+            guard let self, self.glowSerial == serial else { return }
+            self.glowIsFading = false
+            self.refreshVisibility()
+        }
     }
 }
 
@@ -253,10 +298,9 @@ struct OverlayView: View {
             ZStack(alignment: .topLeading) {
                 Color.clear
 
-                if model.showsControlGlow {
-                    ControlGlow(size: geometry.size)
-                        .transition(.opacity)
-                }
+                ControlGlow(isOn: model.showsControlGlow, style: model.glowStyle, accent: model.accent,
+                            reducesMotion: model.reducesMotion)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
 
                 ForEach(model.ripples) { ripple in
                     RippleView(ripple: ripple)
@@ -268,7 +312,6 @@ struct OverlayView: View {
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.35), value: model.showsControlGlow)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -279,57 +322,53 @@ struct OverlayView: View {
 // The moving parts below follow the clock instead of using repeating
 // animations: a repeating animation also catches any change of position that
 // happens while it starts, and would then move things back and forth for ever.
-
-/// A soft glow around the edge of the screen that slowly brightens and dims.
-private struct ControlGlow: View {
-    let size: CGSize
-    @Environment(\.accent) private var accent
-
-    var body: some View {
-        ZStack {
-            if let glow = GlowImage.image(for: size, accent: accent) {
-                TimelineView(.animation(minimumInterval: 1.0 / 15)) { context in
-                    let time = context.date.timeIntervalSinceReferenceDate
-                    let breath = 0.5 - 0.5 * cos(2 * Double.pi * time / 2.8)
-                    Image(decorative: glow, scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .opacity(0.55 + 0.45 * breath)
-                }
-            }
-            Rectangle()
-                .strokeBorder(accent.gradient, lineWidth: 2.5)
-                .opacity(0.9)
-        }
-    }
-}
+// (The glow around the screen moves only its opacity, with Core Animation: GlowLayer.swift.)
 
 /// The glow is painted once into a small picture and stretched over the
 /// screen. Being soft, it loses nothing by that, and showing one picture
 /// costs far less than blurring a screen-sized shape many times a second.
 @MainActor
 enum GlowImage {
-    /// How far the glow reaches in from the edge, in points.
-    static let depth: CGFloat = 34
-    private static var cached: (size: CGSize, accent: AccentColor, image: CGImage)?
+    /// How far the glow reaches in from the edge, in points, unless the style says otherwise.
+    nonisolated static let depth: CGFloat = 34
+    private struct Key: Hashable {
+        var width: CGFloat
+        var height: CGFloat
+        var depth: Double
+        /// Nil for a white one, whose colours come from elsewhere.
+        var accent: AccentColor?
+    }
+    private static var cached: [Key: CGImage] = [:]
 
-    static func image(for size: CGSize, accent: AccentColor) -> CGImage? {
-        if let cached, cached.size == size, cached.accent == accent { return cached.image }
-        guard let image = make(size: size, accent: accent) else { return nil }
-        cached = (size, accent, image)
-        return image
+    /// The glow in the accent's colours, from the top left to the bottom right.
+    static func image(for size: CGSize, accent: AccentColor, depth: Double = Double(depth)) -> CGImage? {
+        image(Key(width: size.width, height: size.height, depth: depth, accent: accent))
     }
 
-    private static func make(size: CGSize, accent: AccentColor) -> CGImage? {
-        let scale = 0.5
-        let width = Int((Double(size.width) * scale).rounded())
-        let height = Int((Double(size.height) * scale).rounded())
-        guard width >= 4, height >= 4 else { return nil }
-        let reach = Double(depth) * scale
+    /// The glow in white, to let colours through where it is.
+    static func mask(for size: CGSize, depth: Double) -> CGImage? {
+        image(Key(width: size.width, height: size.height, depth: depth, accent: nil))
+    }
 
-        // The same two colours as the rest of the app.
-        let start = accent.startRGB
-        let end = accent.endRGB
+    private static func image(_ key: Key) -> CGImage? {
+        if let known = cached[key] { return known }
+        guard let made = make(key) else { return nil }
+        if cached.count >= 6 { cached.removeAll() }    // a few displays, styles and colours at most
+        cached[key] = made
+        return made
+    }
+
+    private static func make(_ key: Key) -> CGImage? {
+        let scale = 0.5
+        let width = Int((Double(key.width) * scale).rounded())
+        let height = Int((Double(key.height) * scale).rounded())
+        guard width >= 4, height >= 4, key.depth > 0 else { return nil }
+        let reach = key.depth * scale
+
+        // The same two colours as the rest of the app, or white.
+        let white: AccentColor.RGB = (1, 1, 1)
+        let start = key.accent?.startRGB ?? white
+        let end = key.accent?.endRGB ?? white
 
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         for y in 0..<height {

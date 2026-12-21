@@ -57,7 +57,7 @@ final class SelfTest {
         // Before anything else touches them.
         AppPaths.testRoot = root
         SafeMode.isOn = !options.contains("--with-permissions")
-        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice"]) }
+        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes"]) }
     }
 
     var usesPermissions: Bool { !SafeMode.isOn }
@@ -74,17 +74,33 @@ final class SelfTest {
         await runGroup("basics") { await self.testBasics() }
         await runGroup("keyboard") { self.testKeyboardLayout() }
         await runGroup("input") { await self.testInput() }
+        await runGroup("clicks") { await self.testClicks() }
+        await runGroup("acting") { await self.testActing() }
         await runGroup("bridge") { await self.testBridge() }
+        await runGroup("claude") { await self.testClaudeReadiness() }
         await runGroup("panel") { await self.testPanel() }
         await runGroup("flows") { await self.testFlows() }
+        await runGroup("memory") { await self.testMemory() }
         await runGroup("circles") { await self.testCircles() }
         await runGroup("steps") { await self.testStepsThatAreNotClicks() }
         await runGroup("presence") { await self.testPresence() }
         await runGroup("voice") { await self.testVoice() }
+        await runGroup("listening") { await self.testListening() }
+        await runGroup("wake") { await self.testWakeWords() }
+        await runGroup("voicefix") { await self.testVoiceFixes() }
+        await runGroup("chat") { await self.testChat() }
+        await runGroup("attachments") { await self.testAttachments() }
+        await runGroup("chatfixes") { await self.testChatFixes() }
         await runGroup("menus") { await self.testMenus() }
         await runGroup("failures") { await self.testFailures() }
         await runGroup("account") { await self.testAccountChanges() }
         await runGroup("settings") { await self.testSettings() }
+        await runGroup("tabs") { await self.testSettingsTabs() }
+        await runGroup("updates") { await self.testUpdates() }
+        await runGroup("ux") { await self.testUX() }
+        await runGroup("history") { await self.testHistory() }
+        await runGroup("requests") { await self.testRequests() }
+        await runGroup("together") { await self.testTogether() }
         await runGroup("endurance") { await self.testEndurance() }
         await runGroup("quitting") { await self.testQuitting() }
         await runGroup("real-cli") { await self.testRealCLI() }
@@ -238,7 +254,7 @@ final class SelfTest {
 
             let scale = main.backingScaleFactor
             let pixels = (width: Int((bounds.width * scale).rounded()), height: Int((bounds.height * scale).rounded()))
-            let sized = ImageSizing.modelSize(width: pixels.width, height: pixels.height)
+            let sized = ImageSizing.screenshotSize(width: pixels.width, height: pixels.height)
             check("screenshots are sized so Claude never rescales them",
                   ImageSizing.fits(width: sized.width, height: sized.height,
                                    maxEdge: ImageSizing.maxEdge, maxTokens: ImageSizing.maxVisualTokens)
@@ -448,7 +464,7 @@ final class SelfTest {
         relay.send(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
         _ = await waitUntil(5) { relay.reply(id: 2) != nil }
         let listed = (relay.reply(id: 2)?["result"]?["tools"]?.arrayValue ?? []).compactMap { $0["name"]?.stringValue }
-        check("all thirteen tools are offered", listed == ToolName.allCases.map(\.rawValue), listed.joined(separator: ", "))
+        check("every tool is offered", listed == ToolName.allCases.map(\.rawValue), listed.joined(separator: ", "))
         check("a notification gets no answer", relay.allReplies.count == 2, "\(relay.allReplies.count) replies")
 
         // Arguments arrive exactly as sent.
@@ -679,7 +695,7 @@ final class SelfTest {
             }
         }
 
-        let options = ClaudeLaunchOptions(model: ModelCatalog.defaultID, effort: .standard,
+        let options = ClaudeLaunchOptions(model: AutoModels.fallback.full, effort: .standard,
                                           mcpConfigPath: configURL.path, systemPrompt: Prompts.system)
         do {
             try session.start(executable: cli, options: options, workingDirectory: workingDirectory)

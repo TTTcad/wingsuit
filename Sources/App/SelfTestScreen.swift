@@ -185,11 +185,23 @@ extension SelfTest {
         await testSlowPictures(router)
 
         // Stop, in the middle of things.
-        func stopDuring(_ tool: ToolName, _ arguments: JSONValue, after count: Int) async -> (reply: ToolReply, sent: Int, later: Int) {
+        /// `atOnce`: Stop is pressed the moment that many events have been sent, rather
+        /// than once the test next looks. A click or drag no longer leaves time between
+        /// the pointer arriving and the button going down for the test to look.
+        func stopDuring(_ tool: ToolName, _ arguments: JSONValue, after count: Int,
+                        atOnce: Bool = false) async -> (reply: ToolReply, sent: Int, later: Int) {
             router.endTurn()
             router.beginTurn(mode: .act)
             _ = await call(.screenshot)
             events = []
+            let recording = input.recorder
+            if atOnce {
+                input.recorder = { event in
+                    recording?(event)
+                    if events.count == count { router.cancelTurn() }
+                }
+            }
+            defer { input.recorder = recording }
             let running = Task { @MainActor in ToolReply(await router.call(name: tool.rawValue, arguments: arguments)) }
             _ = await waitUntil(5) { events.count >= count }
             router.cancelTurn()
@@ -205,7 +217,7 @@ extension SelfTest {
         check("Stop during a shortcut lets go of the modifier", stop.reply.isError && stop.sent < 60 && stop.later == 0
                 && events.last?.type == .flagsChanged && events.last?.flags.intersection(anyModifier).isEmpty == true, otherwise: "\(stop.sent) events")
         let start = place(200, 200)
-        stop = await stopDuring(.drag, ["from_x": 200, "from_y": 200, "to_x": 900, "to_y": 700], after: 1)
+        stop = await stopDuring(.drag, ["from_x": 200, "from_y": 200, "to_x": 900, "to_y": 700], after: 1, atOnce: true)
         check("Stop before a drag begins presses no button", stop.reply.isError && stop.reply.text.contains("was stopped") && deeds().isEmpty,
               otherwise: "\(kinds()); \(stop.reply.text)")
         router.endTurn()
@@ -215,9 +227,14 @@ extension SelfTest {
         let dragging = Task { @MainActor in ToolReply(await router.call(name: "drag", arguments: ["from_x": 200, "from_y": 200, "to_x": 900, "to_y": 700])) }
         _ = await waitUntil(5) { deeds().count >= 4 }
         router.cancelTurn()
-        _ = await dragging.value
+        let stoppedDrag = await dragging.value
         check("Stop in the middle of a drag lets go of the button", deeds().first.map { isNear($0.location, start) } == true
                 && deeds().last?.type == .leftMouseUp && deeds().count < 14, otherwise: kinds())
+        let lastMove = deeds().last { $0.type == .leftMouseDragged }
+        check("but only once it is back where it began, so nothing is dropped on the way",
+              lastMove.map { isNear($0.location, start) } == true && deeds().last.map { isNear($0.location, start) } == true
+                && stoppedDrag.isError && stoppedDrag.text.hasPrefix(ToolRouter.dragTakenBack + ToolRouter.stoppedMessage),
+              otherwise: "last move at \(lastMove.map { "\($0.location)" } ?? "none"), let go at \(deeds().last.map { "\($0.location)" } ?? "none"); \(stoppedDrag.text)")
         reply = await call(.click, ["x": 300, "y": 200])
         check("after Stop nothing more is done", reply.isError && reply.text.contains("was stopped") && events.isEmpty, otherwise: reply.text)
         router.endTurn()
@@ -599,7 +616,7 @@ private final class PracticeWindow: NSWindow {
         guard let view = contentView, let screen, let drawing = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: drawing)
         let bounds = Displays.bounds(screen.displayID)
-        let size = ImageSizing.modelSize(width: Int(bounds.width * screen.backingScaleFactor), height: Int(bounds.height * screen.backingScaleFactor))
+        let size = ImageSizing.screenshotSize(width: Int(bounds.width * screen.backingScaleFactor), height: Int(bounds.height * screen.backingScaleFactor))
         guard let space = CGColorSpace(name: CGColorSpace.sRGB), let image = drawing.cgImage,
               let context = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
@@ -714,7 +731,7 @@ extension SelfTest {
         let took = Date().timeIntervalSince(started)
         let scale = window.screen?.backingScaleFactor ?? 1
         let bounds = Displays.bounds(CGMainDisplayID())
-        let wanted = ImageSizing.modelSize(width: Int(bounds.width * scale), height: Int(bounds.height * scale))
+        let wanted = ImageSizing.screenshotSize(width: Int(bounds.width * scale), height: Int(bounds.height * scale))
         check("a picture of the screen, in the size Claude reads without shrinking it",
               shot.image.width == wanted.width && shot.image.height == wanted.height,
               String(format: "%d×%d, %.2f s, %d KB", shot.image.width, shot.image.height, took, (shot.jpegData()?.count ?? 0) / 1024))

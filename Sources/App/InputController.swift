@@ -42,6 +42,9 @@ final class InputController {
 
     /// In the self-test's safe mode nothing is sent. A test can look at what would have been.
     var recorder: ((CGEvent) -> Void)?
+    /// In the self-test's safe mode, where the pointer would be. Once a test sets it, it stands
+    /// in for the real pointer, which safe mode never moves, and follows Claude's moves as that would.
+    var pointerForTesting: CGPoint?
 
     /// Whether Claude's clicks and keys have somewhere to go.
     var isAvailable: Bool { Self.hasPermission || (SafeMode.isOn && recorder != nil) }
@@ -68,6 +71,7 @@ final class InputController {
         keepTrack(of: event)
         event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
         if SafeMode.isOn {
+            if pointerForTesting != nil, Self.movesPointer.contains(event.type) { pointerForTesting = event.location }
             recorder?(event)
         } else {
             event.post(tap: .cghidEventTap)
@@ -112,39 +116,49 @@ final class InputController {
 
     // MARK: Pointer
 
+    private static let movesPointer: Set<CGEventType> = [
+        .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+        .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+    ]
+
     /// Where the pointer is, in global points measured from the top-left of the main display.
     func pointerLocation() -> CGPoint {
-        CGEvent(source: nil)?.location ?? .zero
+        if SafeMode.isOn, let pointerForTesting { return pointerForTesting }
+        return CGEvent(source: nil)?.location ?? .zero
     }
 
-    /// Slides the pointer to a point so the user can follow what is happening.
-    /// `shouldAbort` is asked along the way: once the user has pressed Stop,
+    /// How long the pointer rests on its target before a button goes down or the
+    /// wheel turns: long enough for the app there to know where it is, too short to notice.
+    static let restBeforePress = 0.015
+    /// How long a button is held for a click, and the pause between the clicks of a
+    /// double-click: what apps expect from a hand, well inside the double-click time.
+    static let clickHold = 0.03
+    static let pauseBetweenClicks = 0.07
+
+    /// Puts the pointer on a point at once, in a single move: clicks happen without
+    /// the pointer travelling there first.
+    func move(to target: CGPoint) {
+        let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                            mouseCursorPosition: target, mouseButton: .left)
+        event?.flags = []
+        post(event)
+    }
+
+    /// Moves the pointer there, then lets it rest a moment. False if `shouldAbort`
+    /// says to stop, before the move or after it: once the user has pressed Stop,
     /// the pointer is theirs again.
-    func glide(to target: CGPoint, shouldAbort: () -> Bool = { false }) async {
-        let start = pointerLocation()
-        let distance = hypot(target.x - start.x, target.y - start.y)
-        let steps = distance < 8 ? 1 : min(max(Int(distance / 60), 4), 14)
-        for step in 1...steps {
-            if shouldAbort() { return }
-            let progress = Double(step) / Double(steps)
-            let eased = progress * progress * (3 - 2 * progress)
-            let point = CGPoint(x: start.x + (target.x - start.x) * eased,
-                                y: start.y + (target.y - start.y) * eased)
-            let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
-                                mouseCursorPosition: point, mouseButton: .left)
-            event?.flags = []
-            post(event)
-            if step < steps { await snooze(0.008) }
-        }
+    private func arrive(at point: CGPoint, shouldAbort: () -> Bool) async -> Bool {
+        if shouldAbort() { return false }
+        move(to: point)
+        await snooze(Self.restBeforePress)
+        return !shouldAbort()
     }
 
     /// Returns false if `shouldAbort` stopped it before the first click.
     @discardableResult
     func click(at point: CGPoint, button: MouseButton, count: Int, flags: CGEventFlags,
                shouldAbort: () -> Bool = { false }) async -> Bool {
-        await glide(to: point, shouldAbort: shouldAbort)
-        await snooze(0.04)
-        if shouldAbort() { return false }
+        guard await arrive(at: point, shouldAbort: shouldAbort) else { return false }
 
         let (downType, upType, cgButton) = Self.events(for: button)
         let clicks = min(max(count, 1), 3)
@@ -155,7 +169,7 @@ final class InputController {
                 down?.setIntegerValueField(.mouseEventClickState, value: Int64(index))
                 down?.flags = flags
                 post(down)
-                await snooze(0.03)
+                await snooze(Self.clickHold)
 
                 let up = CGEvent(mouseEventSource: source, mouseType: upType,
                                  mouseCursorPosition: point, mouseButton: cgButton)
@@ -163,7 +177,7 @@ final class InputController {
                 up?.flags = flags
                 post(up)
                 if index < clicks {
-                    await snooze(0.07)
+                    await snooze(Self.pauseBetweenClicks)
                     if shouldAbort() { return }
                 }
             }
@@ -171,24 +185,44 @@ final class InputController {
         return true
     }
 
-    /// `shouldAbort` is asked between steps. When it returns true (the user
-    /// pressed Stop) the drag ends at once, and the button is still released.
-    /// Returns false if it was stopped before the button went down.
+    /// How a drag ended.
+    enum DragOutcome: Equatable {
+        /// Stopped before the button went down: nothing happened.
+        case notStarted
+        /// Stopped with the button down: it went back to where it began and was let go there,
+        /// so nothing is dropped anywhere on the way, such as a file on a folder it passed.
+        case takenBack
+        /// Let go where it ends.
+        case done
+    }
+
+    /// `shouldAbort` is asked between steps. When it returns true (the user pressed Stop,
+    /// the Mac was locked, or an off-limits app came under where it ends) the drag ends at
+    /// once. Once the button is down, it is still let go, but only after the pointer has
+    /// gone back to where the drag began. `pressed` is called once the button is down.
+    ///
+    /// The pointer goes to the start at once, but moves to the end in steps with
+    /// the button held: apps only see a drag in the moves between.
     @discardableResult
-    func drag(from start: CGPoint, to end: CGPoint, shouldAbort: () -> Bool = { false }) async -> Bool {
-        await glide(to: start, shouldAbort: shouldAbort)
-        await snooze(0.05)
-        if shouldAbort() { return false }
+    func drag(from start: CGPoint, to end: CGPoint, shouldAbort: () -> Bool = { false },
+              pressed: () -> Void = {}) async -> DragOutcome {
+        guard await arrive(at: start, shouldAbort: shouldAbort) else { return .notStarted }
 
         let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,
                            mouseCursorPosition: start, mouseButton: .left)
         down?.setIntegerValueField(.mouseEventClickState, value: 1)
         down?.flags = []
         post(down)
-        await snooze(0.12)
+        pressed()
+        await snooze(0.08)
 
-        let steps = 16
+        let steps = 12
+        var stopped = false
         for step in 1...steps {
+            if shouldAbort() {
+                stopped = true
+                break
+            }
             let progress = Double(step) / Double(steps)
             let point = CGPoint(x: start.x + (end.x - start.x) * progress,
                                 y: start.y + (end.y - start.y) * progress)
@@ -196,27 +230,35 @@ final class InputController {
                                 mouseCursorPosition: point, mouseButton: .left)
             moved?.flags = []
             post(moved)
-            await snooze(0.016)
-            if shouldAbort() { break }
+            await snooze(0.012)
         }
-        await snooze(0.1)
+        if !stopped {
+            await snooze(0.06)
+            stopped = shouldAbort()
+        }
 
-        // Always release the button, even when stopped part-way, at wherever the pointer is.
-        let release = shouldAbort() ? pointerLocation() : end
+        // The button is always let go, even when stopped part-way. Stopped, it is first taken
+        // back to where the drag began: let go on the way, a file would land in whatever folder
+        // or window it was passing, and a row or a slider would end up somewhere nobody chose.
+        if stopped {
+            let back = CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged,
+                               mouseCursorPosition: start, mouseButton: .left)
+            back?.flags = []
+            post(back)
+            await snooze(0.05)
+        }
         let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
-                         mouseCursorPosition: release, mouseButton: .left)
+                         mouseCursorPosition: stopped ? start : end, mouseButton: .left)
         up?.setIntegerValueField(.mouseEventClickState, value: 1)
         up?.flags = []
         post(up)
-        return true
+        return stopped ? .takenBack : .done
     }
 
     /// Scrolls with the pointer over a point. Positive `vertical` reveals content
     /// further down; positive `horizontal` reveals content further right.
     func scroll(at point: CGPoint, vertical: Int, horizontal: Int, shouldAbort: () -> Bool = { false }) async {
-        await glide(to: point, shouldAbort: shouldAbort)
-        await snooze(0.04)
-        if shouldAbort() { return }
+        guard await arrive(at: point, shouldAbort: shouldAbort) else { return }
 
         let linesPerNotch: Int32 = 3
         let notches = max(abs(vertical), abs(horizontal))

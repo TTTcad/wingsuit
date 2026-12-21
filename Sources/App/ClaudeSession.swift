@@ -15,6 +15,8 @@ final class ClaudeSession {
         /// True when the app itself asked the process to stop.
         var wasRequested: Bool
         var uptime: TimeInterval
+        /// It had said something before it ended. One that ends before that failed to start.
+        var hadAnswered = false
     }
 
     struct LaunchError: Error, CustomStringConvertible {
@@ -23,6 +25,9 @@ final class ClaudeSession {
 
     var onEvent: ((ClaudeEvent) -> Void)?
     var onExit: ((Exit) -> Void)?
+    /// The answer to a control request that came after `control(_:timeout:)` had stopped
+    /// waiting for it, with the request it answers.
+    var onLateControlAnswer: ((JSONValue, ControlAnswer) -> Void)?
 
     private var process: Process?
     private var inputHandle: FileHandle?
@@ -40,6 +45,15 @@ final class ClaudeSession {
     /// Lines are written here, one after another and away from the main thread,
     /// so a Claude Code that has stopped reading can never freeze the app.
     private let writer = DispatchQueue(label: "wingsuit.claude.input")
+    /// The process has said something since it was started: it has started up,
+    /// and reads what it is sent.
+    private(set) var hasAnswered = false
+    /// Control requests that are waiting for their answers.
+    private var controlWaits: [ControlWait] = []
+    private var controlSerial = 0
+    /// Control requests to the running process that were not answered in time, by id.
+    /// An answer that comes after all is passed on with `onLateControlAnswer`.
+    private var lateControls: [String: JSONValue] = [:]
 
     private(set) var options: ClaudeLaunchOptions?
 
@@ -97,14 +111,16 @@ final class ClaudeSession {
             }
             let completed = lines.withValue { $0.append(data) }
             var events: [ClaudeEvent] = []
+            var answers: [ControlAnswer] = []
             for line in completed where !line.isEmpty {
                 Log.debug("claude → \(String(decoding: line.prefix(600), as: UTF8.self))")
                 events += ClaudeStream.events(fromLine: line)
+                if let answer = ClaudeStream.controlAnswer(fromLine: line) { answers.append(answer) }
             }
-            guard !events.isEmpty else { return }
+            guard !events.isEmpty || !answers.isEmpty else { return }
             // The main queue is first-in, first-out, so events keep their order.
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.deliver(events, generation: generation) }
+                MainActor.assumeIsolated { self?.deliver(events, answers: answers, generation: generation) }
             }
         }
 
@@ -144,6 +160,8 @@ final class ClaudeSession {
         outputEnded = false
         exitWasRequested = false
         interruptPending = false
+        hasAnswered = false
+        lateControls = [:]
     }
 
     /// The environment Claude Code runs in. `ClaudeLaunch` says what is left out and what is set.
@@ -185,6 +203,69 @@ final class ClaudeSession {
         writer.async { try? handle.close() }
     }
 
+    /// Sends control requests, such as `ClaudeStream.modelRequest(_:)`, one after
+    /// another, and waits for their answers: in the same order, nil for each that
+    /// was not answered within `timeout` seconds or could not be sent. Answers stop
+    /// counting once the process has been told to end, or has ended. One that comes
+    /// later than `timeout` is passed on with `onLateControlAnswer`.
+    func control(_ requests: [JSONValue], timeout: TimeInterval) async -> [ControlAnswer?] {
+        var sent: [(id: String, request: JSONValue)] = []
+        for request in requests {
+            controlSerial += 1
+            let id = "wingsuit-\(controlSerial)"
+            guard !exitWasRequested, (try? send(ClaudeStream.controlRequestLine(requestID: id, request: request))) != nil else { break }
+            sent.append((id, request))
+        }
+        guard !sent.isEmpty else { return requests.map { _ in nil } }
+
+        let wait = ControlWait(generation: generation,
+                               requests: Dictionary(sent.map { ($0.id, $0.request) }, uniquingKeysWith: { first, _ in first }))
+        controlWaits.append(wait)
+        Task { [weak self] in
+            await snooze(timeout)
+            self?.endControlWait(wait, timedOut: true)
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            if wait.isOver { continuation.resume() } else { wait.continuation = continuation }
+        }
+        return requests.indices.map { index in index < sent.count ? wait.answers[sent[index].id] : nil }
+    }
+
+    private final class ControlWait {
+        let generation: Int
+        /// What each request asked, by id.
+        let requests: [String: JSONValue]
+        var waitingFor: Set<String>
+        var answers: [String: ControlAnswer] = [:]
+        var continuation: CheckedContinuation<Void, Never>?
+        var isOver = false
+
+        init(generation: Int, requests: [String: JSONValue]) {
+            self.generation = generation
+            self.requests = requests
+            waitingFor = Set(requests.keys)
+        }
+    }
+
+    /// `timedOut`: the wait ended because the answers took too long, and those still
+    /// missing may come later. Otherwise they will not come, or no longer count.
+    private func endControlWait(_ wait: ControlWait, timedOut: Bool = false) {
+        guard !wait.isOver else { return }
+        wait.isOver = true
+        controlWaits.removeAll { $0 === wait }
+        if timedOut, wait.generation == generation, !exitWasRequested, process != nil {
+            for id in wait.waitingFor { lateControls[id] = wait.requests[id] }
+        }
+        let continuation = wait.continuation
+        wait.continuation = nil
+        continuation?.resume()
+    }
+
+    /// Whatever is still waiting gets no more answers.
+    private func endControlWaits() {
+        for wait in controlWaits { endControlWait(wait) }
+    }
+
     /// Asks Claude Code to abandon the request in progress. If it has not
     /// wound the request up within a few seconds, the process is stopped outright.
     func interrupt() {
@@ -211,6 +292,7 @@ final class ClaudeSession {
         let generation = self.generation
         exitWasRequested = true
         interruptPending = false
+        endControlWaits()    // its answers no longer count
 
         if process.isRunning {
             closeInput()    // an idle Claude Code exits when its input ends
@@ -241,6 +323,7 @@ final class ClaudeSession {
     /// Ends the process immediately without waiting. Used when the app quits.
     func stopNow() {
         exitWasRequested = true
+        endControlWaits()
         if let process, process.isRunning { process.terminate() }
     }
 
@@ -256,10 +339,22 @@ final class ClaudeSession {
 
     // MARK: Callbacks, on the main thread
 
-    private func deliver(_ events: [ClaudeEvent], generation: Int) {
+    private func deliver(_ events: [ClaudeEvent], answers: [ControlAnswer], generation: Int) {
         // Once it has been told to end, nothing it says matters any more: its
         // last words must not end up in the request after this one.
         guard generation == self.generation, !exitWasRequested else { return }
+        hasAnswered = true
+        for answer in answers {
+            if let request = lateControls.removeValue(forKey: answer.requestID) {
+                onLateControlAnswer?(request, answer)
+                continue
+            }
+            for wait in controlWaits where wait.generation == generation && wait.waitingFor.contains(answer.requestID) {
+                wait.answers[answer.requestID] = answer
+                wait.waitingFor.remove(answer.requestID)
+                if wait.waitingFor.isEmpty { endControlWait(wait) }
+            }
+        }
         for event in events {
             switch event {
             case .permissionRequest(let requestID, let toolName, let input):
@@ -304,9 +399,12 @@ final class ClaudeSession {
             status: status,
             errorOutput: String(decoding: errorTail.withValue { $0 }, as: UTF8.self).trimmed,
             wasRequested: exitWasRequested,
-            uptime: Date().timeIntervalSince(launchedAt)
+            uptime: Date().timeIntervalSince(launchedAt),
+            hadAnswered: hasAnswered
         )
         process = nil
+        endControlWaits()
+        lateControls = [:]
         closeInput()
         exitStatus = nil
         outputEnded = false

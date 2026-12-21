@@ -49,13 +49,17 @@ final class SetupChecker: ObservableObject {
 
     /// Called when one of the two macOS permissions has been given or taken away.
     var onPermissionsChanged: (() -> Void)?
+    /// Called when the microphone and Speech Recognition have been allowed or turned off.
+    var onVoiceChanged: (() -> Void)?
 
     /// Stand-ins for the outside world, used only by the app's self-test: which
-    /// program to treat as Claude Code, and what to report for the two permissions.
+    /// program to treat as Claude Code, and what to report for the permissions.
     struct Override {
         var cliPath: String?
         var canSeeScreen: Bool
         var canControl: Bool
+        /// Nil: what macOS says.
+        var voice: VoicePermission? = nil
     }
     var override: Override?
 
@@ -123,17 +127,19 @@ final class SetupChecker: ObservableObject {
         if control != canControl { canControl = control }
         if hasChanged { onPermissionsChanged?() }
 
+        let newVoice = override?.voice ?? Self.voicePermission()
+        if newVoice != voice {
+            voice = newVoice
+            onVoiceChanged?()
+        }
+    }
+
+    private static func voicePermission() -> VoicePermission {
         let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
         let speech = SFSpeechRecognizer.authorizationStatus()
-        let newVoice: VoicePermission
-        if microphone == .authorized && speech == .authorized {
-            newVoice = .allowed
-        } else if microphone == .denied || microphone == .restricted || speech == .denied || speech == .restricted {
-            newVoice = .denied
-        } else {
-            newVoice = .notAsked
-        }
-        if newVoice != voice { voice = newVoice }
+        if microphone == .authorized && speech == .authorized { return .allowed }
+        if microphone == .denied || microphone == .restricted || speech == .denied || speech == .restricted { return .denied }
+        return .notAsked
     }
 
     /// The first time, macOS shows its own prompt. After that it stays silent,
@@ -438,8 +444,14 @@ final class SetupChecker: ObservableObject {
         self.signedIn = signedIn
         self.canSeeScreen = canSeeScreen
         self.canControl = canControl
-        self.voice = voice
         self.askedForScreen = askedForScreen
         self.askedForControl = askedForControl
+        setVoiceForPreview(voice)
+    }
+
+    func setVoiceForPreview(_ voice: VoicePermission) {
+        guard voice != self.voice else { return }
+        self.voice = voice
+        onVoiceChanged?()
     }
 }

@@ -37,15 +37,16 @@ struct PillButtonStyle: ButtonStyle {
         let kind: Kind
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.accent) private var accent
+        @Environment(\.chatScale) private var scale
         @LocalState private var hovering = false
 
         var body: some View {
             configuration.label
-                .font(.system(size: 12.5, weight: .semibold))
+                .chatFont(12.5, weight: .semibold)
                 .foregroundStyle(Color.white.opacity(kind == .primary ? 1 : 0.92))
                 .lineLimit(1)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 6.5)
+                .padding(.horizontal, 13 * scale)
+                .padding(.vertical, 6.5 * scale)
                 .background(
                     Capsule().fill(kind == .primary
                         ? AnyShapeStyle(accent.gradient)
@@ -67,14 +68,15 @@ struct IconButton: View {
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.chatScale) private var scale
     @LocalState private var hovering = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 11.5, weight: .semibold))
+                .chatFont(11.5, weight: .semibold)
                 .foregroundStyle(Color.white.opacity(hovering ? 0.95 : 0.62))
-                .frame(width: size, height: size)
+                .frame(width: size * scale, height: size * scale)
                 .background(Circle().fill(Color.white.opacity(hovering ? 0.14 : 0)))
                 .contentShape(Circle())
         }
@@ -89,23 +91,25 @@ struct IconButton: View {
 /// A key name drawn like a key, e.g. "esc".
 struct KeyCap: View {
     let text: String
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10, weight: .medium, design: .rounded))
+            .chatFont(10, weight: .medium, design: .rounded)
             .foregroundStyle(Color.white.opacity(0.6))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.12)))
+            .padding(.horizontal, 5 * scale)
+            .padding(.vertical, 1.5 * scale)
+            .background(RoundedRectangle(cornerRadius: 4 * scale).fill(Color.white.opacity(0.12)))
     }
 }
 
 /// The keys of a shortcut, drawn side by side.
 struct ShortcutKeys: View {
     let choice: HotKeyChoice
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 3 * scale) {
             ForEach(choice.keys, id: \.name) { key in
                 KeyCap(text: key.cap)
             }
@@ -122,16 +126,17 @@ struct ShortcutKeys: View {
 /// and would then move the dots back and forth for ever.
 struct ActivityDots: View {
     @Environment(\.accent) private var accent
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 4) {
+            HStack(spacing: 4 * scale) {
                 ForEach(0..<3, id: \.self) { index in
                     let level = Self.level(at: time, index: index)
                     Circle()
                         .fill(accent.gradient)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 6 * scale, height: 6 * scale)
                         .scaleEffect(0.55 + 0.45 * level)
                         .opacity(0.35 + 0.65 * level)
                 }
@@ -224,7 +229,7 @@ struct PanelRootView: View {
                 FooterView(app: app)
             }
         }
-        .frame(width: PanelMetrics.width)
+        .frame(width: app.chatWidth)
         .fixedSize(horizontal: false, vertical: true)
         .background(Ink.panelTint)
         .clipShape(RoundedRectangle(cornerRadius: PanelMetrics.cornerRadius))
@@ -232,6 +237,7 @@ struct PanelRootView: View {
             RoundedRectangle(cornerRadius: PanelMetrics.cornerRadius)
                 .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
         )
+        .overlay(DropHighlight(app: app, tray: app.tray))
         .background(
             GeometryReader { proxy in
                 Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in
@@ -242,6 +248,15 @@ struct PanelRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .environment(\.colorScheme, .dark)
         .environment(\.accent, app.accent)
+        .environment(\.chatScale, app.chatSize.scale)
+        .environment(\.openMemorySettings, { [weak app] in app?.openMemorySettings() })
+        .environment(\.userMessageActions, UserMessageActions(
+            canSave: !app.isBusy,
+            isSavable: { [app] rowID in app.history.canSave(row: rowID) },
+            // A dialog, once the menu has closed.
+            save: { [app] rowID, text in DispatchQueue.main.async { app.saveRequestFromChat(rowID: rowID, text: text) } },
+            copy: { [app] text in app.historyUI.copy(text) }
+        ))
     }
 }
 
@@ -257,15 +272,16 @@ struct HeaderView: View {
     @ObservedObject var app: AppState
     var menus: MenuActions
     @Environment(\.accent) private var accent
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 6 * scale) {
             LogoMark()
                 .fill(accent.gradient)
-                .frame(width: 19, height: 19)
+                .frame(width: 19 * scale, height: 19 * scale)
                 .accessibilityHidden(true)
             Text("Wingsuit")
-                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                .chatFont(13.5, weight: .semibold, design: .rounded)
                 .foregroundStyle(Ink.primary)
                 .padding(.leading, 2)
 
@@ -283,9 +299,9 @@ struct HeaderView: View {
                 app.hidePanel()
             }
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 10)
-        .frame(height: 44)
+        .padding(.leading, 16 * scale)
+        .padding(.trailing, 10 * scale)
+        .frame(height: 44 * scale)
         .background(DragHandle(controller: { [weak app] in app?.panel }))
     }
 }
@@ -294,21 +310,22 @@ struct ModelPill: View {
     let title: String
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.chatScale) private var scale
     @LocalState private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 4 * scale) {
                 Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .chatFont(11.5, weight: .medium)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 7.5, weight: .bold))
+                    .chatFont(7.5, weight: .bold)
                     .opacity(0.7)
             }
             .foregroundStyle(Color.white.opacity(hovering ? 0.95 : 0.72))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
+            .padding(.horizontal, 9 * scale)
+            .padding(.vertical, 4.5 * scale)
             .background(Capsule().fill(Color.white.opacity(hovering ? 0.16 : 0.09)))
             .contentShape(Capsule())
         }
@@ -339,30 +356,34 @@ struct Suggestion: Identifiable {
 
 struct WelcomeView: View {
     @ObservedObject var app: AppState
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 13 * scale) {
+            VStack(alignment: .leading, spacing: 4 * scale) {
                 Text("What should Claude do?")
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .chatFont(18, weight: .semibold, design: .rounded)
                     .foregroundStyle(Ink.primary)
-                Text("Claude can see your screen. It can do things for you, or show you where to click.")
-                    .font(.system(size: 13))
+                Text("Claude can see your screen. It can do things for you, show you how, or just answer. Drop files or pictures here to ask about them.")
+                    .chatFont(13)
                     .foregroundStyle(Ink.secondary)
             }
-            FlowLayout(spacing: 7) {
-                ForEach(Suggestion.all) { suggestion in
-                    SuggestionChip(suggestion: suggestion) {
-                        if let mode = suggestion.mode { app.mode = mode }
-                        app.send(suggestion.text, mode: app.mode)
+            // The user's saved requests, once there are any, in place of the examples.
+            SavedRequestChips(app: app, saved: app.savedRequests) {
+                FlowLayout(spacing: 7 * scale) {
+                    ForEach(Suggestion.all) { suggestion in
+                        SuggestionChip(suggestion: suggestion) {
+                            if let mode = suggestion.mode { app.mode = mode }
+                            app.send(suggestion.text, mode: app.chatMode)
+                        }
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 2)
+        .padding(.horizontal, 16 * scale)
+        .padding(.top, 16 * scale)
+        .padding(.bottom, 2 * scale)
     }
 }
 
@@ -370,21 +391,22 @@ struct SuggestionChip: View {
     let suggestion: Suggestion
     let action: () -> Void
     @Environment(\.accent) private var accent
+    @Environment(\.chatScale) private var scale
     @LocalState private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 6 * scale) {
                 Image(systemName: suggestion.symbol)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .chatFont(10.5, weight: .medium)
                     .foregroundStyle(accent.start)
                 Text(suggestion.text)
-                    .font(.system(size: 12.5))
+                    .chatFont(12.5)
                     .foregroundStyle(Color.white.opacity(hovering ? 0.98 : 0.82))
                     .lineLimit(1)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6.5)
+            .padding(.horizontal, 11 * scale)
+            .padding(.vertical, 6.5 * scale)
             .background(Capsule(style: .circular).fill(Color.white.opacity(hovering ? 0.14 : 0.07)))
             .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
             .contentShape(Capsule())
@@ -398,18 +420,21 @@ struct SuggestionChip: View {
 
 struct TranscriptView: View {
     let items: [TranscriptItem]
+    @Environment(\.chatScale) private var scale
     @LocalState private var contentHeight: CGFloat = 40
 
+    /// At the Standard chat size.
     static let maximumHeight: CGFloat = 290
     private static let bottomID = "bottom"
+    private var maximumHeight: CGFloat { Self.maximumHeight * scale }
 
     /// When there is more conversation than fits, rows fade out under the
     /// header instead of being cut off sharply.
     private var topFade: some View {
-        let scrolls = contentHeight > Self.maximumHeight
+        let scrolls = contentHeight > maximumHeight
         return VStack(spacing: 0) {
             LinearGradient(colors: [.black.opacity(scrolls ? 0 : 1), .black], startPoint: .top, endPoint: .bottom)
-                .frame(height: 16)
+                .frame(height: 16 * scale)
             Color.black
         }
     }
@@ -417,15 +442,15 @@ struct TranscriptView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 9 * scale) {
                     ForEach(items) { item in
                         TranscriptRow(item: item)
                     }
                     Color.clear.frame(height: 1).id(Self.bottomID)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 4)
+                .padding(.horizontal, 16 * scale)
+                .padding(.top, 14 * scale)
+                .padding(.bottom, 4 * scale)
                 .background(
                     GeometryReader { geometry in
                         Color.clear.onChange(of: geometry.size.height, initial: true) { _, height in
@@ -434,7 +459,7 @@ struct TranscriptView: View {
                     }
                 )
             }
-            .frame(height: min(max(contentHeight, 24), Self.maximumHeight))
+            .frame(height: min(max(contentHeight, 24 * scale), maximumHeight))
             .mask(topFade)
             .onChange(of: items.last?.id) { _, _ in
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
@@ -452,46 +477,67 @@ struct TranscriptView: View {
 struct TranscriptRow: View {
     let item: TranscriptItem
     @Environment(\.accent) private var accent
+    @Environment(\.chatScale) private var scale
+    @Environment(\.userMessageActions) private var messageActions
 
     var body: some View {
         switch item.kind {
         case .user(let text):
-            HStack {
-                Spacer(minLength: 70)
-                Text(text)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.white)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7.5)
-                    .background(RoundedRectangle(cornerRadius: 15).fill(accent.gradient).opacity(0.92))
+            VStack(alignment: .trailing, spacing: 4 * scale) {
+                if !item.attachments.isEmpty {
+                    SentAttachmentsRow(labels: item.attachments)
+                }
+                HStack {
+                    Spacer(minLength: 70 * scale)
+                    // Not selectable: the text's own menu would take the right-click on its words,
+                    // and this menu's Copy copies the whole message.
+                    Text(text)
+                        .chatFont(13.5)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12 * scale)
+                        .padding(.vertical, 7.5 * scale)
+                        .background(RoundedRectangle(cornerRadius: 15 * scale).fill(accent.gradient).opacity(0.92))
+                        .contextMenu {
+                            if let messageActions {
+                                let savable = messageActions.isSavable(item.id)
+                                Button("Copy") { messageActions.copy(text) }
+                                Button("Save Request…") { messageActions.save(item.id, text) }
+                                    .disabled(!messageActions.canSave || !savable)
+                                if !savable {
+                                    // Why, where a menu can say it: in a line of its own.
+                                    Text(RedoWording.cantSaveShort)
+                                }
+                            }
+                        }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
 
         case .assistant(let text):
-            HStack(alignment: .top, spacing: 9) {
+            HStack(alignment: .top, spacing: 9 * scale) {
                 LogoMark()
                     .fill(accent.gradient)
-                    .frame(width: 13, height: 13)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 13 * scale, height: 13 * scale)
+                    .frame(width: 22 * scale, height: 22 * scale)
                     .background(Circle().fill(Color.white.opacity(0.09)))
                     .accessibilityHidden(true)
                 Text(text)
-                    .font(.system(size: 13.5))
-                    .lineSpacing(2)
+                    .chatFont(13.5)
+                    .lineSpacing(2 * scale)
                     .foregroundStyle(Ink.primary)
                     .textSelection(.enabled)
-                    .padding(.top, 2.5)
-                Spacer(minLength: 24)
+                    .padding(.top, 2.5 * scale)
+                Spacer(minLength: 24 * scale)
             }
 
         case .action(let title, let symbol, let state):
-            HStack(spacing: 9) {
+            HStack(spacing: 9 * scale) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .chatFont(10.5, weight: .medium)
                     .foregroundStyle(Ink.secondary)
-                    .frame(width: 22, height: 20)
+                    .frame(width: 22 * scale, height: 20 * scale)
                 Text(title)
-                    .font(.system(size: 12.5))
+                    .chatFont(12.5)
                     .foregroundStyle(state == .stopped ? Ink.tertiary : Ink.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -500,33 +546,33 @@ struct TranscriptRow: View {
                     EmptyView()    // the bar below shows that Claude is busy
                 case .done:
                     Image(systemName: "checkmark")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .chatFont(8.5, weight: .bold)
                         .foregroundStyle(Palette.success.opacity(0.85))
                         .accessibilityLabel("Done")
                 case .failed:
                     Text("didn't work")
-                        .font(.system(size: 11.5))
+                        .chatFont(11.5)
                         .foregroundStyle(Palette.warning.opacity(0.9))
                         .fixedSize()
                         .help("This step didn't work, so Claude looks for another way.")
                 case .stopped:
                     Text("stopped")
-                        .font(.system(size: 11.5))
+                        .chatFont(11.5)
                         .foregroundStyle(Ink.tertiary)
                         .fixedSize()
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, -2)
+            .padding(.vertical, -2 * scale)
 
         case .approval(let action, let answer):
-            HStack(alignment: .top, spacing: 9) {
+            HStack(alignment: .top, spacing: 9 * scale) {
                 Image(systemName: answer == .allowed ? "checkmark.circle.fill" : "hand.raised.fill")
-                    .font(.system(size: 12))
+                    .chatFont(12)
                     .foregroundStyle(answer == .allowed ? Palette.success : Palette.warning)
-                    .frame(width: 22, height: 17)
+                    .frame(width: 22 * scale, height: 17 * scale)
                 Text(Self.approvalText(action, answer))
-                    .font(.system(size: 12.5))
+                    .chatFont(12.5)
                     .foregroundStyle(Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -534,39 +580,42 @@ struct TranscriptRow: View {
 
         case .note(let text):
             Text(text)
-                .font(.system(size: 12))
+                .chatFont(12)
                 .foregroundStyle(Ink.tertiary)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, 1)
+                .padding(.vertical, 1 * scale)
 
         case .problem(let text):
-            HStack(alignment: .top, spacing: 9) {
+            HStack(alignment: .top, spacing: 9 * scale) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
+                    .chatFont(12)
                     .foregroundStyle(Palette.danger)
-                    .padding(.top, 1.5)
+                    .padding(.top, 1.5 * scale)
                 Text(text)
-                    .font(.system(size: 12.5))
+                    .chatFont(12.5)
                     .foregroundStyle(Ink.primary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Palette.danger.opacity(0.13)))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.danger.opacity(0.30), lineWidth: 1))
+            .padding(.horizontal, 11 * scale)
+            .padding(.vertical, 9 * scale)
+            .background(RoundedRectangle(cornerRadius: 12 * scale).fill(Palette.danger.opacity(0.13)))
+            .overlay(RoundedRectangle(cornerRadius: 12 * scale).strokeBorder(Palette.danger.opacity(0.30), lineWidth: 1))
 
         case .divider(let text):
-            HStack(spacing: 10) {
+            HStack(spacing: 10 * scale) {
                 Rectangle().fill(Ink.hairline).frame(height: 1)
                 Text(text)
-                    .font(.system(size: 11, weight: .medium))
+                    .chatFont(11, weight: .medium)
                     .foregroundStyle(Ink.tertiary)
                     .fixedSize()
                 Rectangle().fill(Ink.hairline).frame(height: 1)
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, 3 * scale)
+
+        case .memory(let text):
+            MemoryLine(text: text)
         }
     }
 
@@ -584,41 +633,54 @@ struct TranscriptRow: View {
 
 struct FooterView: View {
     @ObservedObject var app: AppState
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 10 * scale) {
             if let approval = app.approval {
                 ApprovalCard(request: approval, canBeAllowed: app.approvalCanBeAllowed) { app.answerApproval($0) }
             } else if app.isBusy {
                 WorkingBar(app: app)
             } else {
-                HStack(spacing: 8) {
-                    ModeSwitch(mode: $app.mode)
+                if app.offersNextStep {
+                    StepBar(app: app)
+                }
+                HStack(spacing: 8 * scale) {
+                    // A request made again that waits in the text field shows its own mode, for it alone.
+                    ModeSwitch(mode: Binding(get: { app.chatMode }, set: { app.mode = $0 }))
                     Spacer(minLength: 0)
                     if app.hasHighlights {
                         Button("Hide Circles") { app.dismissHighlights() }
                             .buttonStyle(PillButtonStyle())
                     }
-                    if app.offersNextStep {
-                        Button("Next Step") { app.nextStep() }
-                            .buttonStyle(PillButtonStyle(kind: .primary))
-                    }
                 }
-                ComposerView(app: app)
+                QuickActionsRow(app: app, tray: app.tray)
+                AttachmentChipsRow(tray: app.tray)
+                ComposerView(app: app, tray: app.tray)
                 footnote
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 13)
+        .padding(.horizontal, 14 * scale)
+        .padding(.top, 12 * scale)
+        .padding(.bottom, 13 * scale)
     }
 
     /// One quiet line under the text field: whatever is most useful to know right now.
     @ViewBuilder
     private var footnote: some View {
         if app.voiceState == .listening {
-            HStack(spacing: 5) {
-                Text(app.pushToTalkActive ? "Let go to send, or press" : "Pause to send, or press")
+            HStack(spacing: 5 * scale) {
+                if app.voiceSource == .followUp {
+                    // Listening on after a reply: typing ends it too, and the shortcut takes it over.
+                    Text("Say more to follow up, or press")
+                } else if app.pressingShortcutSends {
+                    // Pressing the shortcut again sends at once; after “Hey Wingsuit”, however the shortcut is set to work.
+                    Text("Pause or press")
+                    ShortcutKeys(choice: app.hotKey)
+                    Text("to send, or")
+                } else {
+                    Text(app.pushToTalkActive ? "Let go to send, or press" : "Pause to send, or press")
+                }
                 KeyCap(text: "esc")
                 Text("to cancel.")
             }
@@ -627,18 +689,25 @@ struct FooterView: View {
             Text("One moment…")
                 .modifier(Footnote())
         } else if let hint = app.hint {
-            HStack(spacing: 10) {
+            HStack(spacing: 10 * scale) {
                 Text(hint.text)
-                    .modifier(Footnote(isWarning: true, fillsWidth: hint.action == nil))
-                if hint.action != nil {
-                    Button("Open Settings") { app.followHint() }
+                    .modifier(Footnote(isWarning: !hint.isNews, fillsWidth: hint.action == nil))
+                if let action = hint.action {
+                    Button(action.buttonTitle) { app.followHint() }
                         .buttonStyle(PillButtonStyle())
                 }
             }
             .frame(maxWidth: .infinity)
         } else if !app.hotKeyWorks {
-            Text("Another app is using \(app.hotKey.spokenName). Pick a different shortcut in Settings, in the ⋯ menu.")
-                .modifier(Footnote(isWarning: true))
+            HStack(spacing: 10 * scale) {
+                // The button says what to do about it.
+                Text("Another app is using \(app.hotKey.spokenName).")
+                    .modifier(Footnote(isWarning: true, fillsWidth: false))
+                // Wingsuit's own Settings opens at Voice, where the shortcut is.
+                Button(Wording.changeShortcut) { app.openSettings(at: .voice) }
+                    .buttonStyle(PillButtonStyle())
+            }
+            .frame(maxWidth: .infinity)
         } else if app.offersNextStep {
             Text(app.isCheckingStep ? "Checking whether you've done this step…"
                  : app.isWatchingStep ? "Do the step and Wingsuit moves on by itself, or press Next Step."
@@ -647,10 +716,10 @@ struct FooterView: View {
                  : "Press Next Step when you've done it.")
                 .modifier(Footnote())
         } else if app.items.isEmpty {
-            HStack(spacing: 5) {
+            HStack(spacing: 5 * scale) {
                 Text("Press")
                 ShortcutKeys(choice: app.hotKey)
-                Text("anywhere to open Wingsuit. Hold it to talk.")
+                Text(app.pressOnceTalks ? "anywhere to talk, or twice to open Wingsuit." : "anywhere to open Wingsuit. Hold it to talk.")
             }
             .modifier(Footnote())
         }
@@ -663,7 +732,7 @@ private struct Footnote: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .font(.system(size: 11.5))
+            .chatFont(11.5)
             .foregroundStyle(isWarning ? Palette.warning.opacity(0.95) : Color.white.opacity(0.5))
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
@@ -673,34 +742,37 @@ private struct Footnote: ViewModifier {
 
 struct ModeSwitch: View {
     @Binding var mode: AssistMode
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
-        HStack(spacing: 2) {
-            segment(.act, title: "Do it for me", symbol: "cursorarrow.click.2",
+        HStack(spacing: 2 * scale) {
+            segment(.act, symbol: "cursorarrow.click.2",
                     help: "Claude clicks and types on your Mac to get it done.")
-            segment(.guide, title: "Show me how", symbol: "scope",
+            segment(.guide, symbol: "scope",
                     help: "Claude circles where to click, and you do it yourself.")
+            segment(.answer, symbol: "text.bubble",
+                    help: "Claude looks at your screen if it needs to, and answers in words. It doesn't click or circle anything.")
         }
-        .padding(2.5)
+        .padding(2.5 * scale)
         .background(Capsule().fill(Color.white.opacity(0.07)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("How Claude helps")
     }
 
-    private func segment(_ value: AssistMode, title: String, symbol: String, help: String) -> some View {
+    private func segment(_ value: AssistMode, symbol: String, help: String) -> some View {
         let selected = mode == value
         return Button {
             mode = value
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 5 * scale) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                    .chatFont(10.5, weight: .semibold)
+                Text(value.title)
+                    .chatFont(12, weight: selected ? .semibold : .medium)
             }
             .foregroundStyle(Color.white.opacity(selected ? 0.96 : 0.52))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 11 * scale)
+            .padding(.vertical, 5 * scale)
             .background(Capsule().fill(Color.white.opacity(selected ? 0.16 : 0)))
             .contentShape(Capsule())
         }
@@ -712,27 +784,44 @@ struct ModeSwitch: View {
 
 struct ComposerView: View {
     @ObservedObject var app: AppState
+    /// Attachments can be sent without words.
+    @ObservedObject var tray: AttachmentTray
     @Environment(\.accent) private var accent
+    @Environment(\.chatScale) private var scale
 
     private var placeholder: String {
         switch app.voiceState {
         case .starting: return "Getting the microphone ready…"
         case .listening: return "Listening…"
         case .finishing: return "One moment…"
-        case .off: return app.mode == .act ? "Ask Claude to do something…" : "Ask Claude to show you how…"
+        case .off:
+            if !tray.isEmpty {
+                return tray.chips.allSatisfy { $0.attachment?.kind == .selection }
+                    ? "Ask about the selected text…" : "Ask about what you attached…"
+            }
+            switch app.chatMode {
+            case .act: return "Ask Claude to do something…"
+            case .guide: return "Ask Claude to show you how…"
+            case .answer: return "Ask Claude a question…"
+            }
         }
     }
 
-    private var canSend: Bool { !app.draft.trimmed.isEmpty }
+    private var canSend: Bool { !app.draft.trimmed.isEmpty || !tray.isEmpty }
     private var listening: Bool { app.voiceState != .off }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 7) {
-            ComposerField(text: $app.draft, placeholder: placeholder, isEnabled: !listening,
+        HStack(alignment: .bottom, spacing: 7 * scale) {
+            ComposerField(text: Binding(get: { app.draft }, set: { app.editDraft($0) }), placeholder: placeholder, isEnabled: !listening,
+                          fontSize: ChatSize.fontSize(ComposerField.standardFontSize, scale: scale),
                           onSubmit: { app.submitDraft() },
                           onEnabled: { [weak app] in app?.panel?.focusComposer() },
                           register: { [weak app] field in app?.panel?.composerField = field })
-                .padding(.vertical, 6.5)
+                .padding(.vertical, 6.5 * scale)
+
+            if !listening {
+                IconButton(symbol: "viewfinder", help: Wording.askAboutArea, size: 30) { app.askAboutArea() }
+            }
 
             Button {
                 app.toggleVoice()
@@ -747,10 +836,10 @@ struct ComposerView: View {
                             .animation(.easeOut(duration: 0.12), value: app.voiceLevel)
                     }
                     Image(systemName: listening ? "waveform" : "mic.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .chatFont(12.5, weight: .semibold)
                         .foregroundStyle(Color.white.opacity(listening ? 1 : 0.78))
                 }
-                .frame(width: 30, height: 30)
+                .frame(width: 30 * scale, height: 30 * scale)
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -763,12 +852,12 @@ struct ComposerView: View {
                 sendButton
             }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 5.5)
-        .background(RoundedRectangle(cornerRadius: 21, style: .circular).fill(Ink.field))
+        .padding(.leading, 14 * scale)
+        .padding(.trailing, 6 * scale)
+        .padding(.vertical, 5.5 * scale)
+        .background(RoundedRectangle(cornerRadius: 21 * scale, style: .circular).fill(Ink.field))
         .overlay(
-            RoundedRectangle(cornerRadius: 21, style: .circular)
+            RoundedRectangle(cornerRadius: 21 * scale, style: .circular)
                 .strokeBorder(listening ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.white.opacity(0.11)),
                               lineWidth: listening ? 1.5 : 1)
         )
@@ -779,9 +868,9 @@ struct ComposerView: View {
             app.submitDraft()
         } label: {
             Image(systemName: "arrow.up")
-                .font(.system(size: 13, weight: .bold))
+                .chatFont(13, weight: .bold)
                 .foregroundStyle(Color.white.opacity(canSend ? 1 : 0.35))
-                .frame(width: 30, height: 30)
+                .frame(width: 30 * scale, height: 30 * scale)
                 .background(
                     Circle().fill(canSend ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.white.opacity(0.10)))
                 )
@@ -796,21 +885,22 @@ struct ComposerView: View {
 
 struct WorkingBar: View {
     @ObservedObject var app: AppState
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 11 * scale) {
             ActivityDots()
             Text(app.statusLine.isEmpty ? "Working…" : app.statusLine)
-                .font(.system(size: 13.5))
+                .chatFont(13.5)
                 .foregroundStyle(Ink.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Spacer(minLength: 8)
+            Spacer(minLength: 8 * scale)
             Button {
                 app.stop()
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "stop.fill").font(.system(size: 9))
+                HStack(spacing: 6 * scale) {
+                    Image(systemName: "stop.fill").chatFont(9)
                     Text("Stop")
                     KeyCap(text: "esc")
                 }
@@ -819,11 +909,11 @@ struct WorkingBar: View {
             .disabled(app.phase == .stopping)
             .help("Stop what Claude is doing")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .frame(height: 46)
-        .background(RoundedRectangle(cornerRadius: 23, style: .circular).fill(Ink.field))
-        .overlay(RoundedRectangle(cornerRadius: 23, style: .circular).strokeBorder(Color.white.opacity(0.11), lineWidth: 1))
+        .padding(.leading, 16 * scale)
+        .padding(.trailing, 8 * scale)
+        .frame(height: 46 * scale)
+        .background(RoundedRectangle(cornerRadius: 23 * scale, style: .circular).fill(Ink.field))
+        .overlay(RoundedRectangle(cornerRadius: 23 * scale, style: .circular).strokeBorder(Color.white.opacity(0.11), lineWidth: 1))
     }
 }
 
@@ -831,33 +921,34 @@ struct ApprovalCard: View {
     let request: ApprovalRequest
     let canBeAllowed: Bool
     let answer: (Bool) -> Void
+    @Environment(\.chatScale) private var scale
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack(alignment: .top, spacing: 11) {
+        VStack(alignment: .leading, spacing: 13 * scale) {
+            HStack(alignment: .top, spacing: 11 * scale) {
                 Image(systemName: "hand.raised.fill")
-                    .font(.system(size: 15))
+                    .chatFont(15)
                     .foregroundStyle(Palette.warning)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 3) {
+                    .padding(.top, 1 * scale)
+                VStack(alignment: .leading, spacing: 3 * scale) {
                     Text("Claude needs your OK to continue")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .chatFont(11.5, weight: .semibold)
                         .foregroundStyle(Palette.warning)
                     Text(request.action)
-                        .font(.system(size: 14, weight: .medium))
+                        .chatFont(14, weight: .medium)
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
+            HStack(spacing: 8 * scale) {
+                HStack(spacing: 5 * scale) {
                     KeyCap(text: "esc")
                     Text("stops everything")
-                        .font(.system(size: 11.5))
+                        .chatFont(11.5)
                         .foregroundStyle(Ink.tertiary)
                 }
-                .padding(.leading, 26)
+                .padding(.leading, 26 * scale)
                 Spacer(minLength: 0)
                 Button("Don't Allow") { answer(false) }
                     .buttonStyle(PillButtonStyle())
@@ -866,9 +957,9 @@ struct ApprovalCard: View {
                     .disabled(!canBeAllowed)
             }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Palette.warning.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.warning.opacity(0.38), lineWidth: 1))
+        .padding(14 * scale)
+        .background(RoundedRectangle(cornerRadius: 16 * scale).fill(Palette.warning.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 16 * scale).strokeBorder(Palette.warning.opacity(0.38), lineWidth: 1))
     }
 }
 
@@ -878,6 +969,7 @@ struct SetupChecklistView: View {
     @ObservedObject var app: AppState
     @ObservedObject var setup: SetupChecker
     @Environment(\.accent) private var accent
+    @Environment(\.chatScale) private var scale
 
     private enum Step: Int { case claudeCode, signIn, screen, control }
 
@@ -899,13 +991,13 @@ struct SetupChecklistView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 14 * scale) {
+            VStack(alignment: .leading, spacing: 4 * scale) {
                 Text(heading.title)
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .chatFont(18, weight: .semibold, design: .rounded)
                     .foregroundStyle(Ink.primary)
                 Text(heading.detail)
-                    .font(.system(size: 13))
+                    .chatFont(13)
                     .foregroundStyle(Ink.secondary)
             }
 
@@ -920,8 +1012,8 @@ struct SetupChecklistView: View {
                 rowDivider
                 voiceRow
             }
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.055)))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 14 * scale).fill(Color.white.opacity(0.055)))
+            .overlay(RoundedRectangle(cornerRadius: 14 * scale).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
 
             if setup.hasCLI, !setup.cliUpdatesItself, !setup.isOutdated {
                 updateTip
@@ -935,13 +1027,13 @@ struct SetupChecklistView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 16 * scale)
+        .padding(.top, 16 * scale)
+        .padding(.bottom, 16 * scale)
     }
 
     private var rowDivider: some View {
-        Rectangle().fill(Ink.hairline).frame(height: 1).padding(.leading, 46)
+        Rectangle().fill(Ink.hairline).frame(height: 1).padding(.leading, 46 * scale)
     }
 
     // MARK: Rows
@@ -1019,7 +1111,7 @@ struct SetupChecklistView: View {
         } else if setup.askedForScreen {
             SetupRow(number: 3, state: .needed, title: "Let Claude see your screen",
                      detail: "In System Settings, turn on Wingsuit under \(SetupChecker.screenRecordingSettingName). Then restart Wingsuit so it takes effect.",
-                     buttonTitle: "Open Settings", isNext: nextStep == .screen,
+                     buttonTitle: Wording.openSystemSettings, isNext: nextStep == .screen,
                      secondButtonTitle: "Restart Wingsuit", secondAction: { AppRelauncher.relaunch() },
                      action: { setup.requestScreenAccess() })
         } else {
@@ -1038,7 +1130,7 @@ struct SetupChecklistView: View {
         } else if setup.askedForControl {
             SetupRow(number: 4, state: .needed, title: "Let Claude click and type",
                      detail: "In System Settings, turn on Wingsuit under Accessibility.",
-                     buttonTitle: "Open Settings", isNext: nextStep == .control,
+                     buttonTitle: Wording.openSystemSettings, isNext: nextStep == .control,
                      action: { setup.requestControlAccess() })
         } else {
             SetupRow(number: 4, state: .needed, title: "Let Claude click and type",
@@ -1053,45 +1145,48 @@ struct SetupChecklistView: View {
         switch setup.voice {
         case .allowed:
             SetupRow(number: nil, state: .done, title: "Voice is on",
-                     detail: "Hold \(app.hotKey.spokenName) and talk, or click the microphone.", symbol: "mic.fill")
+                     detail: app.pressOnceTalks ? "Press \(app.hotKey.spokenName) once and talk, or click the microphone."
+                        : "Hold \(app.hotKey.spokenName) and talk, or click the microphone.", symbol: "mic.fill")
         case .denied:
             SetupRow(number: nil, state: .optional, title: "Talk to Claude (optional)",
                      detail: "The microphone or Speech Recognition is turned off for Wingsuit in System Settings.",
-                     symbol: "mic.fill", buttonTitle: "Open Settings", isNext: false,
+                     symbol: "mic.fill", buttonTitle: Wording.openSystemSettings, isNext: false,
                      action: { setup.requestVoiceAccess() })
         case .notAsked:
             SetupRow(number: nil, state: .optional, title: "Talk to Claude (optional)",
-                     detail: "Speak your requests instead of typing them. You can turn this on later.",
+                     detail: app.pressOnceToTalk
+                         ? "Speak your requests instead of typing them. You can also turn this on later, by pressing \(app.hotKey.spokenName) once."
+                         : "Speak your requests instead of typing them. You can turn this on later.",
                      symbol: "mic.fill", buttonTitle: "Turn On", isNext: false,
                      action: { setup.requestVoiceAccess() })
         }
     }
 
     private var updateTip: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 10 * scale) {
             Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 12, weight: .medium))
+                .chatFont(12, weight: .medium)
                 .foregroundStyle(accent.start)
-                .frame(width: 24)
-            VStack(alignment: .leading, spacing: 2) {
+                .frame(width: 24 * scale)
+            VStack(alignment: .leading, spacing: 2 * scale) {
                 Text("Get new Claude models automatically")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .chatFont(12.5, weight: .semibold)
                     .foregroundStyle(Ink.primary)
                 Text(setup.terminalTask == .update
                      ? "Follow along in the Terminal window. This goes away when it's finished."
                      : "Your Claude Code doesn't update by itself. Switching to the kind that does takes about a minute.")
-                    .font(.system(size: 11.5))
+                    .chatFont(11.5)
                     .foregroundStyle(Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 6)
+            Spacer(minLength: 6 * scale)
             Button("Switch") { setup.updateClaudeCodeWithTerminal() }
                 .buttonStyle(PillButtonStyle())
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 14).fill(accent.start.opacity(0.07)))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(accent.start.opacity(0.20), lineWidth: 1))
+        .padding(.horizontal, 12 * scale)
+        .padding(.vertical, 10 * scale)
+        .background(RoundedRectangle(cornerRadius: 14 * scale).fill(accent.start.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 14 * scale).strokeBorder(accent.start.opacity(0.20), lineWidth: 1))
     }
 }
 
@@ -1108,6 +1203,7 @@ struct SetupRow: View {
     var secondButtonTitle: String?
     var secondAction: (() -> Void)?
     var action: (() -> Void)?
+    @Environment(\.chatScale) private var scale
 
     init(number: Int?, state: RowState, title: String, detail: String, symbol: String? = nil,
          buttonTitle: String? = nil, isNext: Bool = false,
@@ -1126,23 +1222,23 @@ struct SetupRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 12 * scale) {
             badge
-                .frame(width: 22, height: 22)
+                .frame(width: 22 * scale, height: 22 * scale)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2 * scale) {
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .chatFont(13, weight: .semibold)
                     .foregroundStyle(state == .waiting ? Ink.secondary : Ink.primary)
                 Text(detail)
-                    .font(.system(size: 11.5))
+                    .chatFont(11.5)
                     .foregroundStyle(Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 6)
+            Spacer(minLength: 6 * scale)
 
             if let buttonTitle, let action {
-                VStack(alignment: .trailing, spacing: 6) {
+                VStack(alignment: .trailing, spacing: 6 * scale) {
                     Button(buttonTitle, action: action)
                         .buttonStyle(PillButtonStyle(kind: isNext ? .primary : .secondary))
                     if let secondButtonTitle, let secondAction {
@@ -1152,8 +1248,8 @@ struct SetupRow: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12 * scale)
+        .padding(.vertical, 10 * scale)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
     }
@@ -1163,7 +1259,7 @@ struct SetupRow: View {
         switch state {
         case .done:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 19))
+                .chatFont(19)
                 .foregroundStyle(Palette.success)
                 .accessibilityLabel("Done")
         case .checking:
@@ -1173,11 +1269,11 @@ struct SetupRow: View {
                 Circle().strokeBorder(Color.white.opacity(state == .needed ? 0.45 : 0.22), lineWidth: 1.5)
                 if let symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .chatFont(9.5, weight: .semibold)
                         .foregroundStyle(Ink.secondary)
                 } else if let number {
                     Text("\(number)")
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .chatFont(11.5, weight: .semibold, design: .rounded)
                         .foregroundStyle(state == .needed ? Ink.primary : Ink.tertiary)
                 }
             }

@@ -6,5 +6,5 @@ mkdir -p build
 swiftc -swift-version 5 -Onone -target arm64-apple-macos14.0 \
     -module-name WingsuitCheck \
     -o build/wingsuit-check \
-    Sources/Core/*.swift Tests/main.swift
+    Sources/Core/*.swift Tests/*.swift
 ./build/wingsuit-check

@@ -148,28 +148,40 @@ final class MenuController: NSObject, NSMenuDelegate {
         }
         if includesShow {
             let show = ActionMenuItem("Show Wingsuit") { [app] in app.showPanel(focus: true) }
-            if app.hotKeyWorks, !app.hotKeyIsSetAside, let key = app.hotKey.menuKeyEquivalent {
-                // Displays the shortcut beside the item, the way menus normally do.
-                show.keyEquivalent = key
-                show.keyEquivalentModifierMask = app.hotKey.modifiers
-            }
             menu.addItem(show)
+            // The shortcut is displayed beside the item that does what a single press of it does,
+            // the way menus normally do. While voice can't work, a press opens Wingsuit.
+            var withShortcut = show
+            app.setup.refreshPermissions()
+            if app.pressOnceTalks {
+                withShortcut = ActionMenuItem("Talk to Wingsuit", enabled: !busy && app.voiceState == .off) { [app] in
+                    app.talkFromMenu()
+                }
+                menu.addItem(withShortcut)
+            }
+            if app.hotKeyWorks, !app.hotKeyIsSetAside, let key = app.hotKey.menuKeyEquivalent {
+                withShortcut.keyEquivalent = key
+                withShortcut.keyEquivalentModifierMask = app.hotKey.modifiers
+            }
         }
+        // Ways to ask, then starting afresh.
+        menu.addItem(ActionMenuItem("\(Wording.askAboutArea)…", enabled: !busy) { [app] in app.askAboutArea() })
         menu.addItem(ActionMenuItem("New Conversation", key: "n", enabled: !busy && !app.items.isEmpty) { [app] in
             app.startNewConversation()
         })
         menu.addItem(.separator())
+        // Requests from before: Saved Requests ▸ and History…, then a separator.
+        Self.addHistoryItems(to: menu, app: app, openSettings: { [weak self] in self?.openSettings() })
 
+        // How Wingsuit works.
         let model = NSMenuItem(title: "Model", action: nil, keyEquivalent: "")
         let modelMenu = NSMenu()
         modelMenu.autoenablesItems = false
         fillModelMenu(modelMenu)
         model.submenu = modelMenu
         menu.addItem(model)
-
         menu.addItem(ActionMenuItem("Settings…", key: ",") { [weak self] in self?.openSettings() })
-        menu.addItem(.separator())
-
+        menu.addItem(ActionMenuItem("Check for Updates…") { [app] in app.checkForUpdatesFromMenu() })
         menu.addItem(ActionMenuItem("Setup Checklist…", enabled: !busy) { [app] in app.showSetup() })
         menu.addItem(.separator())
 
@@ -183,7 +195,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         let busy = app.isBusy
 
-        let options = ModelCatalog.options(listed: app.listedModels)
+        let options = ModelCatalog.choices(listed: app.listedModels, auto: app.autoModels)
         menu.addItem(.sectionHeader(title: "Claude model"))
         for option in options {
             let detail = [option.detail, option.mayCostExtra ? "may use paid usage credits" : ""]
@@ -238,7 +250,11 @@ final class MenuController: NSObject, NSMenuDelegate {
 
     /// Switches to a model. The first time it is one that can cost extra, the user is asked.
     func choose(_ id: String, title: String, mayCostExtra: Bool) {
-        guard id != app.modelID else { return }
+        guard id != app.modelID else {
+            // Picked again, Auto gives the models Claude turned down another try.
+            if id == ModelCatalog.autoID { app.retryAutoModels() }
+            return
+        }
         if mayCostExtra, !app.hasAcceptedExtraCost(of: id) {
             let alert = NSAlert()
             alert.messageText = "Use \(title)?"
@@ -256,7 +272,7 @@ final class MenuController: NSObject, NSMenuDelegate {
     }
 
     private func pickCustomModel() {
-        let options = ModelCatalog.options(listed: app.listedModels)
+        let options = ModelCatalog.choices(listed: app.listedModels, auto: app.autoModels)
         var typed = options.contains { $0.id == app.modelID } ? "" : app.modelID
         var explanation = "Type its name, for example Opus 5.5 or claude-opus-5-5."
 
@@ -310,7 +326,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         let alert = NSAlert()
         alert.messageText = "Open at Login couldn't be changed here"
         alert.informativeText = "You can switch Wingsuit \(wanted ? "on" : "off") yourself in System Settings › General › Login Items."
-        alert.addButton(withTitle: "Open System Settings")
+        alert.addButton(withTitle: Wording.openSystemSettings)
         alert.addButton(withTitle: "Cancel")
         if withDialog({ alert.runModal() }) == .alertFirstButtonReturn {
             SMAppService.openSystemSettingsLoginItems()

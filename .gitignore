@@ -67,3 +67,9 @@ build/
 # Logs and macOS folder settings.
 *.log
 .DS_Store
+# Local files that are yours alone: Claude Code's personal settings for this folder,
+# secrets, and signing keys or certificates, should one ever be exported here.
+.claude/settings.local.json
+.env
+*.p12
+*.pem

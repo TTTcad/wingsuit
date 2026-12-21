@@ -103,6 +103,10 @@ extension SelfTest {
         let state = harness.state
         let panel = harness.panel
         let window = panel.window
+        // A tap of the shortcut opens and closes the bar with "Press once to talk" off.
+        // With it on, a single press talks; the "listening" group tests that.
+        state.setPressOnceToTalk(false)
+        defer { state.setPressOnceToTalk(true) }
 
         // Started from a command line, the test itself may be the active app.
         // Step back first, so the checks below see what a user would see.
@@ -561,13 +565,14 @@ extension SelfTest {
         let ok = await turn(harness, "Say hello", [["say": "Hello there"]])
         check("a request is answered", ok && harness.lastAssistantText == "Hello there", harness.summary())
         check("the answer is shown once", harness.kinds.filter { $0 == .assistant("Hello there") }.count == 1)
-        check("the model's real name is shown", state.resolvedModel == "claude-sonnet-5-5" && state.modelTitle == "Sonnet 5.5",
+        check("the model's real name is shown", state.resolvedModel == "claude-sonnet-5-5" && state.modelTitle == "Auto · Sonnet 5.5",
               "\(state.resolvedModel ?? "none") → \(state.modelTitle)")
         check("Claude Code's own list of models has arrived and is kept", state.listedModels.count == 4
               && harness.defaults.data(forKey: "listedModels") != nil, "\(state.listedModels.map(\.value))")
         check("Claude Code was started ahead of time, once", harness.launches.count == launchesAtStart && launchesAtStart >= 1,
               "\(harness.launches.count) starts")
-        let expected = ClaudeLaunch.arguments(ClaudeLaunchOptions(model: ModelCatalog.defaultID, effort: .standard,
+        // Auto, the default, starts it on the stronger of its two models.
+        let expected = ClaudeLaunch.arguments(ClaudeLaunchOptions(model: state.autoModels.full, effort: .standard,
                                                                   mcpConfigPath: AppPaths.mcpConfigFile.path,
                                                                   systemPrompt: Prompts.system))
         let lastLaunch = harness.launches.count - 1
@@ -944,15 +949,44 @@ extension SelfTest {
         done = await waitUntil(8) { state.phase == .idle && harness.lastAssistantText == "Second try." }
         check("and then the task goes on", done, harness.summary())
 
-        // Claude Code has gone in the meantime, and with it what the task was.
+        // Claude Code has gone in the meantime, and with it what the task was. A new one is
+        // started at once, ready for the next request, but it is asked nothing about the task.
+        let forgotten = TranscriptItem.Kind.note(AppState.forgottenTaskNote)
+        state.automaticRestarts = []
         await turn(harness, "Forgotten", [clickHere, ["say": "Click it."]], mode: .guide)
-        let launches = harness.launches.count
+        var asked = harness.received.count
+        var launches = harness.launches.count
         kill(harness.currentPID, SIGKILL)
-        await snooze(0.8)
+        var replaced = await waitUntil(8) { harness.launches.count == launches + 1 && state.session.isAlive }
         state.userClicked(atOverlayPoint: spot)
-        done = await waitUntil(3) { harness.kinds.last == .note("Claude no longer remembers this task. Ask again to keep going.") }
+        done = await waitUntil(3) { harness.kinds.last == forgotten }
         check("a new Claude Code is not asked to continue what it knows nothing about",
-              done && harness.launches.count == launches && state.phase == .idle, harness.summary())
+              replaced && done && harness.received.count == asked && state.phase == .idle, harness.summary())
+        // The same with Next Step.
+        await turn(harness, "Forgotten again", [typeHere, ["say": "Type your name, then press Next Step."]], mode: .guide)
+        asked = harness.received.count
+        launches = harness.launches.count
+        kill(harness.currentPID, SIGKILL)
+        replaced = await waitUntil(8) { harness.launches.count == launches + 1 && state.session.isAlive }
+        let offered = state.offersNextStep
+        state.nextStep()
+        done = await waitUntil(3) { harness.kinds.last == forgotten }
+        check("nor is it asked for the next step",
+              replaced && offered && done && harness.received.count == asked && state.phase == .idle, harness.summary())
+        // A change in Settings starts another Claude Code just as Next Step is pressed.
+        await turn(harness, "Forgotten once more", [typeHere, ["say": "Type your name, then press Next Step."]], mode: .guide)
+        asked = harness.received.count
+        launches = harness.launches.count
+        let effort = state.effort
+        state.setEffort(effort == .high ? .medium : .high)
+        state.nextStep()
+        done = await waitUntil(5) { harness.kinds.last == forgotten && state.phase == .idle }
+        replaced = await waitUntil(8) { harness.launches.count == launches + 1 && state.session.isAlive }
+        check("nor the one started for new settings while Next Step was on its way",
+              done && replaced && harness.received.count == asked, harness.summary())
+        launches = harness.launches.count
+        state.setEffort(effort)
+        _ = await waitUntil(8) { harness.launches.count == launches + 1 && state.session.isAlive }
 
         // The user starts to talk right after doing the step.
         if SafeMode.isOn {
@@ -975,12 +1009,24 @@ extension SelfTest {
                                             ["then": [[["say": "Still on it."]]]]], mode: .guide, timeout: 60)
             state.router.capturer.pictureForTesting = nil
             let starts = harness.launches.count
+            let holder = Int(harness.currentPID)
             state.nextStep()
             done = await waitUntil(8) { state.phase == .idle && harness.lastAssistantText == "Still on it." }
-            check("a guided task does not lose its thread after many pictures", done && harness.launches.count == starts, harness.summary())
+            check("a guided task does not lose its thread after many pictures",
+                  done && harness.receivedPIDs.last == holder, harness.summary())
+            // Once the task no longer needs it, a fresh Claude Code takes its place at once, also
+            // while the user starts to talk.
+            state.toggleVoice()
+            let talking = await waitUntil(2) { state.voiceState == .listening }
+            // (Listening ends by itself after 7 seconds without a word.)
+            let freshReady = await waitUntil(5) { harness.launches.count == starts + 1 && state.session.isAlive }
+            check("once the task is over, a fresh Claude Code takes the place of the full one, also while the user talks",
+                  talking && freshReady && state.voiceState == .listening, "\(harness.launches.count - starts) starts")
+            state.cancelVoice()
             await turn(harness, "Something new", [["say": "New"]])
-            check("a new request after that starts afresh", harness.lastAssistantText == "New" && harness.launches.count == starts + 1,
-                  "\(harness.launches.count - starts) starts")
+            check("a new request after that starts afresh, without waiting for another start",
+                  harness.lastAssistantText == "New" && harness.launches.count == starts + 1
+                      && harness.receivedPIDs.last != holder, "\(harness.launches.count - starts) starts")
         }
 
         // A guide that never ends.
@@ -1802,12 +1848,12 @@ extension SelfTest {
         ])
         check("after a model Claude can't use, the bar goes back to the one that worked",
               state.modelID == ModelCatalog.defaultID && harness.kinds.last
-                  == .problem("Claude can't use Nope 1. It may not exist, or your plan may not include it. You're back on Sonnet 5.5."),
+                  == .problem("Claude can't use Nope 1. It may not exist, or your plan may not include it. You're back on Auto."),
               harness.summary())
         await turn(harness, "Right model", [["say": "Right model"]])
         let modelArguments = harness.launchArguments(harness.launches.count - 1)
         check("and requests work again", harness.lastAssistantText == "Right model"
-              && modelArguments.firstIndex(of: "--model").map { modelArguments[$0 + 1] } == ModelCatalog.defaultID, harness.summary())
+              && modelArguments.firstIndex(of: "--model").map { modelArguments[$0 + 1] } == state.autoModels.full, harness.summary())
 
         // Signed out, then signed in again.
         launches = harness.launches.count
@@ -1987,6 +2033,9 @@ extension SelfTest {
         let speech = state.speech
         func listening() async -> Bool { await waitUntil(2) { state.voiceState == .listening } }
         state.mode = .act
+        // Holding the shortcut to talk, as with "Press once to talk" off. The "listening" group tests a single press.
+        state.setPressOnceToTalk(false)
+        defer { state.setPressOnceToTalk(true) }
 
         // The microphone button.
         state.draft = "Please "
@@ -2290,7 +2339,7 @@ extension SelfTest {
         check("the model menu gives the versions this Claude Code offers",
               ["Sonnet 5.5  —", "Opus 5.5  —", "Haiku 5.5  —", "Fable  —"].allSatisfy { wanted in titles.contains { $0.hasPrefix(wanted) } },
               titles.joined(separator: " | "))
-        check("the one in use is ticked", ticked()?.hasPrefix("Sonnet 5.5") == true, ticked() ?? "none")
+        check("the one in use is ticked", ticked() == "Auto  —  Quick requests use Haiku 5.5, the rest use Sonnet 5.5", ticked() ?? "none")
         check("only Fable is marked as possibly costing extra",
               titles.filter { $0.contains("paid usage credits") }.map { String($0.prefix(5)) } == ["Fable"])
         check("the app remembers which costly model was agreed to", !state.hasAcceptedExtraCost(of: "fable"))
@@ -2308,10 +2357,13 @@ extension SelfTest {
         check("when new models come out, the menu has them by itself",
               newTitles.contains { $0.hasPrefix("Sonnet 6  —") } && newTitles.contains("Saga 1  —  Tells long stories"),
               newTitles.joined(separator: " | "))
-        check("and the bar shows the new version of the model in use", state.modelTitle == "Sonnet 6", state.modelTitle)
+        check("and Auto moves to the new version by itself, with no Haiku to use for quick requests",
+              state.autoModels.full == "claude-sonnet-6" && newTitles.contains("Auto  —  Every request uses Sonnet 6"),
+              newTitles.joined(separator: " | "))
         harness.setModels(nil)
         await turn(harness, "Which one", [["say": "The newest"]])
-        check("which is the one that answers", state.resolvedModel == "claude-sonnet-6", state.resolvedModel ?? "none")
+        check("which is the one that answers, as the bar shows", state.resolvedModel == "claude-sonnet-6" && state.modelTitle == "Auto · Sonnet 6",
+              "\(state.resolvedModel ?? "none") → \(state.modelTitle)")
         state.startNewConversation()
         _ = await waitUntil(8) { state.listedModels.count == 4 }
 
@@ -2326,9 +2378,19 @@ extension SelfTest {
             NSApp.sendAction(action, to: item.target, from: item)
         }
         check("and it opens the Settings window", settingsOpened == 1)
-        let show = mainMenu().items.first { $0.title == "Show Wingsuit" }
-        check("Show Wingsuit has the shortcut beside it", show?.keyEquivalent == state.hotKey.menuKeyEquivalent
-              && show?.keyEquivalentModifierMask == state.hotKey.modifiers, state.hotKey.title)
+        // The shortcut is shown beside the item that does what a single press of it does.
+        func hasShortcut(_ title: String) -> Bool {
+            let item = mainMenu().items.first { $0.title == title }
+            return item?.keyEquivalent == state.hotKey.menuKeyEquivalent && item?.keyEquivalentModifierMask == state.hotKey.modifiers
+        }
+        let entriesNow = mainMenu().items.map(\.title)
+        check("with “Press once to talk” on, Talk to Wingsuit has the shortcut beside it, and Show Wingsuit does not",
+              state.pressOnceToTalk && hasShortcut("Talk to Wingsuit") && entriesNow.contains("Show Wingsuit") && !hasShortcut("Show Wingsuit"),
+              "\(state.hotKey.title): \(entriesNow.joined(separator: " | "))")
+        state.setPressOnceToTalk(false)
+        check("with it off, Show Wingsuit has the shortcut beside it, as before",
+              hasShortcut("Show Wingsuit") && !mainMenu().items.contains { $0.title == "Talk to Wingsuit" }, state.hotKey.title)
+        state.setPressOnceToTalk(true)
         check("nothing to stop while nothing is going on", !mainMenu().items.contains { $0.title == "Stop Claude" })
         _ = state.send(TestHarness.request("Menu", [["sleep": 20]]), mode: .act)
         let busy = mainMenu()
@@ -2636,8 +2698,10 @@ extension SelfTest {
         guard let harness = await sharedHarness() else { return }
         let state = harness.state
         await turn(harness, "To begin with", [["say": "Hello"]])
+        let checkHistoryAtQuit = await requestUnderWayAtQuit(harness)
         let lastPID = Int(harness.currentPID)
         state.shutDown()
+        checkHistoryAtQuit()
         let gone = await waitUntil(4) { !isRunning(lastPID) }
         check("quitting ends Claude Code", lastPID > 0 && gone)
         let relays = harness.relays

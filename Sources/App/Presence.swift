@@ -26,14 +26,19 @@ enum Absence: Equatable {
 @MainActor
 final class PresenceWatcher {
     var onAway: (Absence) -> Void = { _ in }
+    /// Something that took the user away has ended: they may be back.
+    var onBack: () -> Void = {}
 
     /// Where the news comes from. The self-test's safe mode has a private
     /// centre, so the real screen turning off does not disturb a test.
     let center: NotificationCenter
     private let lockCenter: NotificationCenter
     private var tokens: [NSObjectProtocol] = []
+    /// What took the user away, as the news said, until the news that it has ended.
+    private var reported: Set<Absence> = []
 
     static let lockedNotification = Notification.Name("com.apple.screenIsLocked")
+    static let unlockedNotification = Notification.Name("com.apple.screenIsUnlocked")
 
     init() {
         if SafeMode.isOn {
@@ -51,12 +56,42 @@ final class PresenceWatcher {
         watch(center, NSWorkspace.screensDidSleepNotification, .screenOff)
         watch(center, NSWorkspace.sessionDidResignActiveNotification, .switchedUser)
         watch(lockCenter, Self.lockedNotification, .locked)
+        watchEnd(center, NSWorkspace.didWakeNotification, of: [.asleep])
+        // Screens that are on again mean a Mac that is awake.
+        watchEnd(center, NSWorkspace.screensDidWakeNotification, of: [.screenOff, .asleep])
+        watchEnd(center, NSWorkspace.sessionDidBecomeActiveNotification, of: [.switchedUser])
+        watchEnd(lockCenter, Self.unlockedNotification, of: [.locked])
     }
 
     private func watch(_ center: NotificationCenter, _ name: Notification.Name, _ absence: Absence) {
         tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.onAway(absence) }
+            MainActor.assumeIsolated {
+                self?.reported.insert(absence)
+                self?.onAway(absence)
+            }
         })
+    }
+
+    private func watchEnd(_ center: NotificationCenter, _ name: Notification.Name, of absences: Set<Absence>) {
+        tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.reported.isDisjoint(with: absences) else { return }
+                self.reported.subtract(absences)
+                self.onBack()
+            }
+        })
+    }
+
+    /// Why the user is away now, if they are: as the news said, until the news that it has ended,
+    /// or as macOS says right now.
+    var absenceNow: Absence? {
+        let now = Self.current()
+        if !SafeMode.isOn {
+            // Should the news that one of these ended go missing, macOS itself says so.
+            if now != .locked { reported.remove(.locked) }
+            if now != .switchedUser { reported.remove(.switchedUser) }
+        }
+        return [Absence.switchedUser, .locked, .asleep, .screenOff].first(where: reported.contains) ?? now
     }
 
     /// Asks macOS directly whether the lock screen or another user has the

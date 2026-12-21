@@ -1,89 +1,281 @@
 # Wingsuit
 
-A macOS assistant powered by Claude that operates your Mac for you, or shows you how, by voice or text.
+Ask your Mac for something, out loud or by typing, and Claude does it for you, shows you how, or just answers.
 
-Wingsuit lives in the menu bar. Ask it something and Claude looks at your screen, then either does the task itself or circles where to click and walks you through it, one step at a time. It uses your own Claude account through [Claude Code](https://code.claude.com/docs/en/overview), so there is no API key to set up.
+Wingsuit lives in the menu bar. Claude looks at your screen, then clicks and types for you, circles where to click and walks you through it one step at a time, or answers your question. It uses your own Claude plan through [Claude Code](https://code.claude.com/docs/en/overview), so there’s no API key to set up.
 
 > Wingsuit is an independent project. It is not made by or affiliated with Anthropic.
 
+**Contents:** [What it does](#what-it-does) · [Talking to Wingsuit](#talking-to-wingsuit) · [Showing Claude what you mean](#showing-claude-what-you-mean) · [While Claude works](#while-claude-works) · [Claude and its models](#claude-and-its-models) · [Memory](#memory) · [Off-limits apps](#off-limits-apps) · [History and saved requests](#history-and-saved-requests) · [Get started](#get-started) · [Updates](#updates) · [Settings](#settings) · [Privacy](#privacy) · [Tests](#tests) · [How it works](#how-it-works) · [License](#license)
+
 ## What it does
 
-- **Do it for me.** Claude looks at the screen, then clicks, types, scrolls, drags, presses keys and opens apps and web pages until the task is done.
-- **Show me how.** Claude circles where to click and explains each step. Wingsuit watches the screen and moves on by itself once you've done the step: clicking, typing, dragging, a keyboard shortcut, a right-click, or opening a menu or the Dock. Next Step works too.
-- **Voice or typing.** Hold the shortcut and talk, or tap it to open the chat and type.
-- **Asks before acting.** You choose how often Claude stops for your OK, from never to before every action. By default it asks before important things: sending something other people will see, deleting for good, paying, installing, or changing security settings.
-- **You stay in control.** Press Esc to stop Claude at any time. A glow around the screen shows while Claude is in control.
+Above the text field in the chat, pick how Claude should help:
 
-## Features
+- **Do it for me.** Claude looks at the screen, then clicks, types, scrolls, drags, presses keys, and opens apps and web pages until the task is done.
+- **Show me how.** Claude circles where to click and explains each step, and you do it yourself. Wingsuit sees when you’ve done a step and moves on by itself, or you press **Next Step**. The chat shows where you are, like “Step 2 of 5”, and **Back** shows the step before again.
+- **Just answer.** Claude looks at the screen if it needs to, and answers in words. It doesn’t click or circle anything.
 
-- A floating chat that stays out of the way, and a menu bar icon that shows what Wingsuit is doing: working, listening, waiting for your OK, or done.
-- Circles and numbered steps drawn right on the screen.
-- Settings, from the menu bar icon or the ⋯ menu in the chat (⌘,):
-  - the shortcut
-  - the voice language
-  - whether the chat opens while you talk
-  - how often Claude asks before acting
-  - whether Show me how moves on by itself
-  - the Claude model, and how much it thinks
-  - the accent color: one of six, or any color from the color wheel
-  - sounds when Claude needs your OK and when it's done
-  - opening Wingsuit when you log in
-- New Claude models show up in the list as they come out, and you can enter any model by name.
+Then ask, for example “What’s on my screen?”, “Open my Downloads folder” or “Show me how to turn on Dark Mode”.
 
-## Requirements
+The chat floats at the bottom of the screen until you drag it somewhere else, and moves aside when Claude circles something behind it. The menu bar icon shows what’s going on: Wingsuit listening, Claude working, Claude needing your OK, or Claude having replied. Make it yours in Settings, with an accent color, a Small, Standard or Large chat, and a Soft, Pulse, Rainbow or Line glow around the screen while Claude works.
+
+## Talking to Wingsuit
+
+**Press once to talk.** Press the shortcut once, from any app, and say what you need. Wingsuit sends it once you’ve been quiet for 3 seconds, or stops listening if you say nothing. Press the shortcut again to send right away, or twice quickly to open the chat and type instead. Wingsuit picks a shortcut macOS isn’t already using, usually **⌃⇧Space** (Control-Shift-Space): the empty chat shows yours, and you can record another in Settings. You can also click the microphone in the chat, or choose **Talk to Wingsuit** from the menu bar icon.
+
+**Or hold to talk.** Turn off **Press once to talk**, and a tap of the shortcut opens the chat, while holding it down talks until you let go. The shortcut works this way too while voice can’t work, for example while Dictation is off, and Wingsuit says what to turn on.
+
+**You can tell when it’s listening.** A soft sound plays when listening starts and another when it stops. A small dot in your accent color shows at the top middle of the screen, just below the notch if your Mac has one, and swells gently with your voice.
+
+**Keep talking.** After Wingsuit answers something you said, it listens for 3 more seconds, so you can follow up without pressing anything. Say nothing and it stops quietly. Typing, the shortcut or Esc end it too. Saying “never mind” sends nothing, however you started talking.
+
+**“Hey Wingsuit”.** Turn on **Listen for “Hey Wingsuit”** in Settings to talk without pressing anything: say “Hey Wingsuit”, then what you need, in one breath or after a moment. Wingsuit takes it just like a press of the shortcut. While Claude works, say “Hey Wingsuit, stop” to stop it. “Cancel” or “wait” work too, and so does “stop” in French, Spanish, Portuguese, German or Italian.
+
+- While this is on, the microphone stays on and macOS shows its orange dot. Listening for “Hey Wingsuit” happens on your Mac only, and nothing it hears goes to Claude until you say “Hey Wingsuit”.
+- It works in languages written in the Latin alphabet, such as English, French or Spanish, and needs your Mac to recognize the voice language on its own. If it can’t yet, turning on Dictation in Keyboard settings usually helps.
+- While a Bluetooth headset is your microphone, it listens with your Mac’s own microphone instead, so the headset keeps sounding its best.
+- It pauses while your Mac is locked or asleep, and while you talk to Wingsuit another way. If it keeps failing, it stops, says why in Settings, and tries again by itself later.
+
+**The chat can stay closed.** Talk with the chat closed and it stays closed while Claude works: the menu bar icon shows how it’s going, and the chat opens only if Claude needs you. In Just answer, it opens with the answer. Turn on **Open the chat while I talk** to see it every time.
+
+## Showing Claude what you mean
+
+**Files and pictures.** Drop them on the chat, or paste with ⌘V, then ask, or just send them. Up to 5 at a time go with your next request, typed or spoken:
+
+- pictures, made small enough for Claude
+- text files and code, up to 200 KB each (the start of a longer one)
+- the text of PDFs, and of RTF, Word and OpenDocument files up to 20 MB (a larger one goes by its name and where it is)
+- any other file or folder, by its name and where it is
+
+**Ask About an Area.** Click the viewfinder button beside the microphone, or choose **Ask About an Area…** from the menu bar icon or the ⋯ menu, then drag a box around the area you mean. Esc cancels.
+
+**Selected text.** Select text in any app and press the shortcut for it, usually **⌃⇧X** (Control-Shift-X). Then pick **Explain**, **Summarize**, **Translate** or **Rewrite**, or ask your own question.
+
+- **Translate** puts the text into your Mac’s language, or into English if it’s in that language already (into French, on a Mac set to English).
+- **Rewrite** types the new version over the selection, once the app it came from is back in front with the same text still selected.
+- Wingsuit reads the selection through Accessibility. Where an app doesn’t say what’s selected, Wingsuit copies it and puts your clipboard back as it was, except when the clipboard holds something private, such as a password: then it doesn’t copy. It never reads from a password field, nor from an app you’ve put off limits, and it leaves unread what an app marks as private when it copies it, as password managers do.
+- Files selected in the Finder go as the files, as if you had dropped them on the chat. Words you select in one of Claude’s answers in the chat work too, without **Rewrite**.
+- You can change this shortcut, or turn it off, in Settings.
+
+## While Claude works
+
+**It asks before acting.** Choose how often Claude stops for your OK:
+
+- **Never**
+- **For important things**, the default: before sending something other people will see, deleting for good, paying, installing, or changing security settings
+- **Before changing anything**, such as saving, sending, moving files or changing a setting
+- **Before every action**, with a few quick steps in a row asked about together
+
+The chat shows what Claude wants to do, with **Allow** and **Don’t Allow**. With no answer for 5 minutes, Claude doesn’t do it. With **Before every action**, the spots Claude would click are circled while you decide; if what’s there changes before you answer, such as a list moving down a row, it isn’t done, and you’re asked again.
+
+**You can stop it any time.** Press **Esc**, choose **Stop Claude** from the menu bar icon, or, with “Hey Wingsuit” on, say “Hey Wingsuit, stop”. Claude also stops if your Mac locks or goes to sleep. A drag that is stopped part-way is taken back and let go where it began, so nothing is dropped on the way. While Claude works, the edge of the screen glows, and your screen stays on.
+
+**It’s quick.** Clicks happen at once, without the pointer gliding there first. After each action, Wingsuit looks again as soon as the screen has reacted and stopped changing, instead of waiting a set time. Claude can also do several actions in one step, such as clicking a field, typing and pressing Return, and then look once.
+
+**Steps in Show me how.** Claude draws circles right on the screen, with a few words beside each. Wingsuit notices when you click, type, drag or scroll, in any app, and once you pause, a quick check with a small Claude model tells whether the step is done. Then the next one follows. Circles nobody clicks fade after a few minutes, and **Hide Circles** clears them sooner.
+
+**It tells you when it’s done.** When a request ends while the chat is closed, a notification says it’s done, stopped, or didn’t finish. One also comes when a step in Show me how is waiting for you, or when Claude needs your OK or your answer. Click it to open the chat. Wingsuit can also play a sound when Claude needs your OK (on at first) and when it’s done (off at first).
+
+## Claude and its models
+
+**Always ready.** Wingsuit keeps Claude Code running in the background, so a request never waits for it to start. Each request carries on the same conversation. After 15 quiet minutes, the next request starts a fresh one, and the chat shows where. **New Conversation** (⌘N) starts one whenever you like, and so does changing the model or how much Claude thinks.
+
+**Auto picks the model.** Auto, the default, sends quick requests like “open Safari” to the newest Haiku, and everything else to the newest Sonnet. A conversation that has needed Sonnet keeps it. Auto never picks a model that may use paid usage credits.
+
+**Less thinking for quick requests.** In Do it for me, short one-step requests like “open Safari” or “scroll down” get less thinking, so they’re done sooner. Everything else gets the Thinking level you choose: **Quick**, **Balanced** (the default) or **Thorough**.
+
+**Or choose the model.** Choose it in Settings, from **Model** in the menu bar icon, or from the model’s name at the top of the chat: Sonnet, Opus, Haiku, Fable, or any other model by name. The list follows what your Claude Code offers, and Wingsuit has a self-updating Claude Code update itself once a day, so new models show up as they come out. A model that may be charged to paid usage credits rather than your plan is marked as such, and Wingsuit asks before switching to it.
+
+## Memory
+
+Claude remembers useful things about you as you work together, such as the apps you use, and uses them in every request. When it saves something, a line in the chat says so: click it to see everything Claude remembers. There, in Settings, you can change or delete any of it, add things Claude should always know, like “I use Chrome”, or forget everything.
+
+Wingsuit keeps up to 150 things. When it’s full, what Claude saved longest ago makes room, and what you added stays until you delete it. Turn off **Let Claude remember things about you**, and Claude remembers nothing new, and nothing saved is shared with Claude.
+
+## Off-limits apps
+
+Wingsuit never looks at or touches the apps you put off limits: their windows and menu bar icons are left out of what Claude sees, text you select in them is never read, and Claude can’t click, type in or open them. If something Claude does brings one to the front anyway, such as a link or Spotlight, Wingsuit hides it again and tells Claude to leave it alone. Password managers you have installed, such as 1Password, Bitwarden or Apple’s Passwords, are on the list from the start; take one off and it stays off. Add any app in Settings. Wingsuit’s own windows, such as Settings and History, are always left out of what Claude sees too, so Claude can’t click in them either.
+
+## History and saved requests
+
+**History.** Wingsuit keeps your last 300 requests on your Mac, with what it did for each and the start of Claude’s reply. It never keeps the text Claude typed for you, nor pictures of your screen. Open it with **History…** from the menu bar icon to search it, ask the same thing again with **Do Again**, copy or delete a request, or clear it all. Do Again runs a request in the mode it was asked in, for that request only. Wingsuit never keeps what you attached or selected, so a request that had any of it isn’t sent again without it: its words wait in the chat, which says what to attach or select again. You can turn history off in Settings.
+
+**Saved requests.** Save the things you ask for often, like “Tidy my Downloads folder”: right-click a request in the chat or in History. Then run one with a click, from **Saved Requests** in the menu bar icon or from the empty chat. Each runs in the mode it was saved in, for that request only, and with the chat closed, it runs in the background. A request that had attachments or selected text can’t be saved, as they aren’t kept. You can keep up to 30, and add, change or reorder them in Settings.
+
+## Get started
+
+### What you need
 
 - A Mac with Apple silicon, running macOS 14 Sonoma or later.
-- [Claude Code](https://code.claude.com/docs/en/setup), installed and signed in with your Claude account.
-- Apple's Command Line Tools, to build Wingsuit (`xcode-select --install`). Xcode itself is not needed.
+- A paid Claude plan, such as Pro or Max.
+- [Claude Code](https://code.claude.com/docs/en/setup) 2.1.284 or later, signed in with that plan. Wingsuit’s setup checklist helps with this.
+- Apple’s Command Line Tools, to build Wingsuit: `xcode-select --install`. Xcode itself isn’t needed.
 
-## Build
+### Build
 
 ```sh
 ./Scripts/build.sh            # optimized build, in build/Wingsuit.app
 ./Scripts/build.sh --debug    # quicker build, for development
 ```
 
-The build draws the app icon, compiles the app with `swiftc` and signs it ad hoc.
+The build draws the app icon, compiles Wingsuit with `swiftc`, and signs it.
 
-## Test
+### Install
 
-```sh
-./Scripts/test.sh        # unit tests
-./Scripts/selftest.sh    # the built app tests itself in a safe mode
-```
-
-In the self-test, Wingsuit captures nothing from the screen and sends no clicks or keys to other apps. Leave the keyboard alone while it runs, since some parts use the chat's text field.
-
-## Install
-
-Quit Wingsuit first if it's running, then:
+Quit Wingsuit if it’s running, then:
 
 ```sh
 ditto build/Wingsuit.app /Applications/Wingsuit.app
 open /Applications/Wingsuit.app
 ```
 
-## Set up
+You only do this once: from then on, Wingsuit updates itself, as long as it is signed with your own identity (see [Keep your permissions when you update](#keep-your-permissions-when-you-update) and [Updates](#updates)).
 
-1. Open Wingsuit. Its icon appears in the menu bar, and a checklist walks you through the rest.
-2. The checklist finds Claude Code on your Mac and checks that you're signed in.
-3. In System Settings › Privacy & Security, turn on Wingsuit under **Screen Recording** (called **Screen & System Audio Recording** on newer macOS), so Claude can see the screen, and under **Accessibility**, so it can click and type. Then restart Wingsuit; the checklist has a button for it.
-4. For voice, allow the **Microphone** and **Speech Recognition** when macOS asks.
+### Set up
 
-Because the app is signed ad hoc, macOS treats each new build as a different app. After installing a new build, turn Wingsuit off and on again under Screen Recording and Accessibility.
+Wingsuit’s icon appears in the menu bar, and a checklist walks you through the rest. You can open it again any time with **Setup Checklist…** from the menu bar icon.
 
-## Use
+1. **Claude Code.** The checklist looks for it on your Mac. If it’s missing, **Get Claude Code** opens its download page; if it’s too old, **Update** updates it in a Terminal window.
+2. **Sign in.** A Terminal window opens and sends you to your browser to sign in to Claude. Wingsuit never sees your password.
+3. **Screen Recording.** macOS asks first. Then turn on Wingsuit in System Settings › Privacy & Security › Screen Recording (**Screen & System Audio Recording** on macOS 15 and later), and restart Wingsuit with the checklist’s button.
+4. **Accessibility.** Turn on Wingsuit in System Settings › Privacy & Security › Accessibility.
+5. **Voice**, if you like. Click **Turn On**, or just press the shortcut once later, and allow the **Microphone** and **Speech Recognition**. macOS recognizes speech for apps only while Dictation is on, so if it’s off, Wingsuit asks you to turn it on in Keyboard settings.
 
-- Tap **⌃⇧Space** (Control-Shift-Space) to open the chat, or hold it to talk. You can choose another shortcut in Settings.
-- Pick **Do it for me** or **Show me how**, then ask.
-- Press **Esc** to stop Claude.
+Here’s what each permission is for:
+
+| Permission | What Wingsuit uses it for |
+| --- | --- |
+| Screen Recording | Showing Claude your screen: the screenshots it takes while it helps you, the pictures that tell when a step in Show me how is done, and the part of the screen you mark. Wingsuit doesn’t look at your screen otherwise. |
+| Accessibility | Clicking, typing, scrolling and pressing keys for Claude, letting Esc stop Claude from any app, and reading the text you’ve selected. |
+| Microphone and Speech Recognition (optional) | Turning what you say into a request. |
+| Notifications (optional) | Telling you when Claude is done or needs you while the chat is closed. macOS asks the first time one is needed. |
+
+### Keep your permissions when you update
+
+Out of the box, each build is signed for your Mac only (“ad hoc”), and macOS ties Wingsuit’s permissions to that exact build. So after you install a new build, turn Wingsuit off and on again under Screen Recording and Accessibility in System Settings › Privacy & Security.
+
+To skip that from now on, make a signing identity. It’s optional, and you only do it once:
+
+```sh
+./Scripts/make-signing-identity.sh
+```
+
+It makes a self-signed certificate named “Wingsuit Local Signing” and keeps it in your login keychain, on this Mac only. From then on, `build.sh` signs every build with it, so macOS knows each new build is the same Wingsuit and keeps its permissions. The first build signed with it may show a macOS dialog asking to let `codesign` use the key: enter your Mac password and choose **Always Allow**. Then install that build and give Wingsuit its permissions one last time.
+
+macOS treats anything signed with this identity as Wingsuit, with Wingsuit’s permissions, so keep it to yourself: don’t export it or share it. To remove it, delete “Wingsuit Local Signing” and its key in Keychain Access, or run:
+
+```sh
+security delete-identity -c "Wingsuit Local Signing" ~/Library/Keychains/login.keychain-db
+```
+
+Builds are then signed for your Mac only again, and Wingsuit can no longer update itself.
+
+## Updates
+
+Wingsuit updates itself, so you don’t have to download and install each new version. Every few hours, and after your Mac wakes, it asks GitHub for the latest release of [TTTcad/wingsuit](https://github.com/TTTcad/wingsuit). The repository is public, so this needs no sign-in. When there’s a newer version, Wingsuit downloads it, checks it, and waits until nothing is going on and you haven’t used Wingsuit for a couple of minutes: no request, no listening, no question waiting for you, nothing typed in the chat, Settings closed, and no conversation Claude could still carry on, so an update waits for the 15 quiet minutes after which the next request would start a fresh conversation anyway. Then it quits, the new version takes its place, and it opens again by itself, in the background, with the chat open if it was. Your settings, history, memory and permissions stay as they were, and the chat starts a fresh conversation. The chat, or a notification if you have them on, says that Wingsuit was updated.
+
+The old and the new Wingsuit swap places in a single step, so Wingsuit is never missing from its folder, not even for a moment. The old one is kept until the new one has opened and run for a few seconds: if the new one doesn’t get that far, it is stopped, and the old one is put back and opened. Should Wingsuit ever not open after an update, the old version may still be beside it, hidden as `.Wingsuit-update.app`: in Finder, press ⇧⌘. to show hidden files, then open it.
+
+**Only your own builds are installed.** Before installing an update, Wingsuit checks that the download holds exactly one Wingsuit.app, of the version the release names, and that its code signature is valid and was made with the same “Wingsuit Local Signing” identity as the Wingsuit you’re running. Anyone can read the repository, but only builds signed with the key on your Mac get through. If anything doesn’t check out, nothing is installed, and Settings says why.
+
+So updating needs the signing identity: see [Keep your permissions when you update](#keep-your-permissions-when-you-update). A build signed for your Mac only (“ad hoc”) still checks for updates, but never installs one, and Settings tells you so. Wingsuit also has to be able to replace itself, so keep it in a folder you can change: Applications, or, on an account that isn’t an administrator’s, the Applications folder in your home folder. If macOS ever says that Wingsuit was prevented from modifying apps, turn Wingsuit on under System Settings › Privacy & Security › App Management, then click **Try Again**.
+
+**Building Wingsuit yourself?** The releases here are signed with TTTcad’s key, so a Wingsuit you build won’t install them. Point `WingsuitUpdateRepository` in `Resources/Info.plist` at your own fork, whose releases you sign with your own identity, or turn updates off.
+
+**In Settings.** General › Updates says how it’s going: up to date, downloading, waiting for Wingsuit to be idle, or a problem. When the problem is the network, such as no connection, Wingsuit tries again later. **Check Now** checks right away, and so does **Check for Updates…** in the menu bar icon. **Install Now** installs an update as soon as nothing is going on, without waiting for you to leave Wingsuit alone or for the conversation to end. To stop updates, turn off **Update Wingsuit automatically**: Wingsuit then only checks when you click Check Now, and only installs what it finds when you click Install Now. If a download doesn’t check out, or an update doesn’t install, you keep the Wingsuit you have, and Wingsuit doesn’t download that file again by itself, not even when you click Check Now: Settings says what went wrong, and **Try Again** tries once more. A release whose file is uploaded again is tried as usual.
+
+**Publish a new version.** On the Mac with the signing identity, in your clone of the repository, on main, with everything committed:
+
+```sh
+./Scripts/release.sh 1.2.0              # notes made from the commits since the last release
+./Scripts/release.sh 1.2.0 notes.md     # or notes of your own
+```
+
+It needs the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`. It sets the version in `Resources/Info.plist` and counts the build number up, builds Wingsuit signed with your identity and checks the signature, zips it as `build/Wingsuit-1.2.0.zip`, commits “Wingsuit 1.2.0”, tags `v1.2.0`, pushes main and the tag, and publishes a GitHub release with the zip. Every Wingsuit that updates itself picks it up within a few hours. Drafts and pre-releases are left alone, so you can prepare a release on GitHub without it going out.
+
+## Settings
+
+Open Settings from the menu bar icon or the ⋯ menu in the chat, or press ⌘, while the chat is open. It has six tabs:
+
+| Tab | What’s there |
+| --- | --- |
+| **General** | Accent color: one of six, or any color from the color wheel. How the edge of the screen glows while Claude works: Soft, Pulse, Rainbow or Line. Chat size: Small, Standard or Large. Sounds when Claude needs your OK and when it’s done. Notifications when Claude is done or needs you. Opening Wingsuit when you log in. **Update Wingsuit automatically**, how updating is going, **Check Now** and **Install Now**. |
+| **Voice** | The shortcut, and **Press once to talk**. The shortcut for selected text, or none. Voice language. **Open the chat while I talk**. **Listen for “Hey Wingsuit”**, and how that’s going. **Keep listening after replies**. Sounds when listening starts and stops. |
+| **Claude** | How often Claude asks before acting. Whether Show me how moves on by itself. The model, Auto at first. How much Claude thinks. **Think less on quick requests**. |
+| **Memory** | Whether Claude remembers things about you, and everything it remembers: search it, change it, delete it, add your own, or **Forget Everything…** |
+| **Privacy** | Off-limits apps. Whether Wingsuit keeps a history of your requests, and **Open History…** |
+| **Saved** | Your saved requests: add, change, reorder or delete them. |
+
+## Privacy
+
+**What goes to Claude.** Your requests, the screenshots Claude takes while it helps you, what you attach, and what Claude remembers about you go to Anthropic through Claude Code, under your own Claude account, as in any conversation with Claude. Off-limits apps, and Wingsuit’s own windows, are left out of every screenshot. Listening for “Hey Wingsuit”, and taking down the request that follows it, happens on your Mac only. When you talk to Wingsuit in other ways, macOS’s speech recognition turns your words into text, and Apple may do that on its servers, as with Dictation.
+
+**What goes to GitHub.** To check for updates, Wingsuit asks GitHub’s public API for the latest release, every few hours, without signing in, and downloads it when it’s new. GitHub sees your IP address and that Wingsuit is asking, with its version number, and nothing else: no account, no cookies, nothing about you or your Mac. Turn off **Update Wingsuit automatically** in Settings and it only asks when you click Check Now.
+
+**What stays on your Mac.**
+
+| Where | What |
+| --- | --- |
+| `~/Library/Application Support/Wingsuit/history.json` | Your history: your last 300 requests, each with its mode, model and outcome, whether you said it out loud, how many attachments of each kind it had (never what they were), the start of Claude’s reply, and a line for each action |
+| `~/Library/Application Support/Wingsuit/memory.json` | What Claude remembers about you |
+| `~/Library/Application Support/Wingsuit/history-*.json`, `memory-*.json` | Copies Wingsuit keeps of a history or memory file before it would lose something in it: one it couldn’t read in full, or one a newer version of Wingsuit wrote. Clearing your history, or **Forget Everything**, deletes them too |
+| `~/Library/Application Support/Wingsuit/mcp.json` | How Claude Code reaches Wingsuit’s tools, with a key that changes every time Wingsuit starts |
+| `~/Library/Application Support/Wingsuit/session/` | An empty folder for Claude Code to run in |
+| `~/Library/Application Support/Wingsuit/*.command` | The small scripts the setup checklist opens in Terminal, to sign in or update Claude Code |
+| `~/Library/Preferences/local.wingsuit.app.plist` | Your settings, saved requests and off-limits apps |
+| `~/Library/Caches/local.wingsuit.app/Updates/` | An update Wingsuit has downloaded, until it is installed, the small script that installs it, and the mark the new version leaves for it once it has started |
+| `.Wingsuit-update.app`, hidden beside Wingsuit | While an update is installed: the new version, checked, then the old one, until the new one has started |
+| `~/Library/Logs/Wingsuit/wingsuit.log` | A short log for troubleshooting, up to 2 MB, with older lines in `wingsuit.old.log` |
+
+Only your user account can read the history, memory, tool connection and log files, and the copies of them. A file that another app hands over only once you drop it, such as a picture from a web browser, waits in a temporary folder until Wingsuit has read it, and is deleted then.
+
+**What’s never kept.**
+
+- Pictures of your screen are never saved, by Wingsuit or by Claude Code, which Wingsuit starts so that it doesn’t write conversations to disk.
+- Recordings of your voice are never saved: only the words you said go into your request.
+- The text Claude types for you is never kept in your history, only how long it was.
+- The log notes what Wingsuit did and what went wrong, such as which tools ran and how each request ended. It never records pictures of your screen, nor what you typed or said, nor the messages to and from Claude, unless you turn on debug logging for troubleshooting (`WINGSUIT_DEBUG=1`, or `defaults write local.wingsuit.app debugLogging -bool true`).
+
+**What Claude Code can do.** Only what Wingsuit’s tools allow. Wingsuit starts it without any tools of its own, so it can’t read your files or run commands, and it leaves out your own Claude Code settings, hooks, skills, CLAUDE.md files and memories, which are meant for coding. It always uses the account Claude Code is signed in to, never an API key or token set in the environment.
+
+## Tests
+
+```sh
+./Scripts/test.sh        # unit tests for the core logic
+./Scripts/selftest.sh    # the built app tests itself, in safe mode
+```
+
+Build Wingsuit first: the self-test runs `build/Wingsuit.app`. In safe mode, nothing is captured from the screen, no clicks or keys go to other apps, and no app or web page is opened. The test keeps its settings and files in a folder of its own, so it can run while Wingsuit is open. Some parts show the chat and type in its text field, so leave the keyboard alone while it runs.
+
+To run only some groups, name them. Groups joined by commas run one after the other, in one part, and the parts run side by side:
+
+```sh
+./Scripts/selftest.sh flows voice,menus
+```
+
+A few groups aren’t part of the usual run:
+
+- `EXTRA=--real-cli ./Scripts/selftest.sh real-cli` checks the Claude Code installed on your Mac. If it’s signed in, it asks Claude two short questions, which count toward your plan.
+- `EXTRA=--real-cli ./Scripts/selftest.sh whole whole-failures` runs Wingsuit with your real Claude Code, while a small server on your Mac answers in Claude’s place, so nothing goes to Claude and no sign-in is needed.
+- `EXTRA=--with-permissions ./Scripts/selftest.sh screen` uses the real screen, pointer and keyboard, inside a practice window the test opens for itself. The build needs Screen Recording and Accessibility, and you should leave your Mac alone while it runs.
+
+To see how the interface looks, Wingsuit can draw each of its states into pictures, without anything showing on screen:
+
+```sh
+build/Wingsuit.app/Contents/MacOS/Wingsuit --snapshot build/snapshots
+```
 
 ## How it works
 
-Wingsuit runs Claude Code (`claude -p`) in the background and gives it a small set of tools through a built-in MCP server: take a screenshot, click, drag, scroll, type, press keys, move the pointer, open an app or a web page, wait, draw circles on the screen, and ask for your OK. Screenshots go to Claude through Claude Code, only while a task needs them. In Show me how, a quick second check with a small Claude model compares the screen before and after, to tell when a step is done.
+Wingsuit is written in Swift, with AppKit and SwiftUI, and has no dependencies. `Sources/Core` holds the logic, which the unit tests in `Tests` cover; `Sources/App` holds the app itself, which the self-test covers.
 
-Wingsuit keeps a short log for troubleshooting in `~/Library/Logs/Wingsuit`.
+Wingsuit runs Claude Code (`claude -p`) in the background, and gives it a small set of tools through a built-in MCP server: take a screenshot, click, drag, scroll, type, press keys, move the pointer, open an app or a web page, wait, do several of those in one go, draw circles on the screen and clear them, ask for your OK, and remember or forget something. Claude Code starts a copy of Wingsuit as its tool server, which passes each call on to the running app over a connection that needs the key in `mcp.json`. In Show me how, a short-lived second Claude Code, with the quickest model and no tools at all, compares pictures of the screen to tell when a step is done.
+
+Updates come from the repository’s GitHub releases, through `URLSession` alone. Before ditto unpacks a download, Wingsuit reads the whole zip archive itself and unpacks every entry in memory, to check that it holds exactly what it lists, no bigger and under no other name; afterwards, it checks that what ditto unpacked is what was listed. macOS’s code-signing checks compare the app with the running Wingsuit’s designated requirement. Once Wingsuit has quit, a small shell script has the old Wingsuit swap itself with the new one (`renamex_np` with `RENAME_SWAP`), opens the new one, and swaps the old one back if the new one doesn’t say it has started.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Wingsuit is open source under the [Apache License 2.0](LICENSE), created by [TTTcad](https://github.com/TTTcad).
+
+You’re free to use it, change it and share it, even commercially. If you share Wingsuit or anything built on it, keep the [LICENSE](LICENSE) and [NOTICE](NOTICE) files with it, which credit TTTcad as its creator, and say what you changed. The license doesn’t let you use the Wingsuit name or TTTcad’s name to promote your own version.

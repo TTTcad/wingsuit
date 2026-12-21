@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 enum PanelMetrics {
+    /// At the Standard chat size. Settings can make the chat smaller or larger.
     static let width: CGFloat = 580
     static let cornerRadius: CGFloat = 22
 }
@@ -44,6 +45,18 @@ final class FloatingPanel: NSPanel {
         super.becomeKey()
         onKeyboardReceived()
     }
+
+    /// The text field's editor, which turns pictures and files pasted or dropped into it into attachments.
+    let composerEditor: ComposerFieldEditor = {
+        let editor = ComposerFieldEditor()
+        editor.isFieldEditor = true
+        return editor
+    }()
+
+    override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        if object is ComposerTextField { return composerEditor }
+        return super.fieldEditor(createFlag, for: object)
+    }
 }
 
 /// A hosting view whose buttons respond to the first click even though the
@@ -61,12 +74,22 @@ final class PanelController: NSObject {
 
     /// The text field, registered by the view when it is created.
     weak var composerField: NSTextField?
+    /// Takes the files and pictures dropped on the chat or pasted into it.
+    weak var attachmentReceiver: AttachmentReceiving? {
+        didSet {
+            dropView.dropHandling.receiver = attachmentReceiver
+            window.composerEditor.dropHandling.receiver = attachmentReceiver
+        }
+    }
+    private let dropView: AttachmentDropView
 
     /// Where the user has put the bar. Nil until they move it for the first time.
     private var savedHome: BarHome?
     /// The display the bar opened on, for as long as it has no saved place.
     private var openedOn: CGDirectDisplayID?
     private var contentHeight: CGFloat = 160
+    /// Follows the chat size chosen in Settings.
+    private(set) var width = PanelMetrics.width
     /// Parts of the screen the bar should not cover, because circles are there.
     private var areasToAvoid: [CGRect] = []
     /// Where it has stepped aside to. Nil while it is at home.
@@ -95,9 +118,11 @@ final class PanelController: NSObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         window = FloatingPanel()
+        // Files and pictures dropped anywhere on the chat land here.
+        dropView = AttachmentDropView(frame: NSRect(origin: .zero, size: window.frame.size))
         super.init()
 
-        let container = NSView(frame: NSRect(origin: .zero, size: window.frame.size))
+        let container = dropView
         container.autoresizingMask = [.width, .height]
 
         effectView.material = .hudWindow
@@ -217,6 +242,19 @@ final class PanelController: NSObject {
         layout()
     }
 
+    /// The chat size has changed. With `keepingCentre`, a place the user chose for the bar
+    /// keeps its middle where it was; without, the place is taken as one chosen at this width.
+    func setWidth(_ newWidth: CGFloat, keepingCentre: Bool) {
+        guard abs(newWidth - width) > 0.25 else { return }
+        if keepingCentre, let home = savedHome {
+            let moved = home.keepingCentre(from: width, to: newWidth)
+            savedHome = moved
+            defaults.set(moved.saved, forKey: Self.homeKey)
+        }
+        width = newWidth
+        layout()
+    }
+
     /// The bar's place when nothing is in its way, and the usable area of the screen that place is on.
     private func currentHome(size: CGSize) -> (home: BarHome, visible: CGRect)? {
         let screens = NSScreen.screens
@@ -231,7 +269,7 @@ final class PanelController: NSObject {
     /// Puts the window where it belongs right now. Everything that can move the
     /// bar or change its size comes through here.
     private func layout() {
-        let size = CGSize(width: PanelMetrics.width, height: contentHeight)
+        let size = CGSize(width: width, height: contentHeight)
         let frame: CGRect
         if let draggedTo {
             let screens = NSScreen.screens
@@ -353,13 +391,18 @@ struct ComposerField: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String
     var isEnabled: Bool
+    /// Follows the chat size chosen in Settings.
+    var fontSize: CGFloat = Self.standardFontSize
     var onSubmit: () -> Void
     /// Called when it can be typed in again, after dictation has filled it.
     var onEnabled: () -> Void
     var register: (NSTextField) -> Void
 
-    static let font = NSFont.systemFont(ofSize: 15)
+    /// At the Standard chat size.
+    static let standardFontSize: CGFloat = 15
     static let maximumLines = 4
+
+    private var font: NSFont { NSFont.systemFont(ofSize: fontSize) }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -371,7 +414,7 @@ struct ComposerField: NSViewRepresentable {
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = Self.font
+        field.font = font
         field.textColor = .white
         field.lineBreakMode = .byWordWrapping
         field.usesSingleLineMode = false
@@ -404,35 +447,51 @@ struct ComposerField: NSViewRepresentable {
             field.isSelectable = isEnabled
             if isEnabled { onEnabled() }
         }
-        if field.placeholderAttributedString?.string != placeholder { applyPlaceholder(to: field) }
+        if field.font?.pointSize != fontSize {
+            field.font = font
+            // Text being typed is in the field editor, which keeps the font it started with.
+            if let editor = field.currentEditor() as? NSTextView {
+                editor.font = font
+                editor.typingAttributes[.font] = font
+            }
+            applyPlaceholder(to: field)
+        } else if field.placeholderAttributedString?.string != placeholder {
+            applyPlaceholder(to: field)
+        }
     }
 
     private func applyPlaceholder(to field: NSTextField) {
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
-            .font: Self.font,
+            .font: font,
             .foregroundColor: NSColor.white.withAlphaComponent(0.38),
         ])
     }
 
-    /// Heights of one line and of the most lines shown, as the field itself draws them.
-    private static let lineHeights: (one: CGFloat, most: CGFloat) = {
+    /// Heights of one line and of the most lines shown, as the field itself draws them, for each font size.
+    @MainActor private static var measuredLineHeights: [CGFloat: (one: CGFloat, most: CGFloat)] = [:]
+
+    @MainActor static func lineHeights(fontSize: CGFloat) -> (one: CGFloat, most: CGFloat) {
+        if let known = measuredLineHeights[fontSize] { return known }
         let probe = NSTextField(wrappingLabelWithString: "X")
-        probe.font = font
+        probe.font = NSFont.systemFont(ofSize: fontSize)
         let wide = NSRect(x: 0, y: 0, width: 1000, height: 10_000)
-        let one = ceil(probe.cell?.cellSize(forBounds: wide).height ?? 19)
+        let one = ceil(probe.cell?.cellSize(forBounds: wide).height ?? fontSize * 1.27)
         probe.stringValue = Array(repeating: "X", count: maximumLines).joined(separator: "\n")
         let most = ceil(probe.cell?.cellSize(forBounds: wide).height ?? one * CGFloat(maximumLines))
-        return (one, max(most, one))
-    }()
+        let heights = (one, max(most, one))
+        measuredLineHeights[fontSize] = heights
+        return heights
+    }
 
     /// The height the text needs at the offered width, up to four lines. The
     /// field's own cell does the measuring, so what is measured is what is drawn.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView field: NSTextField, context: Context) -> CGSize? {
         let width = max(proposal.width ?? 300, 60)
-        var height = Self.lineHeights.one
+        let lines = Self.lineHeights(fontSize: fontSize)
+        var height = lines.one
         if width.isFinite, !field.stringValue.isEmpty, let cell = field.cell {
             let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height
-            height = min(max(ceil(needed), Self.lineHeights.one), Self.lineHeights.most)
+            height = min(max(ceil(needed), lines.one), lines.most)
         }
         return CGSize(width: width, height: height)
     }

@@ -1,0 +1,99 @@
+import SwiftUI
+
+// Settings › Claude: how Claude asks and helps, the model, and how much it thinks.
+
+struct ClaudeSettingsTab: View {
+    @ObservedObject var app: AppState
+    let actions: SettingsActions
+
+    var body: some View {
+        Form {
+            // Each explanation sits with its own control: what the level means right under the picker,
+            // and what the switch does on the switch itself.
+            Section {
+                Picker("Ask before acting", selection: Binding(get: { app.askLevel }, set: { app.setAskLevel($0) })) {
+                    ForEach(AskLevel.allCases) { level in
+                        Text(level.title).tag(level)
+                    }
+                }
+            } header: {
+                Text("While Claude helps")
+            } footer: {
+                Text([app.askLevel.detail, app.askLevelNote].compactMap { $0 }.joined(separator: " "))
+                    .settingsFootnote()
+            }
+
+            Section {
+                Toggle(isOn: Binding(get: { app.advancesStepsByItself }, set: { app.setAdvancesStepsByItself($0) })) {
+                    Text("Show me how: move on by itself")
+                    Text(Self.movesOnDetail)
+                }
+            }
+
+            Section {
+                LabeledContent("Model") {
+                    HStack(spacing: 8) {
+                        Picker("Model", selection: modelSelection) {
+                            ForEach(modelOptions) { option in
+                                Text(option.mayCostExtra ? "\(option.title) (may use paid credits)" : option.title)
+                                    .tag(option.id)
+                            }
+                            if !modelOptions.contains(where: { $0.id == app.modelID }) {
+                                Text(app.modelTitle).tag(app.modelID)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        Button("Other…") { actions.chooseOtherModel() }
+                    }
+                }
+                Picker("Thinking", selection: Binding(get: { app.effort }, set: { app.setEffort($0) })) {
+                    ForEach(EffortLevel.allCases, id: \.self) { level in
+                        Text("\(level.title): \(level.detail)").tag(level)
+                    }
+                }
+                Toggle("Think less on quick requests", isOn: Binding(get: { app.thinksLessOnQuickRequests },
+                                                                     set: { app.setThinksLessOnQuickRequests($0) }))
+                    .help("Requests like “open Safari” or “scroll down” get less thinking. The rest get the Thinking level above.")
+            } header: {
+                Text("Model and thinking")
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(claudeFootnote)
+                        .settingsFootnote()
+                    if let skipped = app.autoSkippedTitle {
+                        Button("Try \(skipped) Again") { app.retryAutoModels() }
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .disabled(app.isBusy)
+        }
+    }
+
+    /// What “Show me how: move on by itself” does, under it.
+    static let movesOnDetail = "Wingsuit watches what you do. Once a quick check with Claude shows you’ve done the step, "
+        + "the next one follows. Next Step works too."
+
+    private var modelOptions: [ModelOption] { ModelCatalog.choices(listed: app.listedModels, auto: app.autoModels) }
+
+    private var claudeFootnote: String {
+        var parts: [String] = []
+        if app.modelID == ModelCatalog.autoID { parts.append(app.autoModels.summary + ".") }
+        if let skipped = app.autoSkippedTitle { parts.append("Claude turned down \(skipped), so Auto skips it for now.") }
+        parts.append(app.thinksLessOnQuickRequests
+                     ? "Quick requests, like “open Safari”, get less thinking, so they’re done sooner."
+                     : "Every request gets the Thinking level above.")
+        parts.append(app.isBusy ? "You can change these once Claude is done."
+                                : "Changing the model or Thinking starts a new conversation.")
+        return parts.joined(separator: " ")
+    }
+
+    private var modelSelection: Binding<String> {
+        Binding(get: { app.modelID }, set: { id in
+            guard id != app.modelID, let option = modelOptions.first(where: { $0.id == id }) else { return }
+            // A model that can cost extra is confirmed in a dialog first.
+            DispatchQueue.main.async { actions.chooseModel(option) }
+        })
+    }
+}

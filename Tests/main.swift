@@ -856,8 +856,8 @@ do {
     expectEqual(ModelCatalog.title(for: "claude-sonnet-5-5"), "Sonnet 5.5")
     expectEqual(ModelCatalog.title(for: "something"), "something")
     expectEqual(ModelCatalog.options(listed: []), ModelCatalog.families)
-    expect(ModelCatalog.families.contains { $0.id == ModelCatalog.defaultID })
-    expectEqual(ModelCatalog.defaultID, "sonnet", "the user asked to start on Sonnet")
+    expect(ModelCatalog.choices(listed: [], auto: .fallback).contains { $0.id == ModelCatalog.defaultID })
+    expectEqual(ModelCatalog.defaultID, ModelCatalog.autoID, "Auto took over from Sonnet as the default")
 
     // Afterwards the menu shows the versions, and models newer than this app.
     let listed = [
@@ -1060,7 +1060,7 @@ do {
     expectEqual(question("click", ["x": 1, "y": 2, "modifiers": ["CMD", "shift"], "button": "right"]),
                 "Shift-Command-right-click the circled spot", "keys held are named, in Apple's order")
     expectEqual(question("click", ["x": 1, "y": 2, "modifiers": ["option"], "clicks": 2]), "Option-double-click the circled spot")
-    expectEqual(question("drag", ["from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4]), "Drag from circle 1 to circle 2")
+    expectEqual(question("drag", ["from_x": 1, "from_y": 2, "to_x": 30, "to_y": 40]), "Drag from circle 1 to circle 2")
     expectEqual(question("scroll", ["x": 1, "y": 2, "direction": "down"]), "Scroll down at the circled spot")
     expectEqual(question("move_mouse", ["x": 1, "y": 2]), "Move the pointer to the circled spot")
     expectEqual(question("type_text", ["text": "Dear Sam,\nsee you"]), "Type “Dear Sam, ⏎ see you”, pressing Return at ⏎",
@@ -1284,6 +1284,23 @@ do {
     for (index, covered) in feet.enumerated() where covered && (index == 0 || !feet[index - 1]) { spans += 1 }
     expectEqual(spans, 2, "two feet at the bottom")
 }
+
+runVoiceTests()
+runWakeTests()
+runVoiceFixTests()
+runClicksTests()
+runClaudeTests()
+runChatTests()
+runAttachmentTests()
+runMemoryTests()
+runHistoryTests()
+runIntegrationTests()
+runTabsTests()
+runActingTests()
+runChatFixesTests()
+runUXTests()
+runRequestsTests()
+runUpdatesTests()
 
 print("\n\(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

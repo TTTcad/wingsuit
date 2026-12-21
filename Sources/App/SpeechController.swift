@@ -24,6 +24,17 @@ enum VoiceLanguage: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The language's name in English, as a sentence in Settings names it: “French”, not “Français”.
+    var nameInEnglish: String {
+        let code = codes?.language ?? Locale.current.language.languageCode?.identifier ?? "en"
+        return Locale(identifier: "en_US").localizedString(forLanguageCode: code) ?? title
+    }
+
+    /// The language as an identifier such as “fr”; for this Mac's own, with its script if it says, as in “sr-Latn”.
+    var identifier: String {
+        codes?.language ?? Locale.current.language.maximalIdentifier
+    }
+
     /// The language, and where it is spoken when the user's own region does not speak it.
     private var codes: (language: String, fallback: String)? {
         switch self {
@@ -119,34 +130,64 @@ final class SpeechController {
     private var microphoneChanges = 0
     private static let maximumMicrophoneChanges = 5
     private var spoken = SpokenText()
-    /// When there were last new words.
-    private var lastNews = Date()
+    /// When listening started, and when there were last new words; on `Self.clock`.
+    private var startedAt = 0.0
+    private var lastWordsAt: Double?
+    /// Tells someone talking from the sound of the room, from the microphone's level.
+    private var activity = VoiceActivity()
     /// Listening ended although the user may still have been talking.
     private var wasCutShort = false
     /// The last words can take this long to be worked out, in seconds.
     var longestWait = 4.0
-    private var stopsOnSilence = false
+    /// When listening ends by itself. Nil: only when `finish()` is called.
+    private var timings: ListeningTimings?
     private var silenceTimer: Task<Void, Never>?
     private var finishTimer: Task<Void, Never>?
+    /// The first moments of sound from a microphone that has just been turned on are passed over, in seconds.
+    private static let settling = 0.1
+
+    /// Seconds on a clock that only goes forward.
+    nonisolated static func clock() -> Double { ProcessInfo.processInfo.systemUptime }
 
     var isActive: Bool { stage != .idle }
+    /// Listening was asked to end before the microphone was even on: it ends as soon as it is.
+    var finishesAsSoonAsStarted: Bool { finishRequestedWhileStarting }
+    /// The microphone picked up speech-like sound while listening went on, or the last time it did,
+    /// apart from Wingsuit's own sounds. Together with no words, someone probably talked and was not understood.
+    var heardSpeechLikeSound: Bool { activity.lastSpeechAt != nil }
 
     // MARK: Control
 
     /// Starts listening. With `stopsOnSilence`, listening ends by itself shortly
-    /// after the user stops talking; otherwise call `finish()`.
+    /// after the user stops talking, as it does for the chat's microphone button;
+    /// otherwise call `finish()`.
     func start(language: VoiceLanguage, stopsOnSilence: Bool) {
+        start(language: language, timings: stopsOnSilence ? .microphoneButton : nil)
+    }
+
+    /// Starts listening. With `timings`, listening ends by itself when they say so;
+    /// without, only when `finish()` is called.
+    func start(language: VoiceLanguage, timings: ListeningTimings?) {
         guard stage == .idle else { return }
         stage = .starting
         sessionID += 1
         spoken = SpokenText()
-        lastNews = Date()
+        startedAt = Self.clock()
+        lastWordsAt = nil
+        activity = VoiceActivity()
         microphoneChanges = 0
         wasCutShort = false
         finishRequestedWhileStarting = false
-        self.stopsOnSilence = stopsOnSilence
+        self.timings = timings
         let id = sessionID
         Task { await self.begin(language: language, id: id) }
+    }
+
+    /// Sound picked up during the next `seconds` is not taken for the user talking,
+    /// for example while a sound of Wingsuit's own plays.
+    func ignoreSound(for seconds: Double) {
+        guard stage == .listening else { return }
+        activity.ignore(until: Self.clock() + seconds)
     }
 
     /// Stops listening and delivers what was heard. `cutShort` says that the
@@ -176,6 +217,23 @@ final class SpeechController {
         }
     }
 
+    /// The user takes over the listening going on, as with a press of the shortcut while Wingsuit listens on after a
+    /// reply: what was heard so far stays, the microphone stays on, and from now on listening ends by `timings`, as if
+    /// it had started now. Nil: only when `finish()` is called. Does nothing once the last words are being worked out.
+    func takeOver(timings: ListeningTimings?) {
+        guard stage == .starting || stage == .listening else { return }
+        self.timings = timings
+        silenceTimer?.cancel()
+        silenceTimer = nil
+        // While starting, the rules count from when the microphone is on, as always.
+        guard stage == .listening else { return }
+        let now = Self.clock()
+        startedAt = now
+        // Words heard before are kept; the quiet after them counts from now, so that there is time to say more.
+        if lastWordsAt != nil { lastWordsAt = now }
+        checkWhetherDone()
+    }
+
     /// Stops listening and delivers nothing.
     func cancel() {
         guard stage != .idle else { return }
@@ -185,6 +243,8 @@ final class SpeechController {
     // MARK: Starting up
 
     private func begin(language: VoiceLanguage, id: Int) async {
+        // Stopped before this had even begun: nothing is asked for, and the microphone stays off.
+        guard id == sessionID else { return }
         // In safe mode the self-test plays the part of the microphone; see `rehearse`.
         if !SafeMode.isOn {
             let speechStatus = await Self.requestSpeechAuthorization()
@@ -209,16 +269,20 @@ final class SpeechController {
             self.recognizer = recognizer
         }
 
+        guard id == sessionID, stage == .starting else { return }
         if let problem = openMicrophone() { return fail(problem) }
         stage = .listening
-        lastNews = Date()
+        startedAt = Self.clock()
+        lastWordsAt = nil
+        activity = VoiceActivity(ignoringUntil: startedAt + Self.settling)
         Log.write("Listening (\(recognizer?.locale.identifier ?? "rehearsal"))")
         onStarted?()
+        guard stage == .listening, id == sessionID else { return }    // it may have been stopped meanwhile
 
         if finishRequestedWhileStarting {
             finish()
-        } else if stopsOnSilence {
-            scheduleSilenceTimer(seconds: 7)    // nothing said at all
+        } else {
+            checkWhetherDone()
         }
     }
 
@@ -246,12 +310,9 @@ final class SpeechController {
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return "No microphone was found." }
 
-        let tap = Self.makeTap(feeding: request) { [weak self] level in
+        let tap = Self.makeTap(feeding: request) { [weak self] decibels, time in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self, self.recognitionID == id, self.stage == .listening else { return }
-                    self.onLevel?(level)
-                }
+                MainActor.assumeIsolated { self?.heard(decibels: decibels, at: time, id: id) }
             }
         }
         // Without a format of its own, the tap takes whatever the microphone delivers.
@@ -304,7 +365,12 @@ final class SpeechController {
             guard self.sessionID == session, self.stage == .listening else { return }
             let problem = self.microphoneChanges > Self.maximumMicrophoneChanges
                 ? "The microphone keeps changing. Try again, or type instead." : self.openMicrophone()
-            guard let problem else { return }
+            guard let problem else {
+                // Another microphone hears another room.
+                self.activity.forgetBackground()
+                self.activity.ignore(until: Self.clock() + Self.settling)
+                return
+            }
             if self.spoken.text.isEmpty { self.fail(problem) } else { self.deliver(isComplete: false) }
         }
     }
@@ -327,10 +393,10 @@ final class SpeechController {
     }
 
     nonisolated private static func makeTap(feeding request: SFSpeechAudioBufferRecognitionRequest,
-                                            report: @escaping @Sendable (Float) -> Void) -> AVAudioNodeTapBlock {
+                                            report: @escaping @Sendable (_ decibels: Double, _ time: Double) -> Void) -> AVAudioNodeTapBlock {
         { buffer, _ in
             request.append(buffer)
-            report(level(of: buffer))
+            report(decibels(of: buffer), clock())
         }
     }
 
@@ -344,15 +410,22 @@ final class SpeechController {
 
     // MARK: While listening
 
+    /// The level of a piece of the microphone's sound, in dBFS.
+    private func heard(decibels: Double, at time: Double, id: Int) {
+        guard recognitionID == id, stage == .listening else { return }
+        activity.hear(decibels, at: time)
+        onLevel?(Self.shownLevel(decibels))
+    }
+
     private func recognitionUpdate(id: Int, text: String?, isFinal: Bool, trouble: Trouble?) {
         guard id == recognitionID, stage == .listening || stage == .finishing else { return }
         let before = spoken.text
         if let text { spoken.update(text) }
         if spoken.text != before {
-            lastNews = Date()
+            lastWordsAt = Self.clock()
             onPartial?(spoken.text)
-            if stage == .listening && stopsOnSilence {
-                scheduleSilenceTimer(seconds: 2.0)    // a pause after speaking ends the request
+            if stage == .listening {
+                checkWhetherDone()    // a pause after speaking ends the request
             }
         }
         guard isFinal || trouble != nil else { return }
@@ -376,18 +449,36 @@ final class SpeechController {
         if wasListening {
             // It ended by itself, which it does after about a minute. That is
             // fine if the user had stopped talking by then.
-            isComplete = isComplete && stopsOnSilence && Date().timeIntervalSince(lastNews) >= 1
+            isComplete = isComplete && timings.map {
+                !$0.mayStillBeTalking(now: Self.clock(), lastWordsAt: lastWordsAt ?? startedAt, lastSpeechAt: activity.lastSpeechAt)
+            } == true
         }
         deliver(isComplete: isComplete)
     }
 
-    private func scheduleSilenceTimer(seconds: Double) {
-        silenceTimer?.cancel()
-        let id = sessionID
-        silenceTimer = Task { [weak self] in
-            await snooze(seconds)
-            guard let self, !Task.isCancelled, self.sessionID == id, self.stage == .listening else { return }
-            self.finish()
+    /// Ends listening if the timings say it is time to, or looks again when it may be.
+    private func checkWhetherDone() {
+        guard stage == .listening, let timings else { return }
+        let now = Self.clock()
+        switch timings.verdict(startedAt: startedAt, now: now, lastWordsAt: lastWordsAt, lastSpeechAt: activity.lastSpeechAt) {
+        case .listen(let until):
+            silenceTimer?.cancel()
+            let id = sessionID
+            silenceTimer = Task { [weak self] in
+                await snooze(until - now)
+                guard let self, !Task.isCancelled, self.sessionID == id, self.stage == .listening else { return }
+                self.checkWhetherDone()
+            }
+        case .done:
+            // Speech-like sound that goes on with no new words is most likely the room. It may
+            // be the user, though, with their words not made out yet: then nothing is sent by itself.
+            finish(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastWordsAt, lastSpeechAt: activity.lastSpeechAt))
+        case .nothingSaid:
+            // Words that only come in after this are the start of something the user was still saying.
+            finish(cutShort: true)
+        case .tooLong:
+            Log.write("Listened for as long as it may")
+            finish(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastWordsAt, lastSpeechAt: activity.lastSpeechAt))
         }
     }
 
@@ -397,6 +488,18 @@ final class SpeechController {
         guard SafeMode.isOn else { return }
         recognitionUpdate(id: recognitionID, text: words, isFinal: isFinal, trouble: nil)
     }
+
+    /// Behaves as if the microphone had picked up sound this loud, in dBFS, in the self-test's safe mode.
+    func rehearse(soundLevel decibels: Double) {
+        guard SafeMode.isOn else { return }
+        heard(decibels: decibels, at: Self.clock(), id: recognitionID)
+    }
+
+    /// Whether listening ends by itself, and when; for the self-test.
+    var timingsForTesting: ListeningTimings? { timings }
+
+    /// For how much longer sound is passed over, in seconds; for the self-test.
+    var secondsOfSoundIgnoredForTesting: Double { max(0, activity.ignoredUntil - Self.clock()) }
 
     /// Behaves as if the microphone had been changed, in the self-test's safe mode.
     func rehearseAnotherMicrophone() {
@@ -466,9 +569,9 @@ final class SpeechController {
         onLevel?(0)
     }
 
-    /// Loudness of a buffer on a 0–1 scale that looks natural in the interface.
-    nonisolated private static func level(of buffer: AVAudioPCMBuffer) -> Float {
-        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+    /// Loudness of a buffer in dBFS: 0 at full scale, -100 for silence.
+    nonisolated static func decibels(of buffer: AVAudioPCMBuffer) -> Double {
+        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return VoiceActivity.silence }
         var sum: Float = 0
         let count = Int(buffer.frameLength)
         for index in 0..<count {
@@ -476,7 +579,12 @@ final class SpeechController {
             sum += sample * sample
         }
         let rms = (sum / Float(count)).squareRoot()
-        let decibels = 20 * log10(max(rms, 0.000_01))
-        return min(max((decibels + 50) / 40, 0), 1)
+        return Double(20 * log10(max(rms, 0.000_01)))
+    }
+
+    /// Loudness on a 0–1 scale that looks natural in the interface.
+    nonisolated static func shownLevel(_ decibels: Double) -> Float {
+        guard !decibels.isNaN else { return 0 }
+        return Float(min(max((decibels + 50) / 40, 0), 1))
     }
 }

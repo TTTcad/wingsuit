@@ -9,10 +9,18 @@ struct SpokenText: Equatable {
     /// What was said before the pauses.
     private var settled = ""
     private var current = ""
+    /// What goes between what was said before such a pause and after it.
+    let pause: String
+
+    /// `pause`: what goes between what was said before a pause and after it, when recognition began again
+    /// from nothing. A space; or a line break, to tell where the user may have started saying something new.
+    init(pause: String = " ") {
+        self.pause = pause
+    }
 
     /// Everything heard so far.
     var text: String {
-        settled.isEmpty ? current : current.isEmpty ? settled : settled + " " + current
+        settled.isEmpty ? current : current.isEmpty ? settled : settled + pause + current
     }
 
     mutating func update(_ report: String) {

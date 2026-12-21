@@ -12,9 +12,12 @@ enum ToolName: String, CaseIterable {
     case openApp = "open_app"
     case openURL = "open_url"
     case wait
+    case doActions = "do_actions"
     case highlight
     case clearHighlights = "clear_highlights"
     case requestApproval = "request_approval"
+    case remember
+    case forget
 
     /// From the name Claude Code gives it, e.g. "mcp__wingsuit__click".
     init?(qualifiedName: String) {
@@ -25,11 +28,16 @@ enum ToolName: String, CaseIterable {
     /// Tools that operate the Mac. They are refused in "Show me how" mode.
     var operatesComputer: Bool {
         switch self {
-        case .click, .drag, .scroll, .typeText, .pressKey, .moveMouse, .openApp, .openURL:
+        case .click, .drag, .scroll, .typeText, .pressKey, .moveMouse, .openApp, .openURL, .doActions:
             return true
-        case .screenshot, .wait, .highlight, .clearHighlights, .requestApproval:
+        case .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget:
             return false
         }
+    }
+
+    /// Tools that keep what Claude remembers about the user. Allowed in every mode, never asked about.
+    var keepsMemory: Bool {
+        self == .remember || self == .forget
     }
 }
 
@@ -50,6 +58,33 @@ enum ToolCatalog {
         "type": "number", "description": "Pixels from the top edge of the latest screenshot.",
     ]
 
+    private static let buttonProperty: JSONValue = [
+        "type": "string", "enum": .array(mouseButtons.map { .string($0) }), "description": "Mouse button. Defaults to left.",
+    ]
+    private static let clicksProperty: JSONValue = [
+        "type": "integer", "minimum": 1, "maximum": 3, "description": "1 for a click, 2 for a double-click, 3 for a triple-click. Defaults to 1.",
+    ]
+    private static let modifiersProperty: JSONValue = [
+        "type": "array",
+        "items": ["type": "string", "enum": .array(clickModifiers.map { .string($0) })],
+        "description": "Keys held down during the click, for example [\"cmd\"] to add to a selection.",
+    ]
+    private static let directionProperty: JSONValue = ["type": "string", "enum": .array(scrollDirections.map { .string($0) })]
+    private static let amountProperty: JSONValue = [
+        "type": "integer", "minimum": 1, "maximum": 30, "description": "How far, in notches of roughly three lines of text. Defaults to 5.",
+    ]
+    private static let textProperty: JSONValue = ["type": "string", "description": "The text to type."]
+    private static let pressEnterProperty: JSONValue = [
+        "type": "boolean", "description": "Press Return after typing, for example to run a search. Defaults to false.",
+    ]
+    private static let keysProperty: JSONValue = ["type": "string", "description": "The key or shortcut, such as \"cmd+l\"."]
+    private static let repeatProperty: JSONValue = [
+        "type": "integer", "minimum": 1, "maximum": 50, "description": "How many times to press it. Defaults to 1.",
+    ]
+    private static let secondsProperty: JSONValue = [
+        "type": "number", "minimum": 0.2, "maximum": 10, "description": "How long to wait. Defaults to 1.",
+    ]
+
     private static func schema(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue {
         ["type": "object", "properties": .object(properties), "required": .array(required.map { .string($0) })]
     }
@@ -68,13 +103,9 @@ enum ToolCatalog {
             inputSchema: schema([
                 "x": xProperty,
                 "y": yProperty,
-                "button": ["type": "string", "enum": .array(mouseButtons.map { .string($0) }), "description": "Mouse button. Defaults to left."],
-                "clicks": ["type": "integer", "minimum": 1, "maximum": 3, "description": "1 for a click, 2 for a double-click, 3 for a triple-click. Defaults to 1."],
-                "modifiers": [
-                    "type": "array",
-                    "items": ["type": "string", "enum": .array(clickModifiers.map { .string($0) })],
-                    "description": "Keys held down during the click, for example [\"cmd\"] to add to a selection.",
-                ],
+                "button": buttonProperty,
+                "clicks": clicksProperty,
+                "modifiers": modifiersProperty,
             ], required: ["x", "y"])
         ),
         MCPTool(
@@ -90,24 +121,24 @@ enum ToolCatalog {
             inputSchema: schema([
                 "x": xProperty,
                 "y": yProperty,
-                "direction": ["type": "string", "enum": .array(scrollDirections.map { .string($0) })],
-                "amount": ["type": "integer", "minimum": 1, "maximum": 30, "description": "How far, in notches of roughly three lines of text. Defaults to 5."],
+                "direction": directionProperty,
+                "amount": amountProperty,
             ], required: ["x", "y", "direction"])
         ),
         MCPTool(
             name: ToolName.typeText.rawValue,
             description: "Type text into whatever has keyboard focus, exactly as written. Click the field first if it is not focused. A line break in the text presses Return, and in a chat or message box Return sends the message: there, type one line at a time and press shift+return between them. Returns a new screenshot.",
             inputSchema: schema([
-                "text": ["type": "string", "description": "The text to type."],
-                "press_enter": ["type": "boolean", "description": "Press Return after typing, for example to run a search. Defaults to false."],
+                "text": textProperty,
+                "press_enter": pressEnterProperty,
             ], required: ["text"])
         ),
         MCPTool(
             name: ToolName.pressKey.rawValue,
             description: "Press one key or keyboard shortcut. Join parts with +, for example cmd+t, cmd+shift+z, ctrl+a, return, escape, tab, space, backspace, forward_delete, up, down, left, right, home, end, page_up, page_down, f1 to f12, or a single character. Modifiers are cmd, shift, alt, ctrl and fn. \"delete\" means backspace. Returns a new screenshot.",
             inputSchema: schema([
-                "keys": ["type": "string", "description": "The key or shortcut, such as \"cmd+l\"."],
-                "repeat": ["type": "integer", "minimum": 1, "maximum": 50, "description": "How many times to press it. Defaults to 1."],
+                "keys": keysProperty,
+                "repeat": repeatProperty,
             ], required: ["keys"])
         ),
         MCPTool(
@@ -133,8 +164,35 @@ enum ToolCatalog {
             name: ToolName.wait.rawValue,
             description: "Pause, then take a new screenshot. Use this while something is loading.",
             inputSchema: schema([
-                "seconds": ["type": "number", "minimum": 0.2, "maximum": 10, "description": "How long to wait. Defaults to 1."],
+                "seconds": secondsProperty,
             ])
+        ),
+        MCPTool(
+            name: ToolName.doActions.rawValue,
+            description: "Do a few actions in one go, in order, with one screenshot at the end. Use it when you are sure of the next steps from the latest screenshot, such as clicking a field, typing into it and pressing Return, or opening a menu and clicking an item whose place you already know. Do not use it when a step depends on seeing what the one before did. Each action takes the same arguments as the tool of that name, with all coordinates from the latest screenshot. Wingsuit waits between actions only as long as the screen needs, stops at the first one that cannot be done, and says how far it got. If any action is not right, none is done.",
+            inputSchema: schema([
+                "actions": [
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": .int(ActionBatch.maximumActions),
+                    "description": "The actions, in the order to do them.",
+                    "items": [
+                        "type": "object",
+                        "properties": [
+                            "action": ["type": "string", "enum": .array(ActionBatch.tools.map { .string($0.rawValue) }),
+                                       "description": "Which tool this action is. The other fields are that tool's arguments."],
+                            "x": xProperty, "y": yProperty,
+                            "button": buttonProperty, "clicks": clicksProperty, "modifiers": modifiersProperty,
+                            "from_x": xProperty, "from_y": yProperty, "to_x": xProperty, "to_y": yProperty,
+                            "direction": directionProperty, "amount": amountProperty,
+                            "text": textProperty, "press_enter": pressEnterProperty,
+                            "keys": keysProperty, "repeat": repeatProperty,
+                            "seconds": secondsProperty,
+                        ],
+                        "required": ["action"],
+                    ],
+                ],
+            ], required: ["actions"])
         ),
         MCPTool(
             name: ToolName.highlight.rawValue,
@@ -168,6 +226,21 @@ enum ToolCatalog {
             inputSchema: schema([
                 "action": ["type": "string", "description": "What you are about to do, for example \"Send the email to Sam Lee\"."],
             ], required: ["action"])
+        ),
+        MCPTool(
+            name: ToolName.remember.rawValue,
+            description: "Save something about the user to remember in future conversations: a lasting fact or preference they told you or showed you, such as the apps they use, where they keep their files, how they like replies, or the names of their things. One short sentence. Not details that only matter for the task at hand, and never passwords, codes, card, account or ID numbers, or health details unless the user explicitly asks. To change something already remembered, pass its id instead of saving it again. Returns the id.",
+            inputSchema: schema([
+                "text": ["type": "string", "maxLength": .int(MemoryBook.maximumLength), "description": "What to remember, for example \"Uses Chrome as their main browser.\""],
+                "id": ["type": "string", "description": "Only to update something already remembered: its id from the memory list, such as m3."],
+            ], required: ["text"])
+        ),
+        MCPTool(
+            name: ToolName.forget.rawValue,
+            description: "Delete something you remember about the user, by its id from the memory list, for example when the user asks you to forget it or it is no longer true.",
+            inputSchema: schema([
+                "id": ["type": "string", "description": "The id from the memory list, such as m3."],
+            ], required: ["id"])
         ),
     ]
 }

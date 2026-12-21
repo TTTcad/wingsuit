@@ -28,6 +28,9 @@ enum AppPaths {
 
     static var mcpConfigFile: URL { supportDirectory.appendingPathComponent("mcp.json") }
 
+    /// What Claude remembers about the user.
+    static var memoryFile: URL { supportDirectory.appendingPathComponent("memory.json") }
+
     static let logFile: URL = {
         let directory: URL
         if let testRoot {
@@ -43,8 +46,8 @@ enum AppPaths {
 }
 
 /// Switched on by the app's self-test unless it was told it may use the
-/// screen. While it is on, nothing is captured from the screen and no clicks
-/// or keys are sent, whatever else the test does.
+/// screen. While it is on, nothing is captured from the screen, no clicks or
+/// keys are sent and no app or web page is opened, whatever else the test does.
 @MainActor
 enum SafeMode {
     static var isOn = false

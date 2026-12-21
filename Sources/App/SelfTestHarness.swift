@@ -28,8 +28,13 @@ final class TestHarness {
         self.defaults = defaults
 
         state = AppState(defaults: defaults)
-        state.setup.override = SetupChecker.Override(cliPath: script.path, canSeeScreen: true, canControl: true)
+        // Voice is taken as allowed, whatever this Mac says about the test's build, so that the
+        // shortcut behaves the same everywhere; the "listening" group tries the other cases.
+        state.setup.override = SetupChecker.Override(cliPath: script.path, canSeeScreen: true, canControl: true, voice: .allowed)
         state.setup.refreshPermissions()
+        // Listening on after replies would follow every spoken request; the groups written before it
+        // expect none. The "wake" group tries it.
+        state.setKeepsListeningAfterReplies(false)
         panel = PanelController(defaults: defaults)
         state.panel = panel
         panel.setContent(PanelRootView(app: state, setup: state.setup, menus: MenuActions()))
@@ -71,6 +76,55 @@ final class TestHarness {
         put(fail ? "" : nil, into: "tools-fail")
     }
 
+    /// From now on, it turns down a change of model or of thinking.
+    func setRefusesControls(_ refuses: Bool) {
+        put(refuses ? "" : nil, into: "refuse-controls")
+    }
+
+    /// From now on, it leaves a change of model or of thinking unanswered.
+    func setIgnoresControls(_ ignores: Bool) {
+        put(ignores ? "" : nil, into: "ignore-controls")
+    }
+
+    /// From its next start, it ends at once without a word, the way one that cannot start does.
+    func setEndsAtStart(_ ends: Bool) {
+        put(ends ? "" : nil, into: "exit-at-start")
+    }
+
+    /// From its next start, it takes this many seconds to start up before it reads anything.
+    func setStartUpTime(_ seconds: Double?) {
+        put(seconds.map { String($0) }, into: "slow-start")
+    }
+
+    /// From now on, a request that goes to this model fails the way it does for a model
+    /// the plan does not include. Nil lets every model answer again.
+    func setRefusedModel(_ model: String?) {
+        put(model, into: "refuse-model")
+    }
+
+    /// From its next start, one started on this model says nothing for a moment, then ends,
+    /// saying that it cannot use that model: a request may be waiting for it by then. Nil
+    /// lets it start as usual again.
+    func setRefusedLaunchModel(_ model: String?) {
+        put(model, into: "refuse-launch-model")
+    }
+
+    /// From now on, it takes this many seconds to answer each change of model or of thinking,
+    /// and each question about them, one after the other, while it reads on. Nil: at once.
+    func setControlDelay(_ seconds: Double?) {
+        put(seconds.map { String($0) }, into: "slow-controls")
+    }
+
+    /// From now on, it says yes to a change of thinking, but keeps thinking as before.
+    func setIgnoresEffort(_ ignores: Bool) {
+        put(ignores ? "" : nil, into: "ignore-effort")
+    }
+
+    /// From now on, it switches models when asked, but answers with its fixed error, which names the new model.
+    func setFailsAfterSwitch(_ fails: Bool) {
+        put(fails ? "" : nil, into: "fail-after-switch")
+    }
+
     // MARK: What the stand-in recorded
 
     private func records(_ name: String) -> [JSONValue] {
@@ -86,6 +140,30 @@ final class TestHarness {
     var currentPID: pid_t { pid_t(launches.last?["pid"]?.intValue ?? 0) }
     /// The text of every request that reached it.
     var received: [String] { records("received.jsonl").compactMap { $0["text"]?.stringValue } }
+    /// The model and the level of thinking each request that reached it went to.
+    var receivedSettings: [(model: String, effort: String)] {
+        records("received.jsonl").map { ($0["model"]?.stringValue ?? "?", $0["effort"]?.stringValue ?? "?") }
+    }
+    /// Every change of model or of thinking it was asked for, with the process that was asked.
+    var controls: [(request: JSONValue, pid: Int)] {
+        records("controls.jsonl").compactMap { entry in entry["request"].map { ($0, entry["pid"]?.intValue ?? 0) } }
+    }
+    /// The processes asked how they run, once for each time.
+    var readBacks: [Int] { records("readbacks.jsonl").compactMap { $0["pid"]?.intValue } }
+    /// When each control request was answered, and what it was (such as “set_model”), in order.
+    var controlAnswers: [(subtype: String, at: Double)] {
+        records("answers.jsonl").map { ($0["subtype"]?.stringValue ?? "?", $0["at"]?.doubleValue ?? 0) }
+    }
+    /// When each request reached it.
+    var receivedTimes: [Double] { records("received.jsonl").map { $0["at"]?.doubleValue ?? 0 } }
+    /// The process each request reached.
+    var receivedPIDs: [Int] { records("received.jsonl").map { $0["pid"]?.intValue ?? 0 } }
+    /// The content blocks of every request that reached it: the text of each, and what each picture was.
+    var receivedBlocks: [[JSONValue]] { records("received.jsonl").map { $0["blocks"]?.arrayValue ?? [] } }
+    /// What each tool it called answered, in order: the tool, the text, and whether it was an error.
+    var toolResults: [(tool: String, text: String, isError: Bool)] {
+        records("results.jsonl").map { ($0["tool"]?.stringValue ?? "?", $0["text"]?.stringValue ?? "", $0["error"]?.boolValue ?? false) }
+    }
     var lateToolAnswer: String? {
         try? String(contentsOf: directory.appendingPathComponent("late.txt"), encoding: .utf8)
     }
@@ -120,6 +198,7 @@ final class TestHarness {
             case .note(let text): return "note(\(text))"
             case .problem(let text): return "problem(\(text.prefix(80)))"
             case .divider(let text): return "divider(\(text))"
+            case .memory(let text): return "memory(\(text))"
             }
         }.joined(separator: " · ")
     }
@@ -138,7 +217,7 @@ enum StandInClaude {
     static let source = #"""
     #!/usr/bin/python3
     # A stand-in for Claude Code, used only by Wingsuit's self-test.
-    import json, os, queue, signal, subprocess, sys, threading, time
+    import base64, json, os, queue, signal, subprocess, sys, threading, time
 
     here = os.path.dirname(os.path.abspath(__file__))
     args = sys.argv[1:]
@@ -173,6 +252,18 @@ enum StandInClaude {
             record.write(json.dumps(entry) + "\n")
 
     note("launches.jsonl", {"args": args, "env": sorted(os.environ.keys()), "cwd": os.getcwd(), "pid": os.getpid()})
+    if os.path.exists(os.path.join(here, "exit-at-start")):
+        sys.exit(1)
+    if value_after("--model") and contents("refuse-launch-model", None) == value_after("--model"):
+        # It ends, saying that it cannot use the model it was started with, after a moment in
+        # which it says nothing: a request may be waiting for it by then.
+        time.sleep(1.5)
+        sys.stderr.write("There's an issue with the selected model (%s). It may not exist or you may not have access to it. "
+                         "Run --model to pick a different model.\n" % value_after("--model"))
+        sys.stderr.flush()
+        sys.exit(1)
+    if contents("slow-start", None):
+        time.sleep(float(contents("slow-start", "0")))
 
     out_lock = threading.Lock()
 
@@ -254,10 +345,52 @@ enum StandInClaude {
     control_replies = queue.Queue()
     interrupted = threading.Event()
     input_ended = threading.Event()
-    state = {"deaf": False, "busy": False, "counter": 0, "quit": None, "late": None}
+    state = {"deaf": False, "busy": False, "counter": 0, "quit": None, "late": None, "effort": value_after("--effort") or "unknown"}
     followups = []
 
+    def answer(response, subtype):
+        note("answers.jsonl", {"subtype": subtype, "at": time.time(), "pid": os.getpid()})
+        emit({"type": "control_response", "response": response})
+
+    def answer_control(message):
+        # A change of model or of thinking, or a question about them, answered the way Claude Code 2.1.353 does.
+        global model
+        request = message["request"]
+        subtype = request["subtype"]
+        request_id = message.get("request_id")
+        if state["deaf"] or os.path.exists(os.path.join(here, "ignore-controls")):
+            return
+        if subtype == "get_settings":
+            answer({"subtype": "success", "request_id": request_id,
+                    "response": {"applied": {"model": model, "effort": state["effort"]},
+                                 "effective": {"effortLevel": state["effort"]}, "sources": []}}, subtype)
+        elif os.path.exists(os.path.join(here, "refuse-controls")):
+            answer({"subtype": "error", "request_id": request_id, "error": "Not now, says the stand-in", "model": model}, subtype)
+        elif subtype == "set_model":
+            model = models.get(str(request.get("model")), str(request.get("model")))
+            if os.path.exists(os.path.join(here, "fail-after-switch")):
+                # Its fixed error, which can follow a switch that went through: it names the model all the same.
+                answer({"subtype": "error", "request_id": request_id, "error": "set_model failed", "model": model}, subtype)
+            else:
+                answer({"subtype": "success", "request_id": request_id, "response": {"model": model}}, subtype)
+        else:
+            if not os.path.exists(os.path.join(here, "ignore-effort")):
+                state["effort"] = str(request.get("settings", {}).get("effortLevel"))
+            answer({"subtype": "success", "request_id": request_id}, subtype)
+
+    slow_controls = queue.Queue()
+
+    def answer_slowly():
+        # One after another, while what comes in meanwhile is read on.
+        while True:
+            message = slow_controls.get()
+            time.sleep(float(contents("slow-controls", "0") or "0"))
+            answer_control(message)
+
+    threading.Thread(target=answer_slowly, daemon=True).start()
+
     def read_input():
+        global model
         for raw in sys.stdin:
             raw = raw.strip()
             if not raw:
@@ -276,6 +409,16 @@ enum StandInClaude {
                         interrupted.set()
                     emit({"type": "control_response", "response": {"subtype": "success",
                           "request_id": message.get("request_id"), "response": {"still_queued": []}}})
+                elif message.get("request", {}).get("subtype") in ("set_model", "apply_flag_settings", "get_settings"):
+                    request = message["request"]
+                    if request["subtype"] == "get_settings":
+                        note("readbacks.jsonl", {"pid": os.getpid(), "at": time.time()})
+                    else:
+                        note("controls.jsonl", {"request": request, "pid": os.getpid(), "at": time.time()})
+                    if contents("slow-controls", None):
+                        slow_controls.put(message)
+                    else:
+                        answer_control(message)
             elif kind == "control_response":
                 control_replies.put(message)
             elif kind == "user":
@@ -293,6 +436,46 @@ enum StandInClaude {
         if isinstance(content, str):
             return content
         return "".join(block.get("text", "") for block in content if block.get("type") == "text")
+
+    def picture_size(data):
+        if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+            return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+        if data[:2] == b"\xff\xd8":
+            index = 2
+            while index + 9 < len(data):
+                if data[index] != 0xFF:
+                    index += 1
+                    continue
+                marker = data[index + 1]
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    return int.from_bytes(data[index + 7:index + 9], "big"), int.from_bytes(data[index + 5:index + 7], "big")
+                if marker in (0x01, 0xD8, 0xFF) or 0xD0 <= marker <= 0xD7:
+                    index += 1 if marker == 0xFF else 2
+                    continue
+                index += 2 + int.from_bytes(data[index + 2:index + 4], "big")
+        return None, None
+
+    def blocks_of(message):
+        # What each block of a request was: the text, or what a picture turned out to be.
+        content = message.get("message", {}).get("content", [])
+        if isinstance(content, str):
+            return [{"type": "text", "text": content}]
+        described = []
+        for block in content:
+            kind = block.get("type")
+            if kind == "image":
+                source = block.get("source", {})
+                try:
+                    data = base64.b64decode(source.get("data", ""), validate=True)
+                except Exception:
+                    data = b""
+                width, height = picture_size(data)
+                magic = "png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "jpeg" if data[:3] == b"\xff\xd8\xff" else "other"
+                described.append({"type": "image", "source_type": source.get("type"), "media_type": source.get("media_type"),
+                                  "bytes": len(data), "magic": magic, "width": width, "height": height})
+            else:
+                described.append({"type": kind, "text": block.get("text", "")})
+        return described
 
     def script_for(text):
         marker = text.find("FAKE:")
@@ -337,6 +520,7 @@ enum StandInClaude {
         else:
             failed = bool(result.get("isError"))
             said = " ".join(block.get("text", "") for block in result.get("content", []) if block.get("type") == "text")
+        note("results.jsonl", {"tool": step["tool"], "text": said, "error": failed, "at": time.time()})
         content = [{"type": "text", "text": said}]
         if step.get("pad"):
             content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "A" * int(step["pad"])}})
@@ -439,7 +623,8 @@ enum StandInClaude {
         if message is None:
             break
         text = text_of(message)
-        note("received.jsonl", {"text": text, "pid": os.getpid()})
+        note("received.jsonl", {"text": text, "pid": os.getpid(), "model": model, "effort": state["effort"], "at": time.time(),
+                                "blocks": blocks_of(message)})
         interrupted.clear()
         state["busy"] = True
         emit({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": session_id,
@@ -447,7 +632,10 @@ enum StandInClaude {
               "mcp_servers": [{"name": tools.name, "status": tools.status}], "model": model,
               "permissionMode": "default"})
         try:
-            failed, closing = run(script_for(text))
+            steps = script_for(text)
+            if contents("refuse-model", None) == model:
+                steps = [{"error": "There's an issue with the selected model (%s). It may not exist or you may not have access to it. Run --model to pick a different model." % model}]
+            failed, closing = run(steps)
             if failed:
                 # The way the real program reports a failed request: a made-up reply, then the result.
                 emit({"type": "assistant", "message": {"id": "synthetic", "type": "message", "role": "assistant",

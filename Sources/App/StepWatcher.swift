@@ -305,7 +305,7 @@ final class StepChecker {
     /// Where Claude Code is, or nil if it is not installed.
     var cliPath: () -> String? = { nil }
     /// The model the user chose, used should the quick one not be offered.
-    var chosenModel: () -> String = { ModelCatalog.defaultID }
+    var chosenModel: () -> String = { AutoModels.fallback.full }
 
     private(set) var model = ClaudeLaunch.checkerModel
     private var spare: ClaudeSession?

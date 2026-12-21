@@ -1,0 +1,73 @@
+import AppKit
+
+// Wingsuit's updates, as the rest of the app sees them: when Wingsuit may quit to install one, and
+// telling the user, once, that it was updated. Updater.swift does the work.
+
+extension AppState {
+    /// Starts checking for updates. Only for the app itself: never in the self-test or for snapshots.
+    func startUpdates() {
+        updater.isIdle = { [weak self] automatic in self?.isIdleForUpdate(automatic: automatic) ?? false }
+        updater.chatIsOpen = { [weak self] in self?.panel?.isVisible == true }
+        updater.start()
+        Task {
+            // Just installed: a few seconds without trouble, and the update helper may let go of the old
+            // Wingsuit. Should this one not get that far, the helper puts the old one back.
+            guard updater.startedMark != nil else { return }
+            await snooze(UpdateSchedule.startedAfter)
+            updater.confirmStarted()
+        }
+        Task {
+            if updater.reopensChat {
+                // The chat was open when Wingsuit quit for the update: it is back as it was, without taking
+                // the keyboard. As at login, once Wingsuit has found Claude Code, so the checklist doesn't flash by.
+                let deadline = Date().addingTimeInterval(45)
+                while !setup.hasCheckedCLI, Date() < deadline { await snooze(0.2) }
+                if panel?.isVisible != true { showPanel(focus: false) }
+            }
+            await announceUpdate()
+        }
+    }
+
+    /// "Check for Updates…" in the menu: Settings shows how the check goes.
+    func checkForUpdatesFromMenu() {
+        updater.checkNow()
+        openSettings(at: .general)
+    }
+
+    /// Whether Wingsuit can quit now, to install an update, without getting in the user's way: nothing is
+    /// going on, and nothing the user started would be lost. `automatic`: by itself, rather than because
+    /// the user pressed Install Now. Then Wingsuit must also have been left alone for a while, with none
+    /// of its windows in use, and no conversation Claude could still carry on: Wingsuit opens again with a
+    /// fresh one, so an update waits until the conversation would have ended by itself anyway.
+    func isIdleForUpdate(automatic: Bool) -> Bool {
+        guard phase == .idle, voiceState == .off, approval == nil, !stepIsWaiting, !followUpIsPlanned, !hotKeyIsSetAside,
+              draft.trimmed.isEmpty, tray.isEmpty, !areaPicker.isShowing, NSApp.modalWindow == nil,
+              !NSApp.windows.contains(where: { $0.isVisible && $0.attachedSheet != nil }) else { return false }
+        guard automatic else { return true }
+        let quietFor = Date().timeIntervalSince(lastActivity)
+        let quiet = UpdateSchedule.quietBeforeInstalling
+        if quietFor < quiet { return false }
+        if let typed = typedInChatAt, SpeechController.clock() - typed < quiet { return false }
+        let conversationGoesOn = (claudeProcess?.requests ?? 0) > 0 && quietFor <= quietSecondsBeforeFreshConversation
+        if conversationGoesOn { return false }
+        return panel?.isKey != true && !SettingsWindow.isOpen && !HistoryWindow.isOpen
+    }
+
+    /// Wingsuit has just been updated: a notification says so, if notifications are on and allowed.
+    /// Otherwise the chat says so the first time it opens.
+    private func announceUpdate() async {
+        guard case .updated(let version) = updater.relaunch, updater.hasChatNote, notifier.isOn,
+              let poster = notifier.poster, await poster.permission() == .allowed,
+              updater.hasChatNote else { return }    // the chat may have opened and said so meanwhile
+        let notice = DoneNotice(kind: .done, title: "Wingsuit was updated", subtitle: "",
+                                body: "You’re now using Wingsuit \(version).", playsSound: false)
+        poster.post(notice, id: "wingsuit-updated")
+        updater.dropChatNote()
+    }
+
+    /// The note about the update, under the text field, the first time the chat opens after it.
+    func showUpdateNoteIfWaiting() {
+        guard !showsChecklist, panel?.isVisible == true, let note = updater.takeChatNote() else { return }
+        setHint(Hint(text: note, isNews: true), seconds: 8)
+    }
+}

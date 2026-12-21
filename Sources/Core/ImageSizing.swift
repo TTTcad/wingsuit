@@ -11,6 +11,22 @@ enum ImageSizing {
     static let maxEdge = 1568
     static let maxVisualTokens = 1568
 
+    /// What a screenshot may cost, out of those tokens. A picture of the whole
+    /// limit's size takes Claude longer to read, and small text stays legible at
+    /// about two-thirds of it: a 1440×900 screen comes out at 1148×718 pixels.
+    static let screenshotTokens = 1080
+
+    /// The size a screenshot of a screen of `width`×`height` pixels is sent at.
+    /// It has the screen's shape, and Claude does not resize it.
+    static func screenshotSize(width: Int, height: Int) -> (width: Int, height: Int) {
+        modelSize(width: width, height: height, maxEdge: maxEdge, maxTokens: screenshotTokens)
+    }
+
+    /// How many of Claude's image tokens a picture of this size takes.
+    static func tokens(width: Int, height: Int) -> Int {
+        ((width + 27) / 28) * ((height + 27) / 28)
+    }
+
     static func fits(width: Int, height: Int, maxEdge: Int, maxTokens: Int) -> Bool {
         let columns = (width + 27) / 28
         let rows = (height + 27) / 28

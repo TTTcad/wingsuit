@@ -101,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ))
         menus.openSettings = { [weak settings] in settings?.show() }
         state.openSettings = { [weak settings] in settings?.show() }
+        state.installHistoryUI(openSettings: { [weak settings] in settings?.show() })
 
         self.state = state
         self.panelController = panelController
@@ -114,7 +115,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
-        state.presentAtLaunch(openedAtLogin: Self.wasLaunchedAtLogin(), afterRestart: afterRestart)
+        // Opened again by the update helper, Wingsuit stays out of the way, as it does at login.
+        state.presentAtLaunch(openedAtLogin: Self.wasLaunchedAtLogin(), afterRestart: afterRestart,
+                              afterUpdate: state.updater.openedByHelper)
+        state.startUpdates()
     }
 
     private static func wasLaunchedAtLogin() -> Bool {

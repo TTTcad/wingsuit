@@ -1,0 +1,182 @@
+import Foundation
+
+/// When the “Hey Wingsuit” listener has speech recognition work on what the microphone hears:
+/// only while there is speech-like sound, which saves power.
+///
+/// Recognition starts as soon as there is, with the sound from just before first, so that the first
+/// word is not lost. It ends once there has been none for a while. Recognition that goes on and on
+/// starts over now and then, with that bit of sound from before again, so that what was being said
+/// at that moment is heard in full by the new one. While words are awaited after “Hey Wingsuit”,
+/// the gate is held: recognition then goes on, whatever the sound, until the listener lets it go.
+///
+/// Times are in seconds, on any clock that only goes forward.
+struct WakeGate: Equatable {
+    /// Recognition is given this much sound from before speech-like sound started, in seconds.
+    static let soundBefore = 1.5
+    /// Recognition ends once there has been no speech-like sound for this long.
+    static let quietBeforeEnding = 2.5
+    /// Recognition that has gone on for this long starts over.
+    static let longestRecognition = 30.0
+
+    enum Decision: Equatable {
+        case none
+        /// Start recognition: first the sound of the last `soundBefore` seconds, then what is heard from now on.
+        case start
+        /// End recognition: it has been quiet.
+        case end
+        /// Start a new recognition, as for `start`, and end the one going on.
+        case startOver
+    }
+
+    private(set) var activity = VoiceActivity()
+    /// When the recognition going on started; nil while there is none.
+    private(set) var recognizingSince: Double?
+    /// While held, recognition goes on however quiet it is and however long it lasts.
+    var isHeld = false
+    /// The recognition going on, or the last, started in the middle of what was being said, rather than where someone
+    /// began to talk: it started over, or the one before it was cut short while someone talked on. What it hears
+    /// first then begins nothing. Set with every `.start` and `.startOver`.
+    private(set) var startsMidway = false
+    /// The last recognition was cut short by the listener, rather than ending in the quiet or by itself.
+    private var lastWasCutShort = false
+
+    /// Speech-like sound less than this long before a recognition starts, in seconds, was part of the same talk: no pause came in between.
+    static let pauseBetweenTalks = ListeningTimings.stillTalking
+
+    var isRecognizing: Bool { recognizingSince != nil }
+    /// When speech-like sound was last heard; nil if it never was.
+    var lastSpeechAt: Double? { activity.lastSpeechAt }
+
+    /// Takes the level of one piece of the microphone's sound, in dBFS, heard at `time`.
+    mutating func hear(_ level: Double, at time: Double) -> Decision {
+        let speechBefore = activity.lastSpeechAt
+        let speechLike = activity.hear(level, at: time)
+        guard let since = recognizingSince else {
+            guard speechLike else { return .none }
+            recognizingSince = time
+            // After one that was cut short, someone may be talking on: then this one starts where they are.
+            startsMidway = lastWasCutShort && speechBefore.map { time - $0 < Self.pauseBetweenTalks } == true
+            lastWasCutShort = false
+            return .start
+        }
+        guard !isHeld else { return .none }
+        let lastSpeech = max(activity.lastSpeechAt ?? since, since)
+        if time - lastSpeech >= Self.quietBeforeEnding {
+            recognizingSince = nil
+            lastWasCutShort = false
+            return .end
+        }
+        if time - since >= Self.longestRecognition {
+            recognizingSince = time
+            startsMidway = true
+            return .startOver
+        }
+        return .none
+    }
+
+    /// Recognition was started for another reason: words were supplied without sound, as in the self-test.
+    mutating func recognitionStarted(at time: Double) {
+        recognizingSince = time
+        startsMidway = false
+        lastWasCutShort = false
+    }
+
+    /// Recognition has ended, by itself or because the listener ended it. The gate is let go.
+    /// `cutShort`: the listener ended it, or it broke down, perhaps while someone was talking.
+    mutating func recognitionEnded(cutShort: Bool = false) {
+        recognizingSince = nil
+        isHeld = false
+        lastWasCutShort = cutShort
+    }
+
+    /// Sound until `time` is passed over, such as Wingsuit's own sounds.
+    mutating func ignoreSound(until time: Double) {
+        activity.ignore(until: time)
+    }
+
+    /// Another microphone has taken over: the room's level is learnt anew.
+    mutating func forgetBackground() {
+        activity.forgetBackground()
+    }
+}
+
+/// When the “Hey Wingsuit” listener tries again by itself, having given up after failing again and again:
+/// what went wrong may have been put right meanwhile, such as speech recognition that was unavailable for a while.
+enum WakeRetry {
+    /// The first time, after this long, in seconds...
+    static let first = 300.0
+    /// ...then twice as long each time, up to this long.
+    static let longest = 1800.0
+
+    /// How long to wait before trying again, having given up `times` times before without hearing anything since.
+    static func delay(afterGivingUp times: Int, first: Double = WakeRetry.first) -> Double {
+        min(first * pow(2, Double(max(0, min(times, 30)))), max(longest, first))
+    }
+}
+
+/// Passes the microphone's sound from the audio thread to speech recognition, keeping the last
+/// moments of it so that recognition started late still hears them.
+///
+/// Every piece of sound is either kept, or kept and passed on, under one lock. So when sound starts
+/// going somewhere new, that place gets the sound kept until then and, after it, every piece that
+/// comes along: none twice, and none missing.
+final class SoundRelay<Piece>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recent: [(piece: Piece, seconds: Double)] = []
+    private var recentSeconds = 0.0
+    /// About this much sound is kept, in seconds: never less, unless less has come since it was forgotten.
+    let keeps: Double
+    private var destination: ((Piece) -> Void)?
+
+    init(keeping seconds: Double) {
+        keeps = seconds
+    }
+
+    /// One more piece of sound, `seconds` long; called from the audio thread.
+    func take(_ piece: Piece, seconds: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        destination?(piece)
+        recent.append((piece, seconds))
+        recentSeconds += seconds
+        while let oldest = recent.first, recentSeconds - oldest.seconds >= keeps {
+            recent.removeFirst()
+            recentSeconds -= oldest.seconds
+        }
+    }
+
+    /// From now on sound goes to `destination`: first the sound kept, then every piece that comes.
+    /// Nothing more goes where sound went before.
+    func send(to destination: @escaping (Piece) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        for (piece, _) in recent { destination(piece) }
+        self.destination = destination
+    }
+
+    /// Sound goes nowhere from now on; it is only kept.
+    func stopSending() {
+        lock.lock()
+        defer { lock.unlock() }
+        destination = nil
+    }
+
+    /// The sound kept so far is let go, so that recognition started next does not hear it; all of it, or all but
+    /// the last `seconds` of it at least.
+    func forgetRecent(keeping seconds: Double = 0) {
+        lock.lock()
+        defer { lock.unlock() }
+        while let oldest = recent.first, seconds <= 0 || recentSeconds - oldest.seconds >= seconds {
+            recent.removeFirst()
+            recentSeconds -= oldest.seconds
+        }
+        if recent.isEmpty { recentSeconds = 0 }
+    }
+
+    /// How much sound is kept now, in seconds.
+    var secondsKept: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return recentSeconds
+    }
+}

@@ -1,7 +1,8 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// The keyboard shortcut that summons the app: tap it to open the bar, hold it to talk.
+/// The keyboard shortcut that summons the app: press it once to talk, or twice to open the bar.
+/// With "Press once to talk" off, or while voice can't work, tap it to open the bar, and hold it to talk.
 struct HotKeyChoice: Equatable, Identifiable {
     /// How it is saved, e.g. "control-shift-space", or "keys-40-786432" for one the user recorded.
     let id: String
@@ -57,6 +58,14 @@ struct HotKeyChoice: Equatable, Identifiable {
     /// The key that goes with the modifiers.
     var key: KeyName { KeyName(keyCode: keyCode) }
 
+    /// Whether `other` is pressed with the same keys. The two shortcuts never share them: one
+    /// press would do two things.
+    func hasSameKeys(as other: HotKeyChoice?) -> Bool {
+        guard let other else { return false }
+        return keyCode == other.keyCode
+            && modifiers.intersection(SystemShortcut.relevantModifiers) == other.modifiers.intersection(SystemShortcut.relevantModifiers)
+    }
+
     /// The shortcut the way macOS writes it, e.g. "⌃⇧Space".
     var title: String { modifierKeys.map(\.symbol).joined() + key.symbol }
 
@@ -110,12 +119,12 @@ struct HotKeyChoice: Equatable, Identifiable {
     /// must not be one used for typing, or one that apps use for their own commands.
     func problem(systemShortcuts: [SystemShortcut] = SystemShortcut.enabled()) -> String? {
         if key.named == .escape {
-            return "Esc stops Claude, so it can't be the shortcut."
+            return "Esc stops Claude, so it can’t be the shortcut."
         }
         let strong = modifiers.intersection([.control, .option, .command])
         let freeStanding = key.isFunctionKey
         if strong.isEmpty, !freeStanding {
-            return "Add ⌃, ⌥ or ⌘ to it, so it doesn't get in the way of typing."
+            return "Add ⌃, ⌥ or ⌘ to it, so it doesn’t get in the way of typing."
         }
         if strong == [.command], !freeStanding, key.named != .space {
             return "Apps use \(title) for their own commands. Add ⌃ or ⌥ to it."
@@ -259,42 +268,124 @@ struct SystemShortcut: Equatable {
     }
 }
 
-/// Registers one system-wide shortcut and reports when it goes down and comes back up.
+extension HotKeyChoice {
+    /// For "Ask about selected text", in order of preference: the first one that macOS is not
+    /// using and that is not the main shortcut becomes the default.
+    static let selectionChoices: [HotKeyChoice] = [
+        HotKeyChoice(keyCode: 7, modifiers: [.control, .shift]),             // ⌃⇧X
+        HotKeyChoice(keyCode: 7, modifiers: [.control, .option]),            // ⌃⌥X
+        HotKeyChoice(keyCode: 14, modifiers: [.control, .shift]),            // ⌃⇧E
+        HotKeyChoice(keyCode: 7, modifiers: [.control, .option, .shift]),    // ⌃⌥⇧X
+    ]
+
+    /// The default shortcut for asking about selected text.
+    static func standardForSelection(besides main: HotKeyChoice,
+                                     systemShortcuts: [SystemShortcut] = SystemShortcut.enabled()) -> HotKeyChoice {
+        selectionChoices.first { !$0.hasSameKeys(as: main) && !$0.isUsedBySystem(systemShortcuts) }
+            ?? selectionChoices.first { !$0.hasSameKeys(as: main) } ?? selectionChoices[0]
+    }
+
+    /// How "Ask about selected text" is saved when it is switched off.
+    static let offID = "off"
+}
+
+/// Registers the app's system-wide shortcuts: the main one, which reports when it goes down and
+/// comes back up, and the one that asks about selected text. One handler serves both; each has
+/// a number of its own, which no other `HotKeyCenter` uses.
 @MainActor
 final class HotKeyCenter {
+    enum Slot: CaseIterable {
+        case main, selection
+    }
+
     var onPressed: (() -> Void)?
     var onReleased: (() -> Void)?
+    /// The shortcut that asks about selected text was pressed.
+    var onSelectionPressed: (() -> Void)?
 
-    private var hotKeyRef: EventHotKeyRef?
-    private var handlerRef: EventHandlerRef?
-    private(set) var registered: HotKeyChoice?
+    // Also read when the center goes away.
+    nonisolated(unsafe) private var references: [Slot: EventHotKeyRef] = [:]
+    nonisolated(unsafe) private var handlerRef: EventHandlerRef?
+    private(set) var registeredChoices: [Slot: HotKeyChoice] = [:]
+    /// The main shortcut.
+    var registered: HotKeyChoice? { registeredChoices[.main] }
 
     private static let signature: OSType = 0x574E_4753    // "WNGS"
+    private static var nextNumber: UInt32 = 0
+    /// Carbon's number for each slot, different in every `HotKeyCenter`.
+    let numbers: [Slot: UInt32]
+
+    init() {
+        Self.nextNumber += 2
+        numbers = [.main: Self.nextNumber - 1, .selection: Self.nextNumber]
+    }
+
+    deinit {
+        // A handler left behind would be handed this center after it is gone.
+        for reference in references.values { UnregisterEventHotKey(reference) }
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+    }
 
     /// Returns false if macOS refused the shortcut.
     @discardableResult
     func register(_ choice: HotKeyChoice) -> Bool {
-        unregister()
+        register(choice, for: .main)
+    }
+
+    /// Puts `choice` in a slot, in place of what was there. Returns false if macOS refused it.
+    @discardableResult
+    func register(_ choice: HotKeyChoice, for slot: Slot) -> Bool {
+        unregister(slot)
         installHandlerIfNeeded()
 
         var reference: EventHotKeyRef?
-        let identifier = EventHotKeyID(signature: Self.signature, id: 1)
+        let identifier = EventHotKeyID(signature: Self.signature, id: numbers[slot] ?? 0)
         let status = RegisterEventHotKey(choice.keyCode, choice.carbonModifiers, identifier,
                                          GetApplicationEventTarget(), 0, &reference)
+        let what = slot == .main ? "Shortcut" : "Shortcut for selected text"
         guard status == noErr, let reference else {
-            Log.write("Shortcut \(choice.title) could not be registered (\(status))")
+            Log.write("\(what) \(choice.title) could not be registered (\(status))")
             return false
         }
-        hotKeyRef = reference
-        registered = choice
-        Log.write("Shortcut registered: \(choice.title)")
+        references[slot] = reference
+        registeredChoices[slot] = choice
+        Log.write("\(what) registered: \(choice.title)")
         return true
     }
 
+    /// Gives back the main shortcut.
     func unregister() {
-        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
-        hotKeyRef = nil
-        registered = nil
+        unregister(.main)
+    }
+
+    func unregister(_ slot: Slot) {
+        if let reference = references[slot] { UnregisterEventHotKey(reference) }
+        references[slot] = nil
+        registeredChoices[slot] = nil
+    }
+
+    func unregisterAll() {
+        for slot in Slot.allCases { unregister(slot) }
+    }
+
+    /// Gives back every shortcut and stops listening, for a center that is no longer needed.
+    func invalidate() {
+        unregisterAll()
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+        handlerRef = nil
+    }
+
+    /// Passes a press or release on to whoever wants it. Returns false if the number is not one of this center's.
+    @discardableResult
+    func dispatch(number: UInt32, pressed: Bool) -> Bool {
+        guard let slot = numbers.first(where: { $0.value == number })?.key else { return false }
+        switch (slot, pressed) {
+        case (.main, true): onPressed?()
+        case (.main, false): onReleased?()
+        case (.selection, true): onSelectionPressed?()
+        case (.selection, false): break
+        }
+        return true
     }
 
     private func installHandlerIfNeeded() {
@@ -314,16 +405,17 @@ final class HotKeyCenter {
                 return OSStatus(eventNotHandledErr)
             }
             let kind = GetEventKind(event)
-            let center = Unmanaged<HotKeyCenter>.fromOpaque(context).takeUnretainedValue()
-            // Carbon delivers these on the main thread, from the main run loop.
-            MainActor.assumeIsolated {
-                if kind == UInt32(kEventHotKeyPressed) {
-                    center.onPressed?()
-                } else if kind == UInt32(kEventHotKeyReleased) {
-                    center.onReleased?()
-                }
+            guard kind == UInt32(kEventHotKeyPressed) || kind == UInt32(kEventHotKeyReleased) else {
+                return OSStatus(eventNotHandledErr)
             }
-            return noErr
+            let center = Unmanaged<HotKeyCenter>.fromOpaque(context).takeUnretainedValue()
+            let number = identifier.id
+            // Carbon delivers these on the main thread, from the main run loop.
+            let handled = MainActor.assumeIsolated {
+                center.dispatch(number: number, pressed: kind == UInt32(kEventHotKeyPressed))
+            }
+            // Another center's shortcut: it has a handler of its own.
+            return handled ? noErr : OSStatus(eventNotHandledErr)
         }, eventTypes.count, &eventTypes, context, &handlerRef)
         if status != noErr {
             Log.write("Shortcut handler could not be installed (\(status))")

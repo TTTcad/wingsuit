@@ -8,8 +8,14 @@ import AppKit
 @MainActor
 enum ActiveApp {
     /// Makes the app the user was in the active one again. Does nothing if it already is.
-    static func giveBack() {
-        guard NSRunningApplication.current.isActive, let app = previous else { return }
+    /// `preferring`: an app to give it to rather than the one before, such as the app where text to type over is selected.
+    static func giveBack(preferring processID: pid_t? = nil) {
+        guard NSRunningApplication.current.isActive else { return }
+        var preferred: NSRunningApplication?
+        if let processID, processID != getpid(), let app = NSRunningApplication(processIdentifier: processID), !app.isTerminated {
+            preferred = app
+        }
+        guard let app = preferred ?? previous else { return }
         NSApp.yieldActivation(to: app)
         app.activate(from: .current, options: [])
     }

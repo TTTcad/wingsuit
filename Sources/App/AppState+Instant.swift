@@ -58,7 +58,9 @@ extension AppState {
     }
 
     func instantContext(spoken: Bool) -> InstantContext {
-        instant.context(InstantLanguage(identifier: spoken && voiceLanguage != .system ? voiceLanguage.identifier : Self.userLanguage))
+        var context = instant.context(InstantLanguage(identifier: spoken && voiceLanguage != .system ? voiceLanguage.identifier : Self.userLanguage))
+        context.isSpoken = spoken
+        return context
     }
 
     /// Whether something is attached in the chat that would go with a request.

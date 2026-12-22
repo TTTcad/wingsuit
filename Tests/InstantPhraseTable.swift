@@ -966,6 +966,21 @@ enum InstantPhraseTable {
     1 000 gigaoctets, c’est 1 téraoctet. <- 1000 go en to
     """#
 
+    /// Understood only when it was said, as recognition writes short commands wrong at times.
+    static let misheard = #"""
+    media pauseIfPlaying <- cause | Cause. | cause!
+    sound mute <- nude | Nude. | muted | Muted.
+    page newTab <- open the new tab | Open the new tab. | open a new time | Open the new time.
+    """#
+
+    /// For Claude, also when it was said: what begins like those, or has them in it.
+    static let notMisheard = #"""
+    Cause? | cause I said so | because | 'cause it is late | the cause | root cause | cause of death | cause and effect | causes | play cause
+    nudes | a nude painting | the nude | nude lipstick | is it muted | muted colors | why is it muted | he muted me | unmuted
+    open the new tab page | open the new tabs | is the new tab open | open a new time zone | open the new times | a new time
+    open the time | for | fall | call | paws | meet | moot | news
+    """#
+
     /// For Claude: near misses, things only Claude can do, and words that are no request at all.
     static let forClaude = #"""
     open the letter from Anna | play chess for me | close the deal email | what time is my meeting | open the message | last tab

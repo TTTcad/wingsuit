@@ -252,6 +252,7 @@ enum InstantMediaRules {
             if somethingPlays { return .press(.playPause) }
             // Something else makes sound, such as a game: the key wouldn't stop that.
             return playing.isEmpty ? .nothingPlaying : .forClaude
+        case .pauseIfPlaying: return somethingPlays ? .press(.playPause) : .forClaude
         case .next, .previous:
             guard somethingPlays || isPaused || scene.playerIsOpen else { return .forClaude }
             return .press(media == .next ? .next : .previous)

@@ -412,7 +412,7 @@ final class InstantRunner {
         switch InstantMediaRules.step(for: media, in: scene) {
         case .press(let key):
             guard hands.press(key) else { return .failed(.other) }
-            pausedAt = media == .pause ? Self.clock() : nil
+            pausedAt = [.pause, .pauseIfPlaying].contains(media) ? Self.clock() : nil
             return .done(.none)
         case .nothingToDo: return .done(.none)
         case .nothingPlaying: return .failed(.nothingPlaying)

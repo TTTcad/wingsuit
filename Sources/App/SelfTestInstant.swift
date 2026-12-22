@@ -467,6 +467,17 @@ extension SelfTest {
         check("“Mute the…” waits for more words", state.voiceState == .listening && hands.done.isEmpty, otherwise: "\(state.voiceState), \(hands.done)")
         speech.rehearse(hearing: "Mute the sound")
         check("and goes with them", await waitUntil(1.5) { hands.done == ["mute"] && state.voiceState == .off }, "\(hands.done)")
+        // Recognition may write “pause” as “cause”. While music plays, and Claude has just said nothing, that is what was meant.
+        state.startNewConversation()
+        state.hidePanel()
+        hands.forget()
+        hands.playing = ["com.apple.Music"]
+        press()
+        _ = await listening()
+        speech.rehearse(hearing: "Cause.")
+        check("“cause”, as recognition may write it, pauses the music", await waitUntil(2.5) { hands.done == ["media key playPause"] && state.voiceState == .off },
+              "\(hands.done), \(state.voiceState)")
+        hands.playing = []
         // Every beginning of what is said is read on the way: this one ended Wingsuit once.
         press()
         _ = await listening()

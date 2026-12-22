@@ -9,6 +9,8 @@ struct InstantContext {
     var language = InstantLanguage.english
     /// How the user's Mac writes numbers and dates in each language.
     var locale: (InstantLanguage) -> Locale = { Locale(identifier: $0 == .french ? "fr_FR" : "en_US") }
+    /// The words were said rather than typed, and recognition may have written a short command wrong: see `InstantMisheard`.
+    var isSpoken = false
 
     func numbers(_ language: InstantLanguage) -> InstantNumberFormat {
         InstantNumberFormat(locale: locale(language), language: language)
@@ -29,7 +31,10 @@ enum InstantParser {
             return InstantRequest(commands: [.wingsuit(.stop)], language: context.language)
         }
         let reading = InstantReading(text: text, words: words, context: context)
-        return reading.request()
+        if let request = reading.request() { return request }
+        guard context.isSpoken, context.language == .english, let meant = InstantMisheard.command(for: text, words.map(\.key)) else { return nil }
+        // What it is written as could go on: “cause I said so”.
+        return InstantRequest(commands: [meant], language: .english, mayGoOn: true, isGuess: true)
     }
 
     /// Gets the tables ready, so that the first request doesn't wait for them. Any thread will do.

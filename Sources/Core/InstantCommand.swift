@@ -102,6 +102,8 @@ enum InstantMedia: String, Equatable {
     case playVideo
     /// “Next” and “skip” on their own: the next song while music plays, and otherwise anything, such as the next page.
     case nextIfPlaying, previousIfPlaying
+    /// “Cause”, as recognition may write “pause”: with nothing to pause, it is something else (`InstantMisheard`).
+    case pauseIfPlaying
 }
 
 enum InstantDisplay: Equatable {
@@ -225,6 +227,8 @@ struct InstantRequest: Equatable {
     var namesNothing = false
     /// “Remind me in 20 minutes”: of what is most likely still to come.
     var leavesOutWhat = false
+    /// Recognition wrote something else, and this is most likely what was said (`InstantMisheard`).
+    var isGuess = false
 }
 
 // MARK: - Rules
@@ -380,6 +384,8 @@ enum InstantRules {
 
     static func allows(_ request: InstantRequest, in situation: Situation) -> Bool {
         if request.pointsBack, situation.claudeJustReplied { return false }
+        // “Cause” may be about what Claude is doing, has asked or has just said. With none of that, it is most likely “pause”.
+        if request.isGuess, situation.isWorking || situation.isWaitingForUser || situation.claudeAsked || situation.claudeJustReplied { return false }
         // “Undo that”, with Dark Mode just turned on: ⌘Z would take back the last words the user typed. Claude knows what was done.
         if request.pointsBack, situation.undoKeyIsForSomethingElse, request.commands.contains(.page(.undo)) { return false }
         // Nobody asks for the chat that is there already.

@@ -139,7 +139,7 @@ enum InstantWording {
         case .media(let media):
             switch media {
             case .play, .playVideo: return say("Playing.", "Lecture en cours.")
-            case .pause: return say("Paused.", "En pause.")
+            case .pause, .pauseIfPlaying: return say("Paused.", "En pause.")
             case .next, .nextIfPlaying: return say("Next track.", "Piste suivante.")
             case .previous, .previousIfPlaying: return say("Previous track.", "Piste précédente.")
             }

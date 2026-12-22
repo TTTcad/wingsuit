@@ -70,6 +70,29 @@ private func testInstantPhrases() {
             }
         }
     }
+    // What recognition writes wrong counts only when it was said, in English, and nothing else changes with that.
+    var spoken = InstantTestMac.context(), spokenInFrench = InstantTestMac.context(language: .french)
+    (spoken.isSpoken, spokenInFrench.isSpoken) = (true, true)
+    for (phrase, expected) in instantPhrases(InstantPhraseTable.misheard) {
+        let request = InstantParser.parse(phrase, knowing: spoken)
+        expectEqual(request?.commands.map { InstantTestMac.brief($0, .english) }.joined(separator: " + "), expected, "“\(phrase)”, said")
+        expect(request?.isGuess == true && request?.mayGoOn == true && request?.language == .english, "“\(phrase)” is a guess")
+        expect(InstantParser.parse(phrase, knowing: InstantTestMac.context()) == nil, "“\(phrase)”, typed, is for Claude")
+        expect(InstantParser.parse(phrase, knowing: spokenInFrench) == nil, "“\(phrase)”, said in French, is for Claude")
+    }
+    for line in InstantPhraseTable.notMisheard.split(separator: "\n") {
+        for phrase in line.trimmingCharacters(in: .whitespaces).components(separatedBy: " | ") {
+            expect(InstantParser.parse(phrase, knowing: spoken) == nil, "“\(phrase)”, said, is for Claude")
+        }
+    }
+    for (phrase, _) in instantPhrases(InstantPhraseTable.english) {
+        expectEqual(InstantParser.parse(phrase, knowing: spoken), InstantParser.parse(phrase, knowing: InstantTestMac.context()), "“\(phrase)”, said or typed")
+    }
+    for line in InstantPhraseTable.forClaude.split(separator: "\n") {
+        for phrase in line.trimmingCharacters(in: .whitespaces).components(separatedBy: " | ") {
+            expect(InstantParser.parse(phrase, knowing: spoken) == nil, "“\(phrase)”, said, is for Claude")
+        }
+    }
     // One word that is another one in the other language.
     for (word, isIn) in [("copies", InstantLanguage.french), ("passes", .french), ("lecture", .french), ("coupe", .french), ("resume", .english)] {
         for language in [InstantLanguage.english, .french] {
@@ -692,6 +715,14 @@ private func testInstantRules() {
     expect(!InstantRules.allows([volume, open], in: Situation(isWorking: true))
            && InstantRules.allows([volume, open], in: Situation()) && !InstantRules.allows([], in: Situation()))
 
+    // What recognition most likely wrote wrong is a guess: never while Claude has anything to do with it.
+    let guess = InstantRequest(commands: [.media(.pauseIfPlaying)], language: .english, mayGoOn: true, isGuess: true)
+    expect(InstantRules.allows(guess, in: Situation()))
+    for situation in [Situation(isWorking: true), Situation(isWaitingForUser: true), Situation(claudeAsked: true), Situation(claudeJustReplied: true),
+                      Situation(mode: .answer), Situation(hasAttachments: true)] {
+        expect(!InstantRules.allows(guess, in: situation), "“cause” is for Claude: \(situation)")
+    }
+
     // What the history keeps.
     for command in [volume, .media(.next), .brightness(.to(5)), .page(.scrollDown(.normal)), .page(.nextTab), stop, settings, .page(.copy), .page(.paste), .page(.undo),
                     .page(.back), .page(.refresh), .page(.newTab), .page(.closeTab), .window(.place(.leftHalf)), .window(.minimize)] {
@@ -735,6 +766,10 @@ private func testInstantQuiet() {
                  "start a new conversation"] {
         expect(quiet(text) < 2 && !goesAtOnce(text), "“\(text)” may go on: \(quiet(text)) s")
     }
+
+    // “Cause” may go on with “I said so”.
+    let guess = InstantRequest(commands: [.sound(.mute)], language: .english, mayGoOn: true, isGuess: true)
+    expect(InstantQuiet.seconds(for: guess, words: 1) >= 1.1 && !InstantQuiet.goesAtOnce(guess, words: 1) && !InstantQuiet.goesAtOnce(guess, words: 4))
 
     // Someone who is heard talking is not done yet, but a television can't hold it back for ever.
     func end(_ lastVoice: Double?, voicedSince: Double? = nil, now: Double = 10.2) -> Double {
@@ -899,6 +934,10 @@ private func testInstantMedia() {
     expectEqual(step(.next, music), .press(.next))
     expectEqual(step(.previous, video), .press(.previous))
     expectEqual(step(.next, quiet), .forClaude)
+    // “Cause” is “pause” only while there is something to pause.
+    expectEqual(step(.pauseIfPlaying, music), .press(.playPause))
+    expectEqual(step(.pauseIfPlaying, safariVideo), .press(.playPause))
+    for scene in [quiet, open, game, Scene(playing: ["com.apple.Music"], playerIsOpen: true, pausedAgo: 1)] { expectEqual(step(.pauseIfPlaying, scene), .forClaude) }
     // “Next” alone is about the music only while it plays, and not in front of a slide show or a web page.
     expectEqual(step(.nextIfPlaying, music), .press(.next))
     expectEqual(step(.previousIfPlaying, music), .press(.previous))

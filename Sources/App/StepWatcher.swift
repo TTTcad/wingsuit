@@ -295,75 +295,29 @@ enum StepPictures {
     }
 }
 
-/// A second Claude Code that answers one question at a time: has the step been
-/// done? A fresh one answers each time, so nothing piles up in it, and the next
-/// one is started ahead of time, so the answer comes quickly.
+/// Asks a second Claude Code, with no tools at all, whether a step has been done.
 @MainActor
 final class StepChecker {
-    static let timeLimit = 45.0
+    private let checker = QuickChecker(systemPrompt: Prompts.stepCheckSystem, what: "step")
 
     /// Where Claude Code is, or nil if it is not installed.
-    var cliPath: () -> String? = { nil }
+    var cliPath: () -> String? {
+        get { checker.cliPath }
+        set { checker.cliPath = newValue }
+    }
     /// The model the user chose, used should the quick one not be offered.
-    var chosenModel: () -> String = { AutoModels.fallback.full }
-
-    private(set) var model = ClaudeLaunch.checkerModel
-    private var spare: ClaudeSession?
-    private var spareModel = ""
-    private var active: ClaudeSession?
-    private var answer: CheckedContinuation<StepCheckAnswer, Never>?
-    private var reply = ""
-    private var serial = 0
+    var chosenModel: () -> String {
+        get { checker.chosenModel }
+        set { checker.chosenModel = newValue }
+    }
+    var model: String { checker.model }
 
     /// Starts the next checker, so it is ready when it is needed.
     func prepare() {
-        if spare != nil, spareModel != model { dropSpare() }
-        guard spare == nil else { return }
-        spare = launch()
-        spareModel = model
-    }
-
-    private func launch() -> ClaudeSession? {
-        guard let path = cliPath() else { return nil }
-        let session = ClaudeSession()
-        do {
-            try session.startChecker(executable: path, model: model, workingDirectory: AppPaths.sessionDirectory)
-        } catch {
-            Log.write("The step checker could not start: \(error)")
-            return nil
-        }
-        session.onExit = { [weak self, weak session] _ in
-            // It ended while it was waiting to be used.
-            guard let self, let session, self.spare === session else { return }
-            self.spare = nil
-        }
-        return session
-    }
-
-    private func dropSpare() {
-        guard let spare else { return }
-        self.spare = nil
-        spare.onExit = nil
-        Task { await spare.stop() }
+        checker.prepare()
     }
 
     func check(_ step: WatchedStep, before: Screenshot?, now: Screenshot) async -> StepCheckAnswer {
-        finish(.failed("A newer check took its place."))
-        if spare != nil, spareModel != model { dropSpare() }
-        guard let session = spare ?? launch() else { return .failed("Claude Code isn't available.") }
-        spare = nil
-        active = session
-        serial += 1
-        let current = serial
-        reply = ""
-        session.onEvent = { [weak self] event in self?.handle(event, serial: current) }
-        session.onExit = { [weak self] exit in
-            guard let self, current == self.serial else { return }
-            self.useChosenModelIfRefused(exit.errorOutput)
-            let reason = exit.errorOutput.isEmpty ? "The checker ended before it answered." : exit.errorOutput
-            self.finish(.failed(reason), serial: current)
-        }
-
         var images: [Data] = []
         if let before {
             let origin = Displays.bounds(step.displayID).origin
@@ -371,96 +325,28 @@ final class StepChecker {
                 images.append(data)
             }
         }
-        guard let picture = now.jpegData() else {
-            finish(.failed("The screenshot could not be prepared."), serial: current)
-            return .failed("The screenshot could not be prepared.")
-        }
+        guard let picture = now.jpegData() else { return .failed("The screenshot could not be prepared.") }
         images.append(picture)
         let text = Prompts.stepCheckMessage(instructions: step.instructions, labels: step.labels, hasBefore: images.count == 2)
-        do {
-            try session.send(ClaudeStream.userMessageLine(text, jpegImages: images))
-        } catch {
-            finish(.failed("The checker could not be asked."), serial: current)
-            return .failed("The checker could not be asked.")
-        }
-        Task { [weak self] in
-            await snooze(Self.timeLimit)
-            self?.finish(.failed("The check took too long."), serial: current)
-        }
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if self.serial == current, self.active === session {
-                    self.answer = continuation
-                } else {
-                    continuation.resume(returning: .failed("Stopped."))
-                }
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.finish(.failed("Stopped."), serial: current) }
-        }
-    }
-
-    private func handle(_ event: ClaudeEvent, serial current: Int) {
-        guard current == serial else { return }
-        switch event {
-        case .assistantText(let text):
-            reply += text
-        case .turnFinished(let result):
-            if result.isError {
-                useChosenModelIfRefused(result.text, terminalReason: result.terminalReason)
-                finish(.failed(result.text), serial: current)
-                return
-            }
-            let text = result.text.isEmpty ? reply : result.text
+        switch await checker.ask(text, jpegImages: images) {
+        case .failed(let reason, _):
+            return .failed(reason)
+        case .answer(let text):
             switch Prompts.stepCheckVerdict(text) {
-            case true?: finish(.done, serial: current)
-            case false?: finish(.waiting, serial: current)
-            case nil: finish(.failed("An answer that is neither DONE nor WAITING: \(text.prefix(80))"), serial: current)
+            case true?: return .done
+            case false?: return .waiting
+            case nil: return .failed("An answer that is neither DONE nor WAITING: \(text.prefix(80))")
             }
-        default:
-            break
         }
-    }
-
-    /// The quick model may not be offered to everyone: then the one the user chose is used from now on.
-    private func useChosenModelIfRefused(_ error: String, terminalReason: String? = nil) {
-        let fallback = chosenModel()
-        guard model != fallback, !error.isEmpty,
-              ClaudeFailure.classify(error, terminalReason: terminalReason).kind == .model else { return }
-        Log.write("Step checks with \(model) failed; using \(fallback) from now on")
-        model = fallback
-    }
-
-    /// `serial` nil: whatever check is going on.
-    private func finish(_ result: StepCheckAnswer, serial current: Int? = nil) {
-        if let current, current != serial { return }
-        let continuation = answer
-        answer = nil
-        if let session = active {
-            active = nil
-            session.onEvent = nil
-            session.onExit = nil
-            Task { await session.stop() }
-        }
-        continuation?.resume(returning: result)
     }
 
     /// Ends the check going on, if any, and the one waiting to be used.
     func stop() {
-        serial += 1
-        finish(.failed("Stopped."))
-        dropSpare()
+        checker.stop()
     }
 
     /// When the app quits: nothing is waited for.
     func stopNow() {
-        serial += 1
-        let continuation = answer
-        answer = nil
-        continuation?.resume(returning: .failed("Wingsuit quit."))
-        active?.stopNow()
-        spare?.stopNow()
-        active = nil
-        spare = nil
+        checker.stopNow()
     }
 }

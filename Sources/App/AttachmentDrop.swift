@@ -102,6 +102,12 @@ final class ComposerFieldEditor: NSTextView {
     /// The drag going on is one for attaching.
     private var dragIsForAttaching = false
 
+    /// A click in the text field counts while the chat has the keyboard already, too: see `ComposerTextField`.
+    override func mouseDown(with event: NSEvent) {
+        if !InputController.isClaudes(event) { (window as? FloatingPanel)?.onKeyboardWanted() }
+        super.mouseDown(with: event)
+    }
+
     override func paste(_ sender: Any?) {
         guard let receiver = dropHandling.receiver else { return super.paste(sender) }
         guard let pasteboard = receiver.pasteboardForPasting else { return }

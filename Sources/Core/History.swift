@@ -107,6 +107,8 @@ struct HistoryEntry: Equatable, Identifiable {
     var date: Date
     /// The request in the user's words, typed or spoken.
     var text: String
+    /// What the user added to it while Claude was working on it, in order.
+    var additions: [String]
     /// The mode it was made in, as `AssistMode.rawValue`. Kept as text, so a mode added later reads back.
     var mode: String
     /// The model's name, such as "Sonnet 5.5".
@@ -126,13 +128,17 @@ struct HistoryEntry: Equatable, Identifiable {
     /// What kinds of things were attached to it, and how many of each. Nil if not known, as for
     /// a request kept before the history said.
     var attached: AttachedKinds?
+    /// Wingsuit did it itself, at once, without asking Claude: the reply is Wingsuit's own.
+    var instant: Bool
 
     init(id: UUID = UUID(), date: Date, text: String, mode: String, model: String = "",
          outcome: RequestOutcome = .done, reply: String = "", actions: [HistoryAction] = [], moreActions: Int = 0,
-         spoken: Bool = false, attachments: Int = 0, origin: WordsOrigin = .user, attached: AttachedKinds? = nil) {
+         spoken: Bool = false, attachments: Int = 0, origin: WordsOrigin = .user, attached: AttachedKinds? = nil,
+         additions: [String] = [], instant: Bool = false) {
         self.id = id
         self.date = date
         self.text = text
+        self.additions = additions
         self.mode = mode
         self.model = model
         self.outcome = outcome
@@ -143,11 +149,16 @@ struct HistoryEntry: Equatable, Identifiable {
         self.attachments = attachments
         self.origin = origin
         self.attached = attached ?? (attachments > 0 ? nil : AttachedKinds())
+        self.instant = instant
     }
+
+    /// All of the request: its words, and what the user added while Claude was working on it, each on a line of its own.
+    /// This is what is done again or saved, so that a correction made along the way counts from the start.
+    var wholeText: String { ([text] + additions).joined(separator: "\n") }
 
     /// What "Do Again" comes to for it. `selectionShortcut`: the shortcut for selected text, if it is on.
     func redoPlan(selectionShortcut: String?) -> RedoPlan {
-        RedoPlan.forRequest(text: text, origin: origin, attached: attached, attachments: attachments,
+        RedoPlan.forRequest(text: wholeText, origin: origin, attached: attached, attachments: attachments,
                             selectionShortcut: selectionShortcut)
     }
 
@@ -157,7 +168,7 @@ struct HistoryEntry: Equatable, Identifiable {
 
 extension HistoryEntry: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, date, text, mode, model, outcome, reply, actions, moreActions, spoken, attachments, origin, attached
+        case id, date, text, additions, mode, model, outcome, reply, actions, moreActions, spoken, attachments, origin, attached, instant
     }
 
     /// Forgiving: only the words and the date must be there. Anything else that is
@@ -167,6 +178,7 @@ extension HistoryEntry: Codable {
         text = try container.decode(String.self, forKey: .text)
         date = try container.decode(Date.self, forKey: .date)
         id = ((try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? nil) ?? UUID()
+        additions = (((try? container.decodeIfPresent([Lenient<String>].self, forKey: .additions)) ?? nil) ?? []).compactMap(\.value)
         mode = ((try? container.decodeIfPresent(String.self, forKey: .mode)) ?? nil) ?? ""
         model = ((try? container.decodeIfPresent(String.self, forKey: .model)) ?? nil) ?? ""
         outcome = ((try? container.decodeIfPresent(RequestOutcome.self, forKey: .outcome)) ?? nil) ?? .done
@@ -181,6 +193,7 @@ extension HistoryEntry: Codable {
         // Kept before the history said where the words came from: Wingsuit's own are known by their wording.
         let origin = (try? container.decodeIfPresent(String.self, forKey: .origin)) ?? nil
         self.origin = origin.map(WordsOrigin.init(stored:)) ?? WordsOrigin.inferred(text: text, attachments: attachments)
+        instant = ((try? container.decodeIfPresent(Bool.self, forKey: .instant)) ?? nil) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -188,6 +201,7 @@ extension HistoryEntry: Codable {
         try container.encode(id, forKey: .id)
         try container.encode(date, forKey: .date)
         try container.encode(text, forKey: .text)
+        if !additions.isEmpty { try container.encode(additions, forKey: .additions) }
         try container.encode(mode, forKey: .mode)
         try container.encode(model, forKey: .model)
         try container.encode(outcome, forKey: .outcome)
@@ -198,6 +212,7 @@ extension HistoryEntry: Codable {
         if attachments > 0 { try container.encode(attachments, forKey: .attachments) }
         try container.encode(origin.storedValue, forKey: .origin)
         if let attached, !attached.isEmpty { try container.encode(attached, forKey: .attached) }
+        if instant { try container.encode(instant, forKey: .instant) }
     }
 }
 
@@ -210,26 +225,37 @@ struct Lenient<Value: Decodable>: Decodable {
     }
 }
 
-/// The requests kept, newest first, at most `limit` of them.
+/// The requests kept, newest first: at most `limit` that went to Claude, and at most `instantLimit` that were done instantly.
+/// Those are made many times a day, and never push out the others.
 struct HistoryLog: Equatable {
     static let limit = 300
+    static let instantLimit = 100
 
     private(set) var entries: [HistoryEntry] = []
 
     init(entries: [HistoryEntry] = []) {
         var seen = Set<UUID>()
-        self.entries = Array(entries.filter { seen.insert($0.id).inserted }.prefix(Self.limit))
+        self.entries = Self.withinLimits(entries.filter { seen.insert($0.id).inserted })
+    }
+
+    /// `entries` without the oldest ones there is no room for.
+    private static func withinLimits(_ entries: [HistoryEntry]) -> [HistoryEntry] {
+        guard entries.count > instantLimit else { return entries }
+        var room = limit, instantRoom = instantLimit
+        return entries.filter { entry in
+            if entry.instant { instantRoom -= 1 } else { room -= 1 }
+            return entry.instant ? instantRoom >= 0 : room >= 0
+        }
     }
 
     /// Adds a request at the top, or puts it in place of the one with the same id.
-    /// The oldest go once there are more than `limit`.
+    /// The oldest of its kind goes once there are too many.
     mutating func record(_ entry: HistoryEntry) {
         if let index = entries.firstIndex(where: { $0.id == entry.id }) {
             entries[index] = entry
             return
         }
-        entries.insert(entry, at: 0)
-        if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
+        entries = Self.withinLimits([entry] + entries)
     }
 
     /// Changes a request that is still kept. Returns false if it is not.
@@ -260,7 +286,7 @@ struct HistoryLog: Equatable {
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return entries }
         return entries.filter { entry in
-            let haystack = ([entry.text, entry.reply] + entry.actions.map(\.text)).joined(separator: "\n")
+            let haystack = ([entry.wholeText, entry.reply] + entry.actions.map(\.text)).joined(separator: "\n")
             return words.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
         }
     }
@@ -381,6 +407,15 @@ struct HistoryDraft: Equatable {
     /// A list of actions (do_actions) has a line for each action in it but waits, which also
     /// says which action of the list it is.
     private var running: [String: [RunningLine]] = [:]
+    /// What each line is about, by its place, and what Claude has typed so far. Neither is kept: they only see to it
+    /// that no line gives away what was typed, whichever comes first.
+    private var about: [Int: Said] = [:]
+    private var typed: [String] = []
+
+    private struct Said: Equatable {
+        var toolName: String
+        var input: JSONValue
+    }
 
     private struct RunningLine: Equatable {
         var index: Int
@@ -398,18 +433,45 @@ struct HistoryDraft: Equatable {
         self.entry = entry
     }
 
+    /// The user added something while Claude was working on it. `attached`: what went with it.
+    mutating func added(_ text: String, attached: AttachedKinds = AttachedKinds()) {
+        entry.additions.append(text)
+        guard !attached.isEmpty else { return }
+        // Kept with how many of what kind the request had, unless that is not known.
+        entry.attached = entry.attached.map { $0.adding(attached) }
+        entry.attachments += attached.total
+    }
+
     mutating func actionStarted(id: String, toolName: String, input: JSONValue) {
         if ToolName(rawValue: ActionDescriber.shortName(toolName)) == .doActions {
             // One line for each action of the list, as if each had been done by itself.
             guard let steps = try? ActionBatch.steps(from: input) else { return }
             for (number, step) in steps.enumerated() {
-                guard let line = HistoryWording.line(toolName: step.tool.rawValue, input: step.arguments) else { continue }
-                add(HistoryAction(text: line.text, symbol: line.symbol, state: .done), id: id, step: number)
+                addLine(toolName: step.tool.rawValue, input: step.arguments, id: id, step: number)
             }
             return
         }
-        guard let line = HistoryWording.line(toolName: toolName, input: input) else { return }
-        add(HistoryAction(text: line.text, symbol: line.symbol, state: .done), id: id)
+        addLine(toolName: toolName, input: input, id: id)
+    }
+
+    /// One action's line.
+    private mutating func addLine(toolName: String, input: JSONValue, id: String, step: Int? = nil) {
+        if let text = HistoryWording.typedText(toolName: toolName, input: input) { claudeTyped(text) }
+        guard let line = HistoryWording.wholeLine(toolName: toolName, input: input, typed: typed) else { return }
+        let index = entry.actions.count
+        add(HistoryAction(text: line.text, symbol: line.symbol, state: .done), id: id, step: step)
+        // Not once there are too many to be listed.
+        if entry.actions.count > index { about[index] = Said(toolName: toolName, input: input) }
+    }
+
+    /// Claude has typed something in this request. Its own words for an action could say what that was, in the same
+    /// words or in others: from now on none are kept, and the lines so far are worded without them.
+    private mutating func claudeTyped(_ text: String) {
+        typed.append(text)
+        for (index, said) in about {
+            guard let line = HistoryWording.wholeLine(toolName: said.toolName, input: said.input, typed: typed) else { continue }
+            entry.actions[index].text = line.text
+        }
     }
 
     /// `progress`: for a list of actions, how far it got. Without it, each of its actions
@@ -470,8 +532,12 @@ enum HistoryWording {
     /// Nil for tools that are not worth a line: looking at the screen, waiting, clearing circles,
     /// what Claude remembers or forgets; and for a list of actions, whose actions have a line
     /// each (see `HistoryDraft.actionStarted`). Typed text is never part of it, only how long it was.
-    static func line(toolName: String, input: JSONValue) -> (text: String, symbol: String)? {
+    /// `typed`: what Claude has typed in the same request. No words of its own are in the line then, nor a menu item
+    /// whose title has a word of it.
+    static func line(toolName: String, input: JSONValue, typed: [String] = []) -> (text: String, symbol: String)? {
         let arguments = ToolArguments(input)
+        // Claude Code's own search. What it searched for is never kept.
+        if toolName == WebLookup.toolName { return (WebLookup.historyLine, WebLookup.symbol) }
         guard let tool = ToolName(rawValue: ActionDescriber.shortName(toolName)) else { return nil }
         let symbol = ActionDescriber.describe(toolName: toolName, input: input).symbol
 
@@ -480,6 +546,7 @@ enum HistoryWording {
             return nil
 
         case .click:
+            let how = ClickHow(arguments)
             let button = ((try? arguments.optionalString("button")) ?? nil)?.lowercased() ?? "left"
             let clicks = min(max(((try? arguments.optionalInt("clicks")) ?? nil) ?? 1, 1), 3)
             let names = ((try? arguments.optionalArray("modifiers")) ?? nil) ?? []
@@ -489,10 +556,12 @@ enum HistoryWording {
             if button == "middle" { verb = "middle-" + verb }
             let words = KeyModifier.displayOrder.filter(held.contains).map(\.spokenName) + [verb]
             let line = words.joined(separator: "-")
-            return (line.prefix(1).uppercased() + line.dropFirst(), symbol)
+            return (line.prefix(1).uppercased() + line.dropFirst()
+                    + (how.seconds.map { " and held for \(HandTiming.words($0))" } ?? ""), symbol)
 
         case .drag:
-            return ("Dragged", symbol)
+            let button = ((try? arguments.optionalString("button")) ?? nil)?.lowercased() ?? "left"
+            return (["right", "middle"].contains(button) ? "Dragged with the \(button) button" : "Dragged", symbol)
 
         case .scroll:
             let direction = ((try? arguments.optionalString("direction")) ?? nil)?.lowercased() ?? ""
@@ -505,19 +574,20 @@ enum HistoryWording {
                                pressesReturn: pressesReturn), symbol)
 
         case .pressKey:
+            // A key on its own reads better by name: "Pressed Return" rather than "Pressed ↩".
+            if let presses = try? KeyPresses(arguments) { return (presses.done, symbol) }
             let keys = ((try? arguments.optionalString("keys")) ?? nil) ?? ""
-            let times = min(max(((try? arguments.optionalInt("repeat")) ?? nil) ?? 1, 1), 50)
-            let shown: String
-            if let combo = try? KeyCombo.parse(keys) {
-                // A key on its own reads better by name: "Pressed Return" rather than "Pressed ↩".
-                if combo.modifiers.isEmpty, case .named(let key) = combo.key { shown = key.spokenName } else { shown = combo.displayString }
-            } else {
-                shown = keys.isEmpty ? "a key" : ActionDescriber.preview(keys, limit: 30)
+            return ("Pressed \(keys.isEmpty ? "a key" : ActionDescriber.preview(keys, limit: 30))", symbol)
+
+        case .chooseMenu:
+            let app = ActionDescriber.preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
+            let path = (try? MenuPath(arguments)).flatMap { path in
+                path.titles.contains { ActionLabel.sharesWords($0, with: typed) } ? nil : path.shown
             }
-            return ("Pressed \(shown)\(times > 1 ? " \(times) times" : "")", symbol)
+            return ("Chose \(path ?? "something from a menu")" + (app.isEmpty ? "" : " in \(app)"), symbol)
 
         case .moveMouse:
-            return ("Moved the pointer", symbol)
+            return (MouseMove.isByAmount(arguments) ? "Moved the mouse" : "Moved the pointer", symbol)
 
         case .openApp:
             let name = ActionDescriber.preview(((try? arguments.optionalString("name")) ?? nil) ?? "", limit: 40)
@@ -532,11 +602,46 @@ enum HistoryWording {
         case .highlight:
             let items = ((try? arguments.optionalArray("items")) ?? nil) ?? []
             let first = items.first.flatMap { (try? ToolArguments($0).optionalString("label")) ?? nil }
-            let label = ActionDescriber.preview(first ?? "", limit: 40)
+            let label = typed.isEmpty ? ActionDescriber.preview(first ?? "", limit: 40) : ""
             var line = label.isEmpty ? "Showed you where to click" : "Circled “\(label)”"
             if !label.isEmpty, items.count > 1 { line += " and \(items.count - 1) more" }
             return (line, symbol)
+
+        case .watchFor:
+            let name = typed.isEmpty ? ActionDescriber.preview(((try? arguments.optionalString("name")) ?? nil) ?? "", limit: 40) : ""
+            return (name.isEmpty ? "Began to watch the screen" : "Began to watch for “\(name)”", symbol)
+
+        case .setTimer:
+            if let seconds = (try? arguments.optionalDouble("seconds")) ?? nil { return ("Set a timer for \(WaitClock.length(seconds))", symbol) }
+            let time = WaitWording.reminderTime(((try? arguments.optionalString("at")) ?? nil) ?? "")
+            return (time.isEmpty ? "Set a timer" : "Set a reminder for \(time)", symbol)
+
+        case .stopWaiting:
+            return ("Stopped waiting", symbol)
         }
+    }
+
+    /// The line with Claude's own words for the action, such as "Clicked: Opening Settings", as long as it has typed
+    /// nothing in the request.
+    static func wholeLine(toolName: String, input: JSONValue, typed: [String]) -> (text: String, symbol: String)? {
+        guard let line = line(toolName: toolName, input: input, typed: typed) else { return nil }
+        guard typed.isEmpty, let label = label(toolName: toolName, input: input) else { return line }
+        return ("\(line.text): \(label)", line.symbol)
+    }
+
+    /// Claude's own words for an action whose line says little by itself, such as "Opening Settings" for
+    /// a click. None for typing: they could say what was typed.
+    static func label(toolName: String, input: JSONValue) -> String? {
+        switch ToolName(rawValue: ActionDescriber.shortName(toolName)) {
+        case .click, .drag, .scroll, .pressKey, .moveMouse: return ActionLabel.given(in: ToolArguments(input))
+        default: return nil
+        }
+    }
+
+    /// What an action types, only to keep it out of the lines.
+    static func typedText(toolName: String, input: JSONValue) -> String? {
+        guard ToolName(rawValue: ActionDescriber.shortName(toolName)) == .typeText else { return nil }
+        return ((try? ToolArguments(input).optionalString("text")) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// "Typed text (12 characters)", never the text itself.
@@ -590,11 +695,15 @@ enum HistoryWording {
         return count == 1 ? "With 1 attachment" : "With \(count) attachments"
     }
 
+    /// What the user added while Claude was working on it, as the detail and a copied request say it.
+    static let additionsTitle = "Added while Claude worked"
+    static func additionLine(_ text: String) -> String { "\(additionsTitle): \(text)" }
+
     /// The whole entry as plain text, for the clipboard. `when` is its date, written out.
     static func summary(of entry: HistoryEntry, when: String) -> String {
-        var lines = [entry.text, ""]
+        var lines = [entry.text] + entry.additions.map(additionLine) + [""]
         let facts = [modeTitle(entry.mode), when, entry.spoken ? spokenFact : "", attachmentsFact(entry.attachments) ?? "",
-                     entry.model, entry.outcome.title].filter { !$0.isEmpty }
+                     entry.model, entry.instant && entry.outcome.isDone ? InstantWording.doneInstantly : entry.outcome.title].filter { !$0.isEmpty }
         lines.append(facts.joined(separator: " · "))
         if let reason = entry.outcome.reason { lines.append(reason) }
         if !entry.actions.isEmpty {
@@ -609,7 +718,7 @@ enum HistoryWording {
             if entry.moreActions > 0 { lines.append("• and \(entry.moreActions) more") }
         }
         if !entry.reply.isEmpty {
-            lines += ["", "Claude’s reply:", entry.reply]
+            lines += ["", entry.instant ? "Answer:" : "Claude’s reply:", entry.reply]
         }
         return lines.joined(separator: "\n")
     }

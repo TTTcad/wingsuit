@@ -36,6 +36,10 @@ enum QuickRequest {
         if words.contains(where: blockedWords.contains) { return false }
         if blockedPhrases.contains(where: { words.containsSequence($0) }) { return false }
 
+        // “Mets en pause” is quick. “Mets la facture dans le dossier” moves something, and “put” and “move” aren't quick either.
+        if ["mets", "mettre", "remets"].contains(words[0]), words.contains("dans") { return false }
+        // “Set a 5-minute timer”: Wingsuit does the waiting (Waiting.swift).
+        if words[0] == "set", words.contains("timer") { return !hasSecondAction(words.dropFirst(), afterPointing: false) }
         if let start = actionPhrases.first(where: { words.starts(with: $0) }) {
             return !hasSecondAction(words.dropFirst(start.count), afterPointing: start.contains(where: pointingWords.contains))
         }

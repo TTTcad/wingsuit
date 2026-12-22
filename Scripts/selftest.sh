@@ -2,11 +2,12 @@
 # Runs the built app's self-test in safe mode: nothing is captured from the
 # screen and no clicks or keys are sent. Parts that do not depend on each other
 # run side by side. The "panel", "voice", "listening", "wake", "chat", "attachments", "chatfixes", "memory",
-# "history", "requests", "voicefix" and "models" groups take the keyboard or show the chat, so they go one after the other, in one part.
+# "history", "requests", "voicefix", "models", "talk", "instant", "quickend" and "seams" groups take the keyboard or show the chat, so they go one after the other, in one part.
 #
 #   ./Scripts/selftest.sh                    every group
 #   ./Scripts/selftest.sh flows voice,menus  only these, as two parts
 #   EXTRA=--real-cli ./Scripts/selftest.sh real-cli whole   with the Claude Code on this Mac
+#   EXTRA=--real-claude ./Scripts/selftest.sh real-claude   asks Claude itself, on a made-up Mac: see SelfTestRealClaude.swift
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,7 +15,7 @@ binary="$PWD/build/Wingsuit.app/Contents/MacOS/Wingsuit"
 results="$(mktemp -d)"
 parts=("$@")
 if [[ ${#parts} -eq 0 ]]; then
-  parts=("basics,keyboard,input,bridge" "panel,voice,listening,wake,chat,attachments,chatfixes,memory,history,requests,voicefix,models" "circles,steps,presence" "flows" "failures" "account,menus,settings,tabs,ux,quitting,updates" "endurance" "rehearsal" "clicks,acting,lookup" "cursor,page" "claude" "together")
+  parts=("basics,keyboard,input,bridge" "panel,voice,listening,wake,chat,attachments,chatfixes,memory,history,requests,voicefix,models,talk,instant,quickend,seams" "circles,steps,presence" "flows" "failures" "account,menus,settings,tabs,ux,quitting,updates" "endurance" "rehearsal" "clicks,acting,lookup" "cursor,page" "fullscreen" "claude" "together" "usage" "waiting")
 fi
 for part in "${parts[@]}"; do
   "$binary" --self-test "$results/$part.json" --only "$part" ${=EXTRA:-} >"$results/$part.log" 2>&1 &

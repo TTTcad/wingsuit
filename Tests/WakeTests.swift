@@ -408,7 +408,7 @@ func runWakeTests() {
 }
 
 /// A value shared between threads.
-private final class SharedValue<Value>: @unchecked Sendable {
+final class SharedValue<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Value
 

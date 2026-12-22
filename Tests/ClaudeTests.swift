@@ -55,7 +55,7 @@ private func testQuickRequests() {
         "explique-moi ce graphique", "pourquoi mon Mac est lent", "comment changer mon fond d’écran",
         "aide-moi à écrire un courriel", "écris un poème", "compare ces deux ordinateurs", "supprime ce fichier",
         "envoie le message", "ferme tous les onglets", "quelle est la capitale de la France",
-        "montre-moi comment faire", "résume cette page", "mets à jour macOS", "qu’est-ce que le machine learning",
+        "montre-moi comment faire", "résume cette page", "mets à jour macOS", "mets la facture de mars dans le dossier Factures", "qu’est-ce que le machine learning",
         "clique sur « Envoyer plus tard »",
         // Losing work, or changing what keeps the Mac safe.
         "click Don't Save", "click Don’t Save", "click dont save", "close Xcode without saving", "click Discard",

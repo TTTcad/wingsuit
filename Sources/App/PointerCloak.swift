@@ -164,12 +164,15 @@ extension PointerCloak.Calls {
             return id != 0 && setProperty(id, id, "SetsCursorInBackground" as CFString, allow ? kCFBooleanTrue : kCFBooleanFalse) == 0
         }
         return PointerCloak.Calls(
-            hide: { allowInBackground(true) && CGDisplayHideCursor(CGMainDisplayID()) == .success },
+            hide: {
+                MouseCapture.overtake()
+                return allowInBackground(true) && CGDisplayHideCursor(CGMainDisplayID()) == .success
+            },
             show: {
                 _ = allowInBackground(true)
                 CGDisplayShowCursor(CGMainDisplayID())
                 // The mouse moves the pointer, whatever came before: that is how things are, said once more.
-                CGAssociateMouseAndMouseCursorPosition(1)
+                MouseCapture.reconnect()
             },
             // Kept up, Wingsuit's own windows could give the pointer their shape, such as the text
             // field's, while it is over another app's.

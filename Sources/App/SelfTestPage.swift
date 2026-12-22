@@ -14,6 +14,8 @@ extension SelfTest {
                   && LaunchMode.parse(["Wingsuit", "--pictures", "/tmp/pictures", "--only", "hero,demo"])
                       == .pictures(directory: "/tmp/pictures", only: ["hero", "demo"]))
         testWhatThePicturesShow()
+        testWhatThePageSaysOfThem()
+        testLabelsInPictures()
         testShadowsInPictures()
         #endif
         check("and without it, Wingsuit starts as always", LaunchMode.parse(["Wingsuit"]) == .normal(relaunch: false))
@@ -80,6 +82,59 @@ extension SelfTest {
         check("for as long as it does when nothing more is said",
               abs(Double(moments.count) * DemoStory.each - app.pressOnceTimings.forFollowUp.firstWords) < 0.1, otherwise: "\(moments.count) pictures")
         check("with the dot and the microphone in the menu bar", DemoStory.Chat.listeningOn.isListening && !DemoStory.Chat.done.isListening)
+        let listed = chats.compactMap { chat -> [TranscriptItem.Kind]? in if case .working(let steps, _) = chat { return steps } else { return nil } }
+        check("and the chat goes on listing what Claude did", listed.last == DemoStory.steps && DemoStory.steps.count == 3)
+        check("what the page shows is on from the start: the label beside Claude's cursor, simple things done at once, and looking things up",
+              app.showsWhatClaudeDoes && app.doesSimpleThingsInstantly && app.looksThingsUp)
+    }
+
+    /// Who can't see the pictures reads what they show. That is the same as in them.
+    private func testWhatThePageSaysOfThem() {
+        guard let page = FileManager.default.contents(atPath: "README.md").map({ String(decoding: $0, as: UTF8.self) }), page.contains("Wingsuit") else { return }
+        let news = Pictures.news
+        let said: [(picture: String, words: [String])] = [
+            ("hero-light", [Pictures.invitation, Pictures.reply, Pictures.words(.typeText, Pictures.typing)]),
+            ("demo", [DemoStory.request, DemoStory.answer]),
+            ("instant", [Pictures.saidInstantly(Pictures.simpleRequest, .darkMode(true)) ?? "nothing"]),
+            ("talk", [Pictures.words(.click, Pictures.inviting), Pictures.correction]),
+            ("tell", [Pictures.watchRequest, news.told.line, news.told.detail, news.oven.name, WaitWording.status(news.oven, now: news.now)]),
+            ("cursor", [Pictures.words(.click, Pictures.ticking)]),
+            ("asks", [Pictures.question, Pictures.shortcut.spokenName, "say yes or no"]),
+            ("fullscreen", [Pictures.words(.drag, Pictures.moving), Pictures.game]),
+        ]
+        for (picture, words) in said {
+            let pattern = try! Regex<(Substring, Substring)>("<img[^>]*src=\"docs/images/\(picture)\\.[a-z]+\"[^>]*alt=\"([^\"]*)\"")
+            let text = page.firstMatch(of: pattern).map { String($0.output.1) } ?? ""
+            // macOS puts a narrow space into times.
+            let missing = words.filter { !text.contains($0.replacingOccurrences(of: "\u{202F}", with: " ")) }
+            check("the page says what the picture “\(picture)” does", !text.isEmpty && missing.isEmpty, otherwise: "\(missing)")
+        }
+        check("the simple thing in the picture is one the page names", page.contains("“\(Pictures.simpleRequest)”"))
+    }
+
+    /// The label beside Claude's cursor is where the app puts it, and says what the chat says.
+    private func testLabelsInPictures() {
+        let words = CursorWords(text: "Opening Settings", size: 1), tip = CGPoint(x: 200, y: 100), screen = CGSize(width: 660, height: 667)
+        let size = LabelPicture.of(words.text, accent: .standard, scale: 1, pixels: 2)?.size ?? .zero
+        let place = LabelPlace.frame(tip: tip, size: size, display: screen).origin
+        check("in a picture, the label is where it is in the app", size.width > 40 && words.corner(beside: tip, cursor: 1, on: screen) == place)
+        let twice = words.corner(beside: tip, cursor: 2, on: screen)
+        check("and twice as far from a cursor twice as large", twice == CGPoint(x: tip.x + 2 * (place.x - tip.x), y: tip.y + 2 * (place.y - tip.y)))
+
+        let acting = stride(from: 0, to: DemoStory.end, by: DemoStory.each).map { DemoStory.moment(at: $0, on: screen) }.filter { $0.cursor != nil }
+        var differ: [String] = [], count = 0
+        for moment in acting {
+            guard case .working(_, let status) = moment.chat, status != "Thinking…" else { continue }
+            count += 1
+            if ActionLabel.status(moment.label?.text ?? "") != status { differ.append("\(moment.label?.text ?? "nothing") beside “\(status)”") }
+        }
+        check("in the demo, it says what the chat says, all the while Claude does something", count > 20 && differ.isEmpty, otherwise: "\(count), \(differ.first ?? "")")
+        // Nearer to the edge it would go to the other side, which looks like a leap.
+        let right = LabelPlace.right, times = CGFloat(DemoStory.cursorSize)
+        check("and stays to the lower right of the cursor", acting.allSatisfy { moment in
+            guard let cursor = moment.cursor else { return false }
+            return abs(moment.labelCorner.x - cursor.x - right.width * times) < 0.5 && abs(moment.labelCorner.y - cursor.y - right.height * times) < 0.5
+        })
     }
 
     /// Around a window in a picture, there is a soft shadow and nothing else: no dark specks where its corners are.

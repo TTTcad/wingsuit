@@ -156,6 +156,8 @@ struct ActivityDots: View {
 /// Lays children out in rows, wrapping to a new row when one is full.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
+    /// Between the lines, if not the same.
+    var lineSpacing: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
@@ -191,7 +193,7 @@ struct FlowLayout: Layout {
             let needed = current.indices.isEmpty ? size.width : current.width + spacing + size.width
             if !current.indices.isEmpty, needed > width {
                 rows.append(current)
-                current = Row(y: current.y + current.height + spacing)
+                current = Row(y: current.y + current.height + (lineSpacing ?? spacing))
                 current.indices = [index]
                 current.width = size.width
                 current.height = size.height
@@ -251,6 +253,7 @@ struct PanelRootView: View {
         .environment(\.accent, app.accent)
         .environment(\.chatScale, app.chatSize.scale)
         .environment(\.openMemorySettings, { [weak app] in app?.openMemorySettings() })
+        .environment(\.askClaudeInstead, app.isBusy ? nil : { [weak app] rowID in app?.askClaudeInstead(rowID) })
         .environment(\.userMessageActions, UserMessageActions(
             canSave: !app.isBusy,
             isSavable: { [app] rowID in app.history.canSave(row: rowID) },
@@ -258,6 +261,7 @@ struct PanelRootView: View {
             save: { [app] rowID, text in DispatchQueue.main.async { app.saveRequestFromChat(rowID: rowID, text: text) } },
             copy: { [app] text in app.historyUI.copy(text) }
         ))
+        .environment(\.doItNow, DoItNow(isAvailable: !app.isBusy) { [app] request in app.doNow(request) })
     }
 }
 
@@ -365,7 +369,7 @@ struct WelcomeView: View {
                 Text("What should Claude do?")
                     .chatFont(18, weight: .semibold, design: .rounded)
                     .foregroundStyle(Ink.primary)
-                Text("Claude can see your screen. It can do things for you, show you how, or just answer. Drop files or pictures here to ask about them.")
+                Text("Claude can see your screen. It can do things for you, show you how, just answer, or tell you when something happens. Drop files or pictures here. While Claude works, keep talking or typing to tell it more.")
                     .chatFont(13)
                     .foregroundStyle(Ink.secondary)
             }
@@ -502,15 +506,19 @@ struct TranscriptRow: View {
                             if let messageActions {
                                 let savable = messageActions.isSavable(item.id)
                                 Button("Copy") { messageActions.copy(text) }
-                                Button("Save Request…") { messageActions.save(item.id, text) }
-                                    .disabled(!messageActions.canSave || !savable)
-                                if !savable {
-                                    // Why, where a menu can say it: in a line of its own.
-                                    Text(RedoWording.cantSaveShort)
+                                // What was added to a request is only part of one.
+                                if !item.isAddition {
+                                    Button("Save Request…") { messageActions.save(item.id, text) }
+                                        .disabled(!messageActions.canSave || !savable)
+                                    if !savable {
+                                        // Why, where a menu can say it: in a line of its own.
+                                        Text(RedoWording.cantSaveShort)
+                                    }
                                 }
                             }
                         }
                 }
+                if item.isAddition { AdditionCaption() }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
 
@@ -617,6 +625,12 @@ struct TranscriptRow: View {
 
         case .memory(let text):
             MemoryLine(text: text)
+
+        case .told(let text, let detail, let symbol, let offer):
+            ToldLine(text: text, detail: detail, symbol: symbol, offer: offer)
+
+        case .instant(let row):
+            InstantLineView(row: row, rowID: item.id)
         }
     }
 
@@ -630,7 +644,7 @@ struct TranscriptRow: View {
     }
 }
 
-// MARK: Footer: the composer, or what replaces it while Claude works
+// MARK: Footer: the composer, and above it the mode, or what Claude is doing or asking
 
 struct FooterView: View {
     @ObservedObject var app: AppState
@@ -639,7 +653,9 @@ struct FooterView: View {
     var body: some View {
         VStack(spacing: 10 * scale) {
             if let approval = app.approval {
-                ApprovalCard(request: approval, canBeAllowed: app.approvalCanBeAllowed) { app.answerApproval($0) }
+                ApprovalCard(request: approval, canBeAllowed: app.approvalCanBeAllowed, spokenAnswer: app.spokenAnswer) {
+                    app.answerApproval($0)
+                }
             } else if app.isBusy {
                 WorkingBar(app: app)
             } else {
@@ -648,7 +664,7 @@ struct FooterView: View {
                 }
                 HStack(spacing: 8 * scale) {
                     // A request made again that waits in the text field shows its own mode, for it alone.
-                    ModeSwitch(mode: Binding(get: { app.chatMode }, set: { app.mode = $0 }))
+                    ModeSwitch(mode: Binding(get: { app.chatMode }, set: { app.mode = $0 }), looksThingsUp: app.looksThingsUp)
                     Spacer(minLength: 0)
                     if app.hasHighlights {
                         Button("Hide Circles") { app.dismissHighlights() }
@@ -656,10 +672,12 @@ struct FooterView: View {
                     }
                 }
                 QuickActionsRow(app: app, tray: app.tray)
-                AttachmentChipsRow(tray: app.tray)
-                ComposerView(app: app, tray: app.tray)
-                footnote
             }
+            // The same text field throughout: what the user is typing stays there while Claude starts, asks or finishes.
+            AttachmentChipsRow(tray: app.tray)
+            if app.approval == nil { WaitingChipsRow(waiting: app.waiting) }
+            ComposerView(app: app, tray: app.tray)
+            footnote
         }
         .padding(.horizontal, 14 * scale)
         .padding(.top, 12 * scale)
@@ -669,7 +687,10 @@ struct FooterView: View {
     /// One quiet line under the text field: whatever is most useful to know right now.
     @ViewBuilder
     private var footnote: some View {
-        if app.voiceState == .listening {
+        if app.voiceState == .listening, app.isBusy {
+            TalkingFootnote(app: app)
+                .modifier(Footnote())
+        } else if app.voiceState == .listening {
             HStack(spacing: 5 * scale) {
                 if app.voiceSource == .followUp {
                     // Listening on after a reply: typing ends it too, and the shortcut takes it over.
@@ -727,7 +748,7 @@ struct FooterView: View {
     }
 }
 
-private struct Footnote: ViewModifier {
+struct Footnote: ViewModifier {
     var isWarning = false
     var fillsWidth = true
 
@@ -743,6 +764,8 @@ private struct Footnote: ViewModifier {
 
 struct ModeSwitch: View {
     @Binding var mode: AssistMode
+    /// Claude may search the web too.
+    var looksThingsUp = false
     @Environment(\.chatScale) private var scale
 
     var body: some View {
@@ -752,7 +775,7 @@ struct ModeSwitch: View {
             segment(.guide, symbol: "scope",
                     help: "Claude circles where to click, and you do it yourself.")
             segment(.answer, symbol: "text.bubble",
-                    help: "Claude looks at your screen if it needs to, and answers in words. It doesn't click or circle anything.")
+                    help: "Claude looks at your screen\(looksThingsUp ? " or searches the web" : "") if it needs to, and answers in words. It doesn't click or circle anything.")
         }
         .padding(2.5 * scale)
         .background(Capsule().fill(Color.white.opacity(0.07)))
@@ -796,6 +819,7 @@ struct ComposerView: View {
         case .listening: return "Listening…"
         case .finishing: return "One moment…"
         case .off:
+            if app.isBusy { return app.addingPlaceholder }
             if !tray.isEmpty {
                 return tray.chips.allSatisfy { $0.attachment?.kind == .selection }
                     ? "Ask about the selected text…" : "Ask about what you attached…"
@@ -820,7 +844,8 @@ struct ComposerView: View {
                           register: { [weak app] field in app?.panel?.composerField = field })
                 .padding(.vertical, 6.5 * scale)
 
-            if !listening {
+            // Marking an area would cover the screen Claude is working on.
+            if !listening, !app.isBusy {
                 IconButton(symbol: "viewfinder", help: Wording.askAboutArea, size: 30) { app.askAboutArea() }
             }
 
@@ -844,7 +869,7 @@ struct ComposerView: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(listening ? "Stop listening and send" : "Talk to Claude")
+            .help(listening ? "Stop listening and send" : app.isBusy ? "Tell Claude more while it works" : "Talk to Claude")
             .accessibilityLabel(listening ? "Stop listening and send" : "Talk to Claude")
 
             if listening {
@@ -879,7 +904,7 @@ struct ComposerView: View {
         }
         .buttonStyle(.plain)
         .disabled(!canSend)
-        .help("Send")
+        .help(app.isBusy ? "Add to what Claude is doing" : "Send")
         .accessibilityLabel("Send")
     }
 }
@@ -891,7 +916,7 @@ struct WorkingBar: View {
     var body: some View {
         HStack(spacing: 11 * scale) {
             ActivityDots()
-            Text(app.statusLine.isEmpty ? "Working…" : app.statusLine)
+            Text(app.workingLine)
                 .chatFont(13.5)
                 .foregroundStyle(Ink.primary)
                 .lineLimit(1)
@@ -921,6 +946,7 @@ struct WorkingBar: View {
 struct ApprovalCard: View {
     let request: ApprovalRequest
     let canBeAllowed: Bool
+    var spokenAnswer: SpokenAnswer?
     let answer: (Bool) -> Void
     @Environment(\.chatScale) private var scale
 
@@ -939,6 +965,10 @@ struct ApprovalCard: View {
                         .chatFont(14, weight: .medium)
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let spokenAnswer {
+                        SpokenAnswerLine(answer: spokenAnswer)
+                            .padding(.top, 3 * scale)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -1119,7 +1149,7 @@ struct SetupChecklistView: View {
     private var screenRow: some View {
         if setup.canSeeScreen {
             SetupRow(number: 3, state: .done, title: "Claude can see your screen",
-                     detail: "Only while it's helping you.")
+                     detail: "Only while it’s helping you, or watching for something you asked about.")
         } else if setup.askedForScreen {
             SetupRow(number: 3, state: .needed, title: "Let Claude see your screen",
                      detail: "In System Settings, turn on Wingsuit under \(SetupChecker.screenRecordingSettingName). Then restart Wingsuit so it takes effect.",
@@ -1128,7 +1158,7 @@ struct SetupChecklistView: View {
                      action: { setup.requestScreenAccess() })
         } else {
             SetupRow(number: 3, state: .needed, title: "Let Claude see your screen",
-                     detail: "So Claude can look at what you're working on. It looks only while it's helping you.",
+                     detail: "So Claude can look at what you’re working on. It looks only while it’s helping you, or watching for something you asked about.",
                      buttonTitle: "Allow…", isNext: nextStep == .screen,
                      action: { setup.requestScreenAccess() })
         }

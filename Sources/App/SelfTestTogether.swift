@@ -800,6 +800,12 @@ extension SelfTest {
         let fromBar = titles(includesShow: false)
         check("and the menu opened from the chat bar, the same without Show Wingsuit", fromBar == rest,
               otherwise: fromBar.joined(separator: " | "))
+        // How much of the plan is used, once that is known.
+        state.planUsage.setForPreview(PlanUsage(meters: [PlanUsage.Meter(kind: "weekly_all", span: .week, percent: 23, fraction: 0.23)]))
+        let withPlan = titles(includesShow: false)
+        state.planUsage.setForPreview(nil)
+        check("with how much of the plan is used right under Model, once that is known",
+              withPlan == rest.flatMap { $0 == "Model" ? [$0, "23% of this week used"] : [$0] }, otherwise: withPlan.joined(separator: " | "))
     }
 
     // MARK: The log

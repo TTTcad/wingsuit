@@ -225,7 +225,7 @@ final class ListeningDotController {
         }
     }
 
-    private static func currentScreens() -> [Screen] {
+    static func currentScreens() -> [Screen] {
         NSScreen.screens.map { screen in
             Screen(frame: screen.frame, menuBarHeight: screen.frame.maxY - screen.visibleFrame.maxY,
                    notchHeight: screen.safeAreaInsets.top)
@@ -250,8 +250,9 @@ private final class ListeningDotWindow: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         ignoresMouseEvents = true
-        // Above the menu bar, and over apps in full screen, on every Space.
-        level = .statusBar
+        // Above the menu bar, and over apps in full screen, on every Space: also over the games that fill
+        // the screen with a window above the menu bar.
+        level = .screenSaver
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         hidesOnDeactivate = false
         isReleasedWhenClosed = false

@@ -8,6 +8,7 @@ enum ToolName: String, CaseIterable {
     case scroll
     case typeText = "type_text"
     case pressKey = "press_key"
+    case chooseMenu = "choose_menu"
     case moveMouse = "move_mouse"
     case openApp = "open_app"
     case openURL = "open_url"
@@ -18,6 +19,9 @@ enum ToolName: String, CaseIterable {
     case requestApproval = "request_approval"
     case remember
     case forget
+    case watchFor = "watch_for"
+    case setTimer = "set_timer"
+    case stopWaiting = "stop_waiting"
 
     /// From the name Claude Code gives it, e.g. "mcp__wingsuit__click".
     init?(qualifiedName: String) {
@@ -28,9 +32,10 @@ enum ToolName: String, CaseIterable {
     /// Tools that operate the Mac. They are refused in "Show me how" mode.
     var operatesComputer: Bool {
         switch self {
-        case .click, .drag, .scroll, .typeText, .pressKey, .moveMouse, .openApp, .openURL, .doActions:
+        case .click, .drag, .scroll, .typeText, .pressKey, .chooseMenu, .moveMouse, .openApp, .openURL, .doActions:
             return true
-        case .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget:
+        case .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
+             .watchFor, .setTimer, .stopWaiting:
             return false
         }
     }
@@ -81,9 +86,55 @@ enum ToolCatalog {
     private static let repeatProperty: JSONValue = [
         "type": "integer", "minimum": 1, "maximum": 50, "description": "How many times to press it. Defaults to 1.",
     ]
-    private static let secondsProperty: JSONValue = [
-        "type": "number", "minimum": 0.2, "maximum": 10, "description": "How long to wait. Defaults to 1.",
+    private static func secondsProperty(_ words: String) -> JSONValue {
+        ["type": "number", "minimum": 0.2, "maximum": 10, "description": .string(words)]
+    }
+    private static let labelProperty: JSONValue = [
+        "type": "string", "description": "Two to five words for the user, in their language, saying what this does, such as \"Opening Settings\".",
     ]
+    private static let holdSecondsProperty: JSONValue = [
+        "type": "number", "minimum": 0.1, "maximum": .int(Int(HandTiming.longestHold)), "description": "Keep it held down this long, for a long press or in a game. Leave it out for an ordinary press.",
+    ]
+    private static let holdKeysProperty: JSONValue = [
+        "type": "array", "maxItems": .int(HeldKey.most), "items": ["type": "string"],
+        "description": "Other keys to hold down at the same time, for games: with keys \"space\" and hold_seconds 1, [\"w\", \"shift\"] runs forward while jumping.",
+    ]
+    private static let inPlaceProperty: JSONValue = [
+        "type": "boolean", "description": "Click without moving the mouse, for a game that has taken it over. Then leave out x and y.",
+    ]
+    private static func byProperty(_ way: String) -> JSONValue {
+        ["type": "number", "minimum": .int(-Int(MouseMove.farthest)), "maximum": .int(Int(MouseMove.farthest)),
+         "description": .string("Instead of x and y: how far to move \(way), in pixels of the screenshot.")]
+    }
+    private static let byXProperty = byProperty("right, or left if negative")
+    private static let byYProperty = byProperty("down, or up if negative")
+    private static let pathProperty: JSONValue = [
+        "type": "array", "minItems": 1, "maxItems": .int(MenuPath.deepest), "items": ["type": "string"],
+        "description": "The titles from the menu bar down, as the app has them, such as [\"File\", \"Export As…\"].",
+    ]
+    private static let menuAppProperty: JSONValue = [
+        "type": "string", "description": "Only for another app than the one in front: its name. It must be open, and comes to the front.",
+    ]
+
+    // For the tools that have Wingsuit wait for something.
+    private static let nameProperty: JSONValue = [
+        "type": "string", "description": "What is waited for, in two to five words in the user's language. The user sees it meanwhile, for example \"Download in Safari\".",
+    ]
+    private static let sayProperty: JSONValue = [
+        "type": "string", "description": "What to tell the user then: one short sentence in their language, for example \"Your download has finished.\"",
+    ]
+    private static let thenProperty: JSONValue = [
+        "type": "string", "description": "Only if the user themselves also asked for something to be done then: what to do, as a complete request in their words that makes sense on its own later, for example \"Open report.pdf in my Downloads folder\". It starts as a new request in Do it for me.",
+    ]
+
+    /// The arguments of the actions in a list, without saying again what they are: each tool says so of its own.
+    private static func inList(_ properties: [String: JSONValue]) -> [String: JSONValue] {
+        properties.mapValues { property in
+            guard var members = property.objectValue else { return property }
+            members["description"] = nil
+            return .object(members)
+        }
+    }
 
     private static func schema(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue {
         ["type": "object", "properties": .object(properties), "required": .array(required.map { .string($0) })]
@@ -99,20 +150,24 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.click.rawValue,
-            description: "Click at a point on the screen. Returns a new screenshot taken after the click.",
+            description: "Click at a point on the screen. Give x and y, unless in_place is true. Returns a new screenshot taken after the click.",
             inputSchema: schema([
                 "x": xProperty,
                 "y": yProperty,
                 "button": buttonProperty,
                 "clicks": clicksProperty,
                 "modifiers": modifiersProperty,
-            ], required: ["x", "y"])
+                "hold_seconds": holdSecondsProperty,
+                "in_place": inPlaceProperty,
+                "label": labelProperty,
+            ])
         ),
         MCPTool(
             name: ToolName.drag.rawValue,
-            description: "Press the left mouse button at one point, move to another point, and release. Returns a new screenshot.",
+            description: "Press a mouse button at one point, move to another point, and release. In many games and 3D apps, dragging with the right or middle button turns the view. Returns a new screenshot.",
             inputSchema: schema([
                 "from_x": xProperty, "from_y": yProperty, "to_x": xProperty, "to_y": yProperty,
+                "button": buttonProperty, "seconds": secondsProperty("Only for a slow drag, as some games need: how long it takes."), "label": labelProperty,
             ], required: ["from_x", "from_y", "to_x", "to_y"])
         ),
         MCPTool(
@@ -139,12 +194,22 @@ enum ToolCatalog {
             inputSchema: schema([
                 "keys": keysProperty,
                 "repeat": repeatProperty,
+                "hold_seconds": holdSecondsProperty,
+                "hold_keys": holdKeysProperty,
             ], required: ["keys"])
         ),
         MCPTool(
+            name: ToolName.chooseMenu.rawValue,
+            description: "Choose an item from the menus of the app in front, such as [\"File\", \"Export As…\"], without opening them. Quicker and surer than clicking through menus, and it works in full screen too, where the menu bar is hidden. If the title isn't there, nothing is done and you get the titles that are. Returns a new screenshot.",
+            inputSchema: schema([
+                "path": pathProperty,
+                "app": menuAppProperty,
+            ], required: ["path"])
+        ),
+        MCPTool(
             name: ToolName.moveMouse.rawValue,
-            description: "Move the pointer to a point without clicking, to reveal a hover menu or tooltip. Returns a new screenshot. Then the pointer goes back to where the user had it, so to use something that shows only while the pointer is there, move there and click it in one do_actions list.",
-            inputSchema: schema(["x": xProperty, "y": yProperty], required: ["x", "y"])
+            description: "Move the pointer to a point without clicking, to reveal a hover menu or tooltip. Returns a new screenshot. Then the pointer goes back to where the user had it, so to use something that shows only while the pointer is there, move there and click it in one do_actions list. For a game that has taken over the mouse, so that moving it turns the view, give by_x and by_y instead of x and y.",
+            inputSchema: schema(["x": xProperty, "y": yProperty, "by_x": byXProperty, "by_y": byYProperty])
         ),
         MCPTool(
             name: ToolName.openApp.rawValue,
@@ -164,12 +229,12 @@ enum ToolCatalog {
             name: ToolName.wait.rawValue,
             description: "Pause, then take a new screenshot. Use this while something is loading.",
             inputSchema: schema([
-                "seconds": secondsProperty,
+                "seconds": secondsProperty("How long. Defaults to 1."),
             ])
         ),
         MCPTool(
             name: ToolName.doActions.rawValue,
-            description: "Do a few actions in one go, in order, with one screenshot at the end. Use it when you are sure of the next steps from the latest screenshot, such as clicking a field, typing into it and pressing Return, or opening a menu and clicking an item whose place you already know. Do not use it when a step depends on seeing what the one before did. Each action takes the same arguments as the tool of that name, with all coordinates from the latest screenshot. Wingsuit waits between actions only as long as the screen needs, stops at the first one that cannot be done, and says how far it got. If any action is not right, none is done.",
+            description: "Do a few actions in one go, in order, with one screenshot at the end. Use it when you are sure of the next steps from the latest screenshot, such as clicking a field, typing into it and pressing Return. Do not use it when a step depends on seeing what the one before did. Each action takes the same arguments as the tool of that name, with all coordinates from the latest screenshot. Wingsuit waits between actions only as long as the screen needs, stops at the first one that cannot be done, and says how far it got. If any action is not right, none is done.",
             inputSchema: schema([
                 "actions": [
                     "type": "array",
@@ -178,17 +243,20 @@ enum ToolCatalog {
                     "description": "The actions, in the order to do them.",
                     "items": [
                         "type": "object",
-                        "properties": [
-                            "action": ["type": "string", "enum": .array(ActionBatch.tools.map { .string($0.rawValue) }),
-                                       "description": "Which tool this action is. The other fields are that tool's arguments."],
+                        "properties": .object(inList([
                             "x": xProperty, "y": yProperty,
-                            "button": buttonProperty, "clicks": clicksProperty, "modifiers": modifiersProperty,
+                            "button": buttonProperty, "clicks": clicksProperty, "modifiers": modifiersProperty, "in_place": inPlaceProperty,
                             "from_x": xProperty, "from_y": yProperty, "to_x": xProperty, "to_y": yProperty,
                             "direction": directionProperty, "amount": amountProperty,
                             "text": textProperty, "press_enter": pressEnterProperty,
                             "keys": keysProperty, "repeat": repeatProperty,
-                            "seconds": secondsProperty,
-                        ],
+                            "hold_seconds": holdSecondsProperty, "hold_keys": holdKeysProperty,
+                            "path": pathProperty, "app": menuAppProperty,
+                            "by_x": byXProperty, "by_y": byYProperty,
+                            "seconds": secondsProperty(""),
+                            "label": labelProperty,
+                        ]).merging(["action": ["type": "string", "enum": .array(ActionBatch.tools.map { .string($0.rawValue) }),
+                                               "description": "Which tool this action is. The other fields are that tool's arguments."]]) { $1 }),
                         "required": ["action"],
                     ],
                 ],
@@ -240,6 +308,37 @@ enum ToolCatalog {
             description: "Delete something you remember about the user, by its id from the memory list, for example when the user asks you to forget it or it is no longer true.",
             inputSchema: schema([
                 "id": ["type": "string", "description": "The id from the memory list, such as m3."],
+            ], required: ["id"])
+        ),
+        MCPTool(
+            name: ToolName.watchFor.rawValue,
+            description: "Have Wingsuit watch the screen for something to happen, and tell the user once it has, while they do other things. For an app's window, returns a picture of what Wingsuit watches: check that what matters is in it.",
+            inputSchema: schema([
+                "condition": ["type": "string", "description": "One plain sentence that is true once it has happened, going only by what can be seen, for example \"The download of report.pdf has finished: its progress bar is gone, or it says Completed\"."],
+                "app": ["type": "string", "description": "The app whose window to watch, by name, for example Safari. It must be open. Leave it out to watch the whole screen, for something that isn't in one window."],
+                "window": ["type": "string", "description": "Only when the app has several windows: part of the title of the one to watch. Without it, the front one."],
+                "name": nameProperty,
+                "say": sayProperty,
+                "then": thenProperty,
+                "minutes": ["type": "number", "minimum": 1, "maximum": .int(WatchOrder.mostMinutes), "description": .string("How long to keep watching. Defaults to \(WatchOrder.standardMinutes).")],
+            ], required: ["condition", "name", "say"])
+        ),
+        MCPTool(
+            name: ToolName.setTimer.rawValue,
+            description: "Set a timer or a reminder: Wingsuit tells the user when the time comes. Give either seconds or at.",
+            inputSchema: schema([
+                "seconds": ["type": "number", "minimum": 1, "maximum": .int(Int(WaitTime.longest)), "description": "How long from now, in seconds."],
+                "at": ["type": "string", "description": "The local time instead: HH:MM in 24 hours, for the next time it is that time, or YYYY-MM-DD HH:MM, up to 7 days ahead."],
+                "name": nameProperty,
+                "say": sayProperty,
+                "then": thenProperty,
+            ], required: ["name", "say"])
+        ),
+        MCPTool(
+            name: ToolName.stopWaiting.rawValue,
+            description: "Stop waiting for something set up with watch_for or set_timer, for example when the user says \"cancel the timer\" or it no longer matters.",
+            inputSchema: schema([
+                "id": ["type": "string", "description": "Its id, such as w2, or \"all\"."],
             ], required: ["id"])
         ),
     ]

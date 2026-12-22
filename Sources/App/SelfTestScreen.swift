@@ -247,7 +247,7 @@ extension SelfTest {
         var refused: [String] = []
         let attempts: [(ToolName, JSONValue)] = [
             (.click, ["x": 1, "y": 1]), (.drag, ["from_x": 1, "from_y": 1, "to_x": 9, "to_y": 9]), (.moveMouse, ["x": 1, "y": 1]),
-            (.scroll, ["x": 1, "y": 1, "direction": "down"]), (.typeText, ["text": "a"]), (.pressKey, ["keys": "a"]),
+            (.scroll, ["x": 1, "y": 1, "direction": "down"]), (.typeText, ["text": "a"]), (.pressKey, ["keys": "a"]), (.chooseMenu, ["path": ["File", "New"]]),
             (.openApp, ["name": "Finder"]), (.openURL, ["url": "https://example.com"]),
         ]
         for (tool, arguments) in attempts {

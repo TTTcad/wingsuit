@@ -377,6 +377,23 @@ final class Updater: ObservableObject {
         }
     }
 
+    /// Says what is new in the version running, on GitHub. Nil if there is no telling which that is.
+    var whatsNewPage: URL? {
+        guard let repository, let running else { return nil }
+        return UpdateRules.releasePage(repository: repository, version: running)
+    }
+
+    /// Opens a page in the user's browser. The self-test never does.
+    var openPage: (URL) -> Void = { page in
+        guard !SafeMode.isOn else { return }
+        NSWorkspace.shared.open(page)
+    }
+
+    /// What's New: under the note about an update, in Settings, or by clicking the notification.
+    func showWhatsNew() {
+        if let page = whatsNewPage { openPage(page) }
+    }
+
     /// The note the chat shows the first time it opens after an update, once.
     func takeChatNote() -> String? {
         defer { chatNote = nil }
@@ -385,7 +402,7 @@ final class Updater: ObservableObject {
 
     var hasChatNote: Bool { chatNote != nil }
 
-    /// A notification has said it already.
+    /// The user has seen what is new already.
     func dropChatNote() {
         chatNote = nil
     }
@@ -675,6 +692,12 @@ final class Updater: ObservableObject {
         self.status = status
         isAutomatic = automatic
         self.canInstallNow = canInstallNow
+    }
+
+    /// As if Wingsuit had just been updated, for the self-test: the chat has yet to say so.
+    func setUpdatedForPreview(_ version: AppVersion) {
+        status = .updated(version)
+        chatNote = Self.updatedNote(version)
     }
 }
 

@@ -172,7 +172,8 @@ struct HistorySettingsSection: View {
         // A copy of an earlier history file, which Wingsuit couldn't read in full or a later version wrote.
         let copy = history.hasKeptCopies ? " Wingsuit also kept a copy of an earlier history file, which clearing your history deletes too." : ""
         guard history.isOn else { return "Wingsuit doesn’t keep your requests. What it kept before stays until you clear it in History." + copy }
-        let kept = "Wingsuit keeps your last \(HistoryLog.limit) requests on this Mac, with what it did for each. It never keeps what Claude typed for you, nor pictures of your screen."
+        let kept = "Wingsuit keeps your last \(HistoryLog.limit) requests to Claude on this Mac, and the last \(HistoryLog.instantLimit) things it did instantly, "
+            + "with what it did for each. It never keeps what Claude typed for you, nor pictures of your screen."
         return (app.isBusy ? kept + " You can turn this off once Claude is done." : kept) + copy
     }
 }

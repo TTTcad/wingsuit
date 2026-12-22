@@ -98,6 +98,12 @@ struct AttachedKinds: Equatable {
 
     var total: Int { files + pictures + areas + selections }
     var isEmpty: Bool { total == 0 }
+
+    /// These and `more`, as when something was attached to what the user added to the request.
+    func adding(_ more: AttachedKinds) -> AttachedKinds {
+        AttachedKinds(files: files + more.files, pictures: pictures + more.pictures, areas: areas + more.areas,
+                      selections: selections + more.selections)
+    }
 }
 
 extension AttachedKinds: Codable {

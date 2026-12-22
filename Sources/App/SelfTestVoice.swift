@@ -325,6 +325,19 @@ extension SelfTest {
         let sentAll = await waitUntil(5) { state.phase == .idle && harness.lastAssistantText == "Heard it all" }
         check("then all of it is sent", sentAll, harness.summary())
 
+        // As recorded on this Mac: after two seconds of quiet a phrase is marked as over, and the next begins from nothing.
+        press()
+        _ = await listening()
+        speech.rehearse(hearing: "Open Safari")
+        speech.rehearse(hearing: "Open Safari", endsPhrase: true)
+        speech.rehearse(hearing: "And")
+        speech.rehearse(hearing: "And " + TestHarness.request("go to YouTube", [["say": "On my way"]]))
+        _ = await finishing()
+        speech.rehearse(hearing: nil, isFinal: true)
+        let wentWhole = await waitUntil(5) { state.phase == .idle && harness.lastAssistantText == "On my way" }
+        check("what is said before a pause is sent too, however short it is",
+              wentWhole && (harness.received.last ?? "").contains("\nOpen Safari And go to YouTube\n"), harness.summary())
+
         // Coughs, clicks and claps after the words: they don't hold them up.
         let beforeCoughs = harness.received.count
         sounds = []
@@ -411,14 +424,22 @@ extension SelfTest {
         state.draft = ""
         state.pressOnceTimings = shortTimings
 
-        // While Claude works, or while the last words are worked out: as with the switch off.
+        // While Claude works, a press listens too: what is said goes to it (see SelfTestTalk.swift). While the last
+        // words are worked out: as with the switch off.
         _ = await waitUntil(5) { state.phase == .idle }
         state.hidePanel()
-        let working = state.send(TestHarness.request("Busy", [["sleep": 1.2], ["say": "Not busy any more"]]), mode: .act)
+        let working = state.send(TestHarness.request("Busy", [["sleep": 2.5], ["say": "Not busy any more"]]), mode: .act)
         state.hidePanel()
         press()
-        check("while Claude works, a press opens the chat and does not listen", working && panel.isVisible
-              && state.voiceState == .off && !speech.isActive, "\(state.voiceState)")
+        let listensWhileWorking = await listening()
+        check("while Claude works, a press listens as well, and the chat stays closed", working && listensWhileWorking
+              && state.phase == .working && !panel.isVisible && dot.isShowing, "\(state.voiceState), \(state.phase)")
+        state.cancelVoice()
+        await snooze(state.doublePressInterval)
+        press()
+        press()
+        check("and two presses open the chat, without listening", panel.isVisible && state.voiceState == .off && !speech.isActive
+              && state.phase == .working, "\(state.voiceState)")
         _ = await waitUntil(6) { state.phase == .idle }
         state.hidePanel()
         sounds = []
@@ -485,7 +506,7 @@ extension SelfTest {
             check("at the top middle of the screen with the menu bar, \(notch > 0 ? "just below the notch" : "in the middle of the menu bar")",
                   abs(frame.midX - screen.frame.midX) <= 1 && abs(frame.midY - expectedY) <= 1, "\(frame) on \(screen.frame), menu bar \(menuBar)")
             check("above the menu bar, on every Space and over apps in full screen",
-                  window.level == .statusBar && window.collectionBehavior.contains(.canJoinAllSpaces)
+                  window.level == .screenSaver && window.collectionBehavior.contains(.canJoinAllSpaces)
                       && window.collectionBehavior.contains(.fullScreenAuxiliary) && window.collectionBehavior.contains(.stationary))
             check("clicks go through it, and it never takes the keyboard or turns up among the windows",
                   window.ignoresMouseEvents && !window.canBecomeKey && !window.canBecomeMain && !window.isKeyWindow

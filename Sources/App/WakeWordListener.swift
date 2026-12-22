@@ -3,8 +3,7 @@ import Combine
 import Speech
 
 /// Listens for “Hey Wingsuit” while that is switched on in Settings, and takes down what the user says
-/// after it, as listening begun with the shortcut does. While Claude works, it listens only for
-/// “Hey Wingsuit, stop”.
+/// after it, as listening begun with the shortcut does, also while Claude works.
 ///
 /// The microphone stays on, but speech recognition runs only while there is speech-like sound (see
 /// `WakeGate`), and only on this Mac: nothing it hears goes to Apple's servers. The words are not
@@ -17,7 +16,8 @@ final class WakeWordListener: ObservableObject {
     enum PhraseUse: Equatable {
         /// Take it down as a request, as listening begun with the shortcut does, ending by these rules.
         case request(ListeningTimings)
-        /// Only “stop” and the like count, said within a few seconds: Claude is working.
+        /// Only “stop” and the like count, said within a few seconds, and “cancel” if nothing follows it: Claude is
+        /// working, and what else is said can't be taken down, as while the user types in the chat.
         case stopWord
         case ignore
     }
@@ -33,8 +33,12 @@ final class WakeWordListener: ObservableObject {
     var onFinished: ((_ text: String, _ isComplete: Bool) -> Void)?
     var onFailure: ((_ message: String, _ remedy: Hint.Action?) -> Void)?
     var onLevel: ((Float) -> Void)?
-    /// “Hey Wingsuit, stop”, while Claude works.
-    var onStopWord: (() -> Void)?
+    /// As the speech controller's: how long a quiet is enough after a whole command, such as “volume up”.
+    var quietForCommand: (() -> CommandQuiet?)?
+    /// What “stop” comes to while only that is listened for; nil for words that don't begin with it. Supplied by the app.
+    var stopHeard: (_ words: String) -> StopHeard? = { StopHeard.of($0, knowing: nil) }
+    /// “Hey Wingsuit, stop”, while Claude works. `saidAt`: when it was heard, on `clock`: a while ago for “cancel”.
+    var onStopWord: ((_ saidAt: Double) -> Void)?
     /// It gave up, or was let try again.
     var onTroubleChanged: (() -> Void)?
 
@@ -92,8 +96,18 @@ final class WakeWordListener: ObservableObject {
     private enum Following {
         case nothing
         case request(Request)
-        /// Since when “stop” is awaited.
-        case stopWord(since: Double)
+        case stopWord(StopWord)
+    }
+
+    /// “Stop” is awaited.
+    private struct StopWord {
+        /// When “Hey Wingsuit” was heard; on `clock`.
+        var since: Double
+        /// What was said after it so far, and when the last of that was heard.
+        var words = ""
+        var lastWordsAt: Double?
+        /// “Stop” was made out, at this time, and it counts soon unless more follows: see `StopHeard`.
+        var stopHeardAt: Double?
     }
 
     private struct Request {
@@ -106,6 +120,16 @@ final class WakeWordListener: ObservableObject {
         /// Recognition hears no more, and the last words are being worked out.
         var isFinishing = false
         var wasCutShort = false
+        /// When that began.
+        var stoppedAt = 0.0
+        /// `quietForCommand` for what was said so far, and when it goes.
+        var command: CommandQuiet?
+        var quickEnd = QuickEnd()
+        /// When the user pressed the shortcut to send it, or ended it in another way, while their voice may still be going on: see
+        /// `LettingGo`.
+        var letGoAt: Double?
+        /// Nothing more is listened to, and recognition has yet to hear what was only kept since it was asked for its last word.
+        var keptSoundIsUnheard = false
     }
 
     /// The language it listens in; nil while paused.
@@ -118,16 +142,25 @@ final class WakeWordListener: ObservableObject {
     private var recognizer: SFSpeechRecognizer?
     /// Goes up whenever the microphone is turned on or off, so that late reports from it are ignored.
     private var microphoneID = 0
+    /// When the microphone last delivered a piece of sound.
+    private var lastPieceAt: Double?
     private var gate = WakeGate()
     /// Goes up whenever a recognition starts or ends, so that what an old one still has to say is ignored.
     private var recognitionID = 0
-    private var request: SFSpeechAudioBufferRecognitionRequest?
+    /// After what was heard so far of a request, a quiet of this many seconds ends it. Nil: as its timings have it.
+    /// The app sets it whenever new words come in.
+    var quietThatEnds: Double?
+    /// What the recognition going on gets of the microphone's sound.
+    private var sound: RecognitionSound?
     private var task: SFSpeechRecognitionTask?
     /// What the recognition going on heard. A mark goes where it began again from nothing after a pause, as
     /// someone may start saying something new there: “Hey Wingsuit” counts there as it does at the start.
     private var spoken = SpokenText(marksPauses: true)
     /// The words were heard in the recognition going on, and dealt with: once is enough.
     private var phraseDealtWith = false
+    /// Waits for another word after “play Wingsuit”, and what it was heard with: see `lookForPhrase`.
+    private var doubt: Task<Void, Never>?
+    private var doubted = ""
     private var following = Following.nothing
     /// What was said with the words and after them, while something follows them.
     private var transcript: WakeTranscript?
@@ -136,6 +169,8 @@ final class WakeWordListener: ObservableObject {
     /// At most this many: a recognition that ends at once, again and again, does not go on for ever.
     private static let mostRecognitionsGoneOn = 10
     private var timer: Task<Void, Never>?
+    /// The wait for recognition's last word on a whole command, once it hears no more.
+    private var commandTimer: Task<Void, Never>?
     private var retry: Task<Void, Never>?
     /// Tries to turn the microphone on that failed, in a row.
     private var startFailures = 0
@@ -161,8 +196,9 @@ final class WakeWordListener: ObservableObject {
     /// The microphone is being changed: it is not turned on again from outside meanwhile.
     private var isChangingMicrophone = false
 
-    /// The last words can take this long to be worked out, in seconds.
+    /// The last words can take this long to be worked out, in seconds; those of a whole command, only that long.
     var longestWait = 4.0
+    var longestWaitForCommand = QuickEnd.usualWait
     /// After the microphone could not be turned on, it is tried again after this long, then twice as long, and so on.
     var firstRetryDelay = 1.0
     /// The microphone's first moments are passed over while it settles, in seconds.
@@ -252,8 +288,15 @@ final class WakeWordListener: ObservableObject {
         if case .request = following { return true }
         return false
     }
+    /// The self-test makes up the microphone's sound, piece by piece, as the real one would deliver it.
+    var soundIsMadeUpForTesting = false
     /// How many recognitions were started; for the self-test.
     private(set) var recognitionsStarted = 0
+    /// Recognition was asked for its last word on the request, and the microphone's sound is only kept; for the self-test.
+    var isAskingForTesting: Bool {
+        if case .request(let request) = following { return request.quickEnd.isAsking }
+        return false
+    }
     /// How the request being taken down ends by itself; for the self-test.
     var timingsForTesting: ListeningTimings? {
         if case .request(let request) = following { return request.timings }
@@ -354,7 +397,7 @@ final class WakeWordListener: ObservableObject {
         guard format.sampleRate > 0, format.channelCount > 0 else { return "No microphone was found." }
 
         let relay = SoundRelay<AVAudioPCMBuffer>(keeping: WakeGate.soundBefore)
-        let tap = Self.makeTap(relay: relay, voicing: VoicedSoundTap()) { [weak self] decibels, voicedFor, stillVoicedFor, time in
+        let tap = SpeechController.makeTap(relay: relay, voicing: VoicedSoundTap()) { [weak self] decibels, voicedFor, stillVoicedFor, time in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self?.heard(decibels: decibels, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time, id: id)
@@ -397,6 +440,7 @@ final class WakeWordListener: ObservableObject {
         relay = nil
         recognizer = nil
         microphone = nil
+        lastPieceAt = nil
         gate = WakeGate()
         Log.write("Stopped listening for “Hey Wingsuit” for now")
     }
@@ -438,6 +482,7 @@ final class WakeWordListener: ObservableObject {
     /// in it, and for how long that still going on at its end had, in seconds: see `VoicedSound`.
     private func heard(decibels: Double, voicedFor: Double, stillVoicedFor: Double, at time: Double, id: Int) {
         guard id == microphoneID, isOn else { return }
+        lastPieceAt = time
         switch gate.hear(decibels, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time) {
         case .none: break
         case .start, .startOver: startRecognition()
@@ -445,6 +490,8 @@ final class WakeWordListener: ObservableObject {
         }
         if case .request(let request) = following, !request.isFinishing {
             onLevel?(SpeechController.shownLevel(decibels))
+            // Whether the user talks counts at once when a command is about to go, or the request is about to end.
+            if request.quickEnd.isAsking || request.letGoAt != nil { checkWhetherDone() }
         }
     }
 
@@ -460,12 +507,13 @@ final class WakeWordListener: ObservableObject {
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
         request.contextualStrings = ["Wingsuit", "Hey Wingsuit"]
-        relay.send(to: Self.destination(request))
-        self.request = request
-        task = recognizer.recognitionTask(with: request, resultHandler: Self.makeResultHandler { [weak self] text, isFinal, trouble in
+        let sound = RecognitionSound(for: request)
+        relay.send(to: sound.take)
+        self.sound = sound
+        task = recognizer.recognitionTask(with: request, resultHandler: Self.makeResultHandler { [weak self] text, endsPhrase, isFinal, trouble in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.recognized(id: id, text: text, isFinal: isFinal, trouble: trouble)
+                    self?.recognized(id: id, text: text, endsPhrase: endsPhrase, isFinal: isFinal, trouble: trouble)
                 }
             }
         })
@@ -475,28 +523,26 @@ final class WakeWordListener: ObservableObject {
     private func endRecognition() {
         recognitionID += 1
         relay?.stopSending()
-        request?.endAudio()
-        request = nil
+        sound?.end()
+        sound = nil
         task?.cancel()
         task = nil
         spoken = SpokenText(marksPauses: true)
         phraseDealtWith = false
+        doubt?.cancel()
+        doubt = nil
     }
 
-    private func recognized(id: Int, text: String?, isFinal: Bool, trouble: SpeechController.Trouble?) {
+    private func recognized(id: Int, text: String?, endsPhrase: Bool = false, isFinal: Bool, trouble: SpeechController.Trouble?) {
         guard id == recognitionID, isOn else { return }
         if let text {
-            spoken.update(text)
-            transcript?.update(text)
+            spoken.update(text, endsPhrase: endsPhrase)
+            transcript?.update(text, endsPhrase: endsPhrase)
         }
         if !spoken.text.isEmpty { recognitionWorks() }
         switch following {
         case .nothing:
-            // Only where they begin what is said: elsewhere the words are talk about wingsuits, or about the app.
-            if !phraseDealtWith, WakePhrase.firstMatch(in: spoken.text, startsMidway: gate.startsMidway) != nil {
-                phraseDealtWith = true
-                phraseHeard()
-            }
+            if !phraseDealtWith { lookForPhrase(nothingMore: isFinal || endsPhrase) }
         case .request:
             takeDown()
         case .stopWord:
@@ -504,6 +550,31 @@ final class WakeWordListener: ObservableObject {
         }
         guard isFinal || trouble != nil, id == recognitionID else { return }
         recognitionOver(trouble: trouble)
+    }
+
+    /// Whether the words have been said. Only where they begin what is said: elsewhere they are talk about wingsuits, or
+    /// about the app. “Play Wingsuit” may be how they were heard, or how “play wingsuit videos” begins: another word
+    /// tells, or a moment without one. `nothingMore`: that moment is over, or recognition says that nothing followed.
+    private func lookForPhrase(nothingMore: Bool) {
+        let match = WakePhrase.firstMatch(in: spoken.text, startsMidway: gate.startsMidway, misheard: .unlessPlayed)
+        if let seconds = match?.secondsOfDoubt, !nothingMore {
+            let words = WakePhrase.words(in: spoken.text).map(\.key).joined(separator: " ")
+            guard doubt == nil || words != doubted else { return }
+            doubted = words
+            doubt?.cancel()
+            let id = recognitionID
+            doubt = Task { [weak self] in
+                await snooze(seconds)
+                guard let self, !Task.isCancelled, self.recognitionID == id, self.isOn, case .nothing = self.following, !self.phraseDealtWith else { return }
+                self.lookForPhrase(nothingMore: true)
+            }
+            return
+        }
+        doubt?.cancel()
+        doubt = nil
+        guard match != nil else { return }
+        phraseDealtWith = true
+        phraseHeard()
     }
 
     private func phraseHeard() {
@@ -527,14 +598,15 @@ final class WakeWordListener: ObservableObject {
         switch use {
         case .request(let timings):
             gate.isHeld = true
-            following = .request(Request(timings: timings, startedAt: Self.clock()))
+            quietThatEnds = nil
+            following = .request(Request(timings: timings, startedAt: Self.clock(), quickEnd: QuickEnd(longestWait: longestWaitForCommand)))
             lastRequestHeardSpeech = false
             onStarted?()
             takeDown()    // what was said in the same breath
             checkWhetherDone()
         case .stopWord:
             gate.isHeld = true
-            following = .stopWord(since: Self.clock())
+            following = .stopWord(StopWord(since: Self.clock()))
             awaitsStopWord = true
             lookForStopWord()
         case .ignore:
@@ -553,7 +625,73 @@ final class WakeWordListener: ObservableObject {
         request.lastWordsAt = Self.clock()
         following = .request(request)
         onPartial?(words)
-        if !request.isFinishing { checkWhetherDone() }
+        guard case .request(var current) = following else { return }    // cancelled meanwhile
+        current.command = quietForCommand?()
+        following = .request(current)
+        if current.isFinishing { waitForCommand() } else { checkWhetherDone() }
+    }
+
+    /// Changes what is known of the request being taken down.
+    private func updateRequest(_ change: (inout Request) -> Void) {
+        guard case .request(var request) = following else { return }
+        change(&request)
+        following = .request(request)
+    }
+
+    /// What is known now of what was said, for a whole command.
+    private func facts(_ request: Request) -> QuickEnd.Facts {
+        QuickEnd.Facts(command: request.command, lastWordsAt: request.lastWordsAt, lastVoiceAt: gate.lastVoiceAt,
+                       voiceEndedAt: gate.activity.voiceEndedAt, lastSoundAt: gate.activity.lastUserSoundAt, lastFillerAt: fillerAfterWords(request),
+                       voicedSince: gate.voicedSince, ignoredUntil: gate.activity.ignoredUntil)
+    }
+
+    /// Recognition gets no more sound, so that it says all it has made out. What the microphone hears from now on is kept.
+    private func askForLastWord() {
+        relay?.hold(keeping: QuickEnd.soundKept)
+        sound?.end()
+    }
+
+    /// The user goes on talking after all, or may: another recognition hears the sound kept, and goes on from there. What was
+    /// heard before stays in front of it.
+    private func goOnWithKeptSound() {
+        startRecognition()
+        transcript?.goOn()
+    }
+
+    /// Nothing more is listened to. Another recognition hears what was only kept, and that is all it gets.
+    private func hearKeptSound() {
+        updateRequest {
+            $0.keptSoundIsUnheard = false
+            $0.command = nil    // until it is known what was said there
+        }
+        goOnWithKeptSound()
+        relay?.stopSending()
+        sound?.end()
+        waitForLastWords()
+    }
+
+    /// A whole command was said, and nothing more came: it goes at once.
+    private func deliverCommand() {
+        guard case .request(let request) = following, !request.isFinishing else { return }
+        updateRequest { $0.isFinishing = true }
+        stopHearing()
+        deliver(isComplete: true)
+    }
+
+    /// Recognition hears no more, and the last words are being worked out. Should it not say when it is done, a whole command
+    /// doesn't wait for that as long as other words do. Not when listening was cut short.
+    private func waitForCommand() {
+        commandTimer?.cancel()
+        commandTimer = nil
+        guard case .request(let request) = following, request.isFinishing, !request.wasCutShort, !request.keptSoundIsUnheard,
+              let command = request.command else { return }
+        let end = request.quickEnd.endWithoutAnswer(command, facts(request), stoppedAt: request.stoppedAt, now: Self.clock())
+        let id = recognitionID
+        commandTimer = Task { [weak self] in
+            await snooze(max(0, end - Self.clock()))
+            guard let self, !Task.isCancelled, self.recognitionID == id else { return }
+            self.deliver(isComplete: true)
+        }
     }
 
     /// When speech-like sound was last heard after the words, if it was. `margin` passes over the first
@@ -574,60 +712,117 @@ final class WakeWordListener: ObservableObject {
 
     /// What the request's rules say now.
     private func verdict(_ request: Request, at now: Double) -> ListeningTimings.Verdict {
-        request.timings.verdict(startedAt: request.startedAt, now: now, lastWordsAt: request.lastWordsAt,
-                                lastFillerAt: fillerAfterWords(request), lastVoiceAt: voiceAfterWords(request),
-                                voicedSince: gate.voicedSince)
+        request.timings.ending(afterQuiet: quietThatEnds)
+            .verdict(startedAt: request.startedAt, now: now, lastWordsAt: request.lastWordsAt,
+                     lastFillerAt: fillerAfterWords(request), lastVoiceAt: voiceAfterWords(request),
+                     voicedSince: gate.voicedSince)
     }
 
     /// How long the end of “Wingsuit” may still be heard after it is made out, in seconds.
     static let endOfWords = 0.4
 
-    /// Ends the request if its timings say it is time to, or looks again when it may be.
+    /// Ends the request if it is time to, or looks again when it may be.
     private func checkWhetherDone() {
-        guard case .request(let request) = following, !request.isFinishing else { return }
+        guard case .request(var request) = following, !request.isFinishing else { return }
         let now = Self.clock()
-        let mayStillBeTalking = request.timings.mayStillBeTalking(now: now, lastWordsAt: request.lastWordsAt,
-                                                                  lastFillerAt: fillerAfterWords(request))
-        switch verdict(request, at: now) {
-        case .listen(let until):
-            timer?.cancel()
-            let id = recognitionID
-            timer = Task { [weak self] in
-                await snooze(until - now)
-                guard let self, !Task.isCancelled, self.recognitionID == id else { return }
-                self.checkWhetherDone()
-            }
-        case .done:
-            finish(cutShort: mayStillBeTalking)
-        case .nothingSaid:
-            finish(cutShort: true)
-        case .tooLong:
-            Log.write("Listened after “Hey Wingsuit” for as long as it may")
-            finish(cutShort: mayStillBeTalking)
+        var until = Double.infinity
+        // The user has ended it, and only their voice is waited for.
+        if let letGoAt = request.letGoAt {
+            until = LettingGo.end(letGoAt: letGoAt, lastPieceAt: lastPieceAt, lastSoundAt: gate.activity.lastUserSoundAt,
+                                  piece: relay?.pieceSeconds ?? LettingGo.usualPiece)
+            if now >= until { return endRequest() }
         }
+        // A whole command goes sooner than other words. Once recognition was asked for its last word, that is seen through.
+        if request.quickEnd.isAsking || request.letGoAt == nil {
+            let step = request.quickEnd.next(facts(request), now: now)
+            following = .request(request)
+            switch step {
+            case .none: break
+            case .wait(let latest): until = min(until, latest)
+            case .ask:
+                askForLastWord()
+                return checkWhetherDone()
+            case .goOn:
+                Log.write("Listening goes on after what was a whole command")
+                goOnWithKeptSound()
+                return checkWhetherDone()
+            case .go: return deliverCommand()
+            }
+        }
+        if request.letGoAt == nil {
+            let mayStillBeTalking = request.timings.mayStillBeTalking(now: now, lastWordsAt: request.lastWordsAt,
+                                                                      lastFillerAt: fillerAfterWords(request))
+            switch verdict(request, at: now) {
+            case .listen(let latest): until = min(until, latest)
+            case .done: return endRequest(cutShort: mayStillBeTalking)
+            case .nothingSaid: return endRequest(cutShort: true)
+            case .tooLong:
+                Log.write("Listened after “Hey Wingsuit” for as long as it may")
+                return endRequest(cutShort: mayStillBeTalking)
+            }
+        }
+        timer?.cancel()
+        guard until < .infinity else { return }
+        let id = recognitionID
+        timer = Task { [weak self] in
+            await snooze(until - now)
+            guard let self, !Task.isCancelled, self.recognitionID == id else { return }
+            self.checkWhetherDone()
+        }
+    }
+
+    /// The user ends the request, and it is delivered. They may still be saying the last word: listening goes on until their
+    /// voice is over, half a second at most (see `LettingGo`). Asked again, or `cutShort`, as they may not have finished, it
+    /// ends at once.
+    func finish(cutShort: Bool = false) {
+        guard case .request(let request) = following, !request.isFinishing else { return }
+        let soundIsComing = engine != nil || soundIsMadeUpForTesting
+        guard !cutShort, request.letGoAt == nil, soundIsComing else { return endRequest(cutShort: cutShort) }
+        updateRequest { $0.letGoAt = Self.clock() }
+        checkWhetherDone()
     }
 
     /// Recognition hears no more of the request, and it is delivered once the last words are worked out.
     /// The microphone stays on, for the next “Hey Wingsuit”.
-    func finish(cutShort: Bool = false) {
+    private func endRequest(cutShort: Bool = false) {
         guard case .request(var request) = following, !request.isFinishing else { return }
         request.isFinishing = true
         request.wasCutShort = cutShort
+        request.stoppedAt = Self.clock()
+        // Recognition was asked for its last word on a command, and what came after that was only kept.
+        request.keptSoundIsUnheard = request.quickEnd.hasKeptVoice(facts(request))
         following = .request(request)
+        stopHearing()
+        guard case .request = following else { return }    // cancelled meanwhile
+        if request.quickEnd.isAsking, !request.quickEnd.awaitsAnswer {
+            guard request.keptSoundIsUnheard else { return deliver(isComplete: true) }
+            hearKeptSound()
+        } else {
+            waitForLastWords()
+        }
+        waitForCommand()
+    }
+
+    /// Recognition normally answers within a second. If it does not, the last words may be missing.
+    private func waitForLastWords() {
         timer?.cancel()
-        relay?.stopSending()
-        self.request?.endAudio()
-        // The stop sound is about to play, and the microphone hears it.
-        gate.ignoreSound(until: Self.clock() + ListeningSound.stop.length + 0.15)
-        onLevel?(0)
-        onFinishing?()
-        // Recognition normally answers within a second. If it does not, the last words may be missing.
         let id = recognitionID
         timer = Task { [weak self] in
             await snooze(self?.longestWait ?? 0)
             guard let self, !Task.isCancelled, self.recognitionID == id else { return }
             self.deliver(isComplete: false)
         }
+    }
+
+    /// Recognition hears no more of the request, and the app is told.
+    private func stopHearing() {
+        timer?.cancel()
+        relay?.stopSending()
+        sound?.end()
+        // The stop sound is about to play, and the microphone hears it.
+        gate.ignoreSound(until: Self.clock() + ListeningSound.stop.length + 0.15)
+        onLevel?(0)
+        onFinishing?()
     }
 
     /// Ends the request without delivering anything.
@@ -657,7 +852,14 @@ final class WakeWordListener: ObservableObject {
         switch following {
         case .request(let request):
             if request.isFinishing {
+                // The user talked on after it was asked for its last word, and has ended listening since.
+                if request.keptSoundIsUnheard { return hearKeptSound() }
                 return deliver(isComplete: endedByItself)
+            }
+            // It has said its last word on a whole command: the command goes, or listening goes on.
+            if request.quickEnd.awaitsAnswer {
+                updateRequest { $0.quickEnd.answered(at: Self.clock(), isCertain: endedByItself) }
+                return checkWhetherDone()
             }
             // It ended by itself, as recognition does on some versions of macOS after a pause. While the request's
             // own rules say to listen on, another recognition goes on from here, as this one would have.
@@ -678,10 +880,10 @@ final class WakeWordListener: ObservableObject {
                 && !request.timings.mayStillBeTalking(now: Self.clock(), lastWordsAt: request.lastWordsAt,
                                                       lastFillerAt: fillerAfterWords(request))
             deliver(isComplete: isComplete)
-        case .stopWord(let since):
+        case .stopWord(let stopWord):
             // “Stop” may still come, and another recognition hears it.
-            if endedByItself, Self.clock() < stopWordDeadline(since: since), goOnWithAnotherRecognition() { return }
-            endFollowing()
+            if endedByItself, Self.clock() < deadline(of: stopWord), goOnWithAnotherRecognition() { return }
+            endStopWord()
         case .nothing:
             // It gave up by itself, or broke down. The next speech-like sound starts another. Having ended by
             // itself, it heard what was said up to a pause: the next one starts after that, rather than with the
@@ -728,17 +930,26 @@ final class WakeWordListener: ObservableObject {
     // MARK: “Hey Wingsuit, stop”
 
     private func lookForStopWord() {
-        guard case .stopWord(let since) = following else { return }
-        if WakePhrase.stopIntent(of: transcript?.afterLast ?? "") == .stop {
-            Log.write("Heard “Hey Wingsuit, stop”")
-            endFollowing()
-            onStopWord?()
-            return
-        }
-        // Not yet. It waits a few seconds, and a moment longer while the user is still talking.
+        guard case .stopWord(var stopWord) = following else { return }
         let now = Self.clock()
-        let end = stopWordDeadline(since: since)
-        guard now < end else { return endFollowing() }
+        let words = transcript?.afterLast ?? ""
+        if words != stopWord.words {
+            stopWord.words = words
+            stopWord.lastWordsAt = now
+        }
+        // Not yet, as a rule. It waits a few seconds, and a moment longer while the user is still talking.
+        var end = deadline(of: stopWord)
+        switch stopHeard(words) {
+        case .now?: return stopWordHeard(at: now)
+        // “Stop the music”: Claude is left alone. While the user types in the chat, nothing else is taken down.
+        case .somethingElse?: return endFollowing()
+        case .soon(let seconds)?:
+            stopWord.stopHeardAt = stopWord.stopHeardAt ?? now
+            end = min(end, (stopWord.stopHeardAt ?? now) + seconds)
+        case nil: stopWord.stopHeardAt = nil
+        }
+        following = .stopWord(stopWord)
+        guard now < end else { return endStopWord() }
         timer?.cancel()
         let id = recognitionID
         timer = Task { [weak self] in
@@ -748,10 +959,25 @@ final class WakeWordListener: ObservableObject {
         }
     }
 
-    /// Until when “stop” is waited for, the words having been heard at `since`: see `WakePhrase.stopWordDeadline`.
-    private func stopWordDeadline(since: Double) -> Double {
+    /// Until when “stop” is waited for: see `WakePhrase.stopWordDeadline`. After “cancel”, which may go on, as in “cancel the
+    /// second one”, for as long again.
+    private func deadline(of stopWord: StopWord) -> Double {
+        let heardAt = SaidWhileWorking.onlyStops(stopWord.words) ? stopWord.lastWordsAt ?? stopWord.since : stopWord.since
         let talkingUntil = gate.lastSpeechAt.map { $0 + ListeningTimings.pressOnce.speechLingers }
-        return WakePhrase.stopWordDeadline(heardAt: since, talkingUntil: talkingUntil)
+        return WakePhrase.stopWordDeadline(heardAt: heardAt, talkingUntil: talkingUntil)
+    }
+
+    /// Nothing more is waited for. “Stop” or “cancel”, with nothing after it, stops Claude; anything else comes to nothing.
+    private func endStopWord() {
+        guard case .stopWord(let stopWord) = following,
+              stopWord.stopHeardAt != nil || SaidWhileWorking.onlyStops(stopWord.words) else { return endFollowing() }
+        stopWordHeard(at: stopWord.lastWordsAt ?? stopWord.since)
+    }
+
+    private func stopWordHeard(at time: Double) {
+        Log.write("Heard “Hey Wingsuit, stop”")
+        endFollowing()
+        onStopWord?(time)
     }
 
     // MARK: Ending
@@ -789,6 +1015,8 @@ final class WakeWordListener: ObservableObject {
         transcript = nil
         timer?.cancel()
         timer = nil
+        commandTimer?.cancel()
+        commandTimer = nil
         if awaitsStopWord { awaitsStopWord = false }
         endRecognition()
         relay?.forgetRecent()
@@ -809,13 +1037,13 @@ final class WakeWordListener: ObservableObject {
     /// Behaves as if recognition had reported these words: normally all of them since it started, but a report
     /// may also hold only what was said since a pause, as on versions of macOS that begin again from nothing.
     /// If no recognition is running, one starts, as speech-like sound would start it. Safe mode only.
-    func rehearse(hearing words: String?, isFinal: Bool = false) {
+    func rehearse(hearing words: String?, endsPhrase: Bool = false, isFinal: Bool = false) {
         guard SafeMode.isOn, isOn else { return }
         if !gate.isRecognizing {
             gate.recognitionStarted(at: Self.clock())
             startRecognition()
         }
-        recognized(id: recognitionID, text: words, isFinal: isFinal, trouble: nil)
+        recognized(id: recognitionID, text: words, endsPhrase: endsPhrase, isFinal: isFinal, trouble: nil)
     }
 
     /// Behaves as if recognition had given up. Safe mode only.
@@ -839,28 +1067,12 @@ final class WakeWordListener: ObservableObject {
         }
     }
 
-    nonisolated private static func makeTap(
-        relay: SoundRelay<AVAudioPCMBuffer>, voicing: VoicedSoundTap,
-        report: @escaping @Sendable (_ decibels: Double, _ voicedFor: Double, _ stillVoicedFor: Double, _ time: Double) -> Void
-    ) -> AVAudioNodeTapBlock {
-        { buffer, _ in
-            // A copy of its own: the moments kept for the next recognition outlive the engine's buffer.
-            guard let copy = copied(buffer) else { return }
-            relay.take(copy, seconds: Double(copy.frameLength) / max(copy.format.sampleRate, 1))
-            let voiced = voicing.voicing(copy)
-            report(SpeechController.decibels(of: copy), voiced.longest, voiced.still, clock())
-        }
-    }
-
-    nonisolated private static func destination(_ request: SFSpeechAudioBufferRecognitionRequest) -> (AVAudioPCMBuffer) -> Void {
-        { buffer in request.append(buffer) }
-    }
-
     nonisolated private static func makeResultHandler(
-        _ report: @escaping @Sendable (_ text: String?, _ isFinal: Bool, _ trouble: SpeechController.Trouble?) -> Void
+        _ report: @escaping @Sendable (_ text: String?, _ endsPhrase: Bool, _ isFinal: Bool, _ trouble: SpeechController.Trouble?) -> Void
     ) -> (SFSpeechRecognitionResult?, Error?) -> Void {
         { result, error in
-            report(result?.bestTranscription.formattedString, result?.isFinal ?? false, error.map(SpeechController.Trouble.init))
+            report(result?.bestTranscription.formattedString, result?.speechRecognitionMetadata != nil, result?.isFinal ?? false,
+                   error.map(SpeechController.Trouble.init))
         }
     }
 
@@ -895,12 +1107,11 @@ enum WakeStatus: Equatable {
     case paused(WakePause)
     case problem(WakeProblem)
 
-    /// The line under the switch. `whileClaudeWorks`: only “Hey Wingsuit, stop” is listened for now.
-    func line(whileClaudeWorks: Bool) -> String {
+    /// The line under the switch.
+    var line: String {
         switch self {
         case .off: return ""
-        case .listening:
-            return whileClaudeWorks ? "Listening for “Hey Wingsuit, stop” while Claude works." : "Listening for “Hey Wingsuit”."
+        case .listening: return "Listening for “Hey Wingsuit”."
         case .paused(let pause): return pause.line
         case .problem(let problem): return problem.line
         }
@@ -960,8 +1171,9 @@ enum WakeProblem: Equatable {
             return "The microphone or Speech Recognition is turned off for Wingsuit, so it can’t listen for “Hey Wingsuit”. "
                 + "Turn them on in System Settings."
         case .noOnDeviceRecognition(let language):
-            return "This Mac can’t recognize \(language.nameInEnglish) speech on its own yet, so Wingsuit can’t listen for "
-                + "“Hey Wingsuit”. Turn on Dictation in Keyboard settings, or pick another voice language."
+            // Asked whether it can, macOS downloads the language, which can take a while. Wingsuit asks again every now and then.
+            return "This Mac can’t recognize \(language.nameInEnglish) speech on its own yet. macOS may be downloading what it needs: "
+                + "then “Hey Wingsuit” starts working by itself. If it doesn’t, turn on Dictation in Keyboard settings, or pick another voice language."
         case .notInLanguage(let language):
             return "Wingsuit can’t listen for “Hey Wingsuit” in \(language.nameInEnglish) yet. Pick another voice language to use it."
         case .dictationOff:

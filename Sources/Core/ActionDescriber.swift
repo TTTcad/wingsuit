@@ -17,35 +17,27 @@ enum ActionDescriber {
     static func describe(toolName: String, input: JSONValue) -> ActionDescription {
         let arguments = ToolArguments(input)
         guard let tool = ToolName(rawValue: shortName(toolName)) else {
+            if toolName == WebLookup.toolName { return ActionDescription(title: WebLookup.title(input: input), symbol: WebLookup.symbol) }
             return ActionDescription(title: "Working", symbol: "gearshape")
         }
+        // Claude's own words for it, such as “Opening Settings”, say more than “Clicking”. What is typed is always shown as it is.
+        let label = ActionLabel.given(in: arguments)
 
         switch tool {
         case .screenshot:
             return ActionDescription(title: "Looking at your screen", symbol: "eye")
 
         case .click:
-            let clicks = (try? arguments.optionalInt("clicks")) ?? nil
-            let button = ((try? arguments.optionalString("button")) ?? nil)?.lowercased()
-            let title: String
-            if button == "right" {
-                title = "Right-clicking"
-            } else if clicks == 2 {
-                title = "Double-clicking"
-            } else if clicks == 3 {
-                title = "Triple-clicking"
-            } else {
-                title = "Clicking"
-            }
-            return ActionDescription(title: title, symbol: "cursorarrow.click")
+            let standard = ClickHow(arguments).seconds == nil ? clicking(arguments) : "Holding the mouse button"
+            return ActionDescription(title: label ?? standard, symbol: "cursorarrow.click")
 
         case .drag:
-            return ActionDescription(title: "Dragging", symbol: "hand.draw")
+            return ActionDescription(title: label ?? "Dragging", symbol: "hand.draw")
 
         case .scroll:
             let direction = ((try? arguments.optionalString("direction")) ?? nil) ?? ""
             let suffix = ToolCatalog.scrollDirections.contains(direction) ? " \(direction)" : ""
-            return ActionDescription(title: "Scrolling\(suffix)", symbol: "arrow.up.and.down")
+            return ActionDescription(title: label ?? "Scrolling\(suffix)", symbol: "arrow.up.and.down")
 
         case .typeText:
             let text = ((try? arguments.optionalString("text")) ?? nil) ?? ""
@@ -53,11 +45,16 @@ enum ActionDescriber {
 
         case .pressKey:
             let keys = ((try? arguments.optionalString("keys")) ?? nil) ?? ""
-            let shown = (try? KeyCombo.parse(keys))?.spokenString ?? keys
-            return ActionDescription(title: "Pressing \(shown.isEmpty ? "a key" : preview(shown))", symbol: "command")
+            let standard = (try? KeyPresses(arguments))?.title ?? "Pressing \(keys.isEmpty ? "a key" : preview(keys))"
+            return ActionDescription(title: label ?? standard, symbol: "command")
+
+        case .chooseMenu:
+            let path = (try? MenuPath(arguments))?.shown
+            return ActionDescription(title: label ?? "Choosing \(path.map { preview($0, limit: 60) } ?? "from a menu")", symbol: "filemenu.and.selection")
 
         case .moveMouse:
-            return ActionDescription(title: "Moving the pointer", symbol: "cursorarrow.motionlines")
+            let standard = MouseMove.isByAmount(arguments) ? "Moving the mouse" : "Moving the pointer"
+            return ActionDescription(title: label ?? standard, symbol: "cursorarrow.motionlines")
 
         case .openApp:
             let name = preview(((try? arguments.optionalString("name")) ?? nil) ?? "", limit: 40)
@@ -78,9 +75,7 @@ enum ActionDescriber {
             let described = steps.map { describe(toolName: $0.tool.rawValue, input: $0.arguments) }
             if described.count == 1, let only = described.first { return only }
             // "Clicking, typing “hello” and pressing Return"
-            let titles = described.enumerated().map { index, item in
-                index == 0 ? item.title : item.title.prefix(1).lowercased() + item.title.dropFirst()
-            }
+            let titles = described.enumerated().map { index, item in index == 0 ? item.title : inMidSentence(item.title) }
             let title = titles.count <= 3
                 ? titles.dropLast().joined(separator: ", ") + " and " + (titles.last ?? "")
                 : titles.prefix(2).joined(separator: ", ") + " and \(titles.count - 2) more"
@@ -105,7 +100,35 @@ enum ActionDescriber {
 
         case .forget:
             return ActionDescription(title: "Removing from memory", symbol: "brain")
+
+        case .watchFor:
+            let name = preview(((try? arguments.optionalString("name")) ?? nil) ?? "", limit: 40)
+            return ActionDescription(title: name.isEmpty ? "Starting to watch the screen" : "Watching for “\(name)”", symbol: "eye")
+
+        case .setTimer:
+            if let seconds = (try? arguments.optionalDouble("seconds")) ?? nil {
+                return ActionDescription(title: "Setting a timer for \(WaitClock.length(seconds))", symbol: WaitWording.timer)
+            }
+            let time = WaitWording.reminderTime(((try? arguments.optionalString("at")) ?? nil) ?? "")
+            return ActionDescription(title: time.isEmpty ? "Setting a timer" : "Setting a reminder for \(time)", symbol: WaitWording.timer)
+
+        case .stopWaiting:
+            return ActionDescription(title: "Stopping the wait", symbol: "eye.slash")
         }
+    }
+
+    /// "Clicking", "Right-clicking" and so on.
+    static func clicking(_ arguments: ToolArguments) -> String {
+        let clicks = (try? arguments.optionalInt("clicks")) ?? nil
+        let button = ((try? arguments.optionalString("button")) ?? nil)?.lowercased()
+        if button == "right" { return "Right-clicking" }
+        return clicks == 2 ? "Double-clicking" : clicks == 3 ? "Triple-clicking" : "Clicking"
+    }
+
+    /// Without its capital first letter, unless that belongs to the word, as in “URL”.
+    private static func inMidSentence(_ title: String) -> String {
+        if let second = title.dropFirst().first, second.isUppercase { return title }
+        return title.prefix(1).lowercased() + title.dropFirst()
     }
 
     /// What the user is asked to allow when every action needs their OK.
@@ -133,7 +156,7 @@ enum ActionDescriber {
         var shown = Set<Int>()
         var next = 0
         return steps.map { step in
-            let count = ActionBatch.spotCount(step.tool)
+            let count = ActionBatch.spotCount(step)
             let own = Array(numbers[next..<next + count])
             next += count
             let again = count > 0 && own.allSatisfy(shown.contains)
@@ -164,28 +187,38 @@ enum ActionDescriber {
             default: verb = count
             }
             verb = (KeyModifier.displayOrder.filter(held.contains).map(\.spokenName) + [verb]).joined(separator: "-")
-            return verb.prefix(1).uppercased() + verb.dropFirst() + " " + spot
+            let how = ClickHow(arguments)
+            return verb.prefix(1).uppercased() + verb.dropFirst() + " " + (how.inPlace ? "without moving the mouse" : spot)
+                + (how.seconds.map { " and hold for \(HandTiming.words($0))" } ?? "")
         case .drag:
+            // The left button goes without saying.
+            let button = ((try? arguments.optionalString("button")) ?? nil)?.lowercased() ?? "left"
+            let with = ToolCatalog.mouseButtons.contains(button) && button != "left" ? " with the \(button) button" : ""
             // Without numbers, the drag's two ends are the one circle showing.
             guard let ends = circles, ends.count == 2, ends[0] != ends[1] else {
-                return "Drag at \(circles?.first.map { "circle \($0)" } ?? "the circled spot")"
+                return "Drag\(with) at \(circles?.first.map { "circle \($0)" } ?? "the circled spot")"
             }
-            return "Drag from circle \(ends[0]) to circle \(ends[1])"
+            return "Drag\(with) from circle \(ends[0]) to circle \(ends[1])"
         case .scroll:
             let direction = ((try? arguments.optionalString("direction")) ?? nil)?.lowercased() ?? ""
             let way = ToolCatalog.scrollDirections.contains(direction) ? " \(direction)" : ""
             return "Scroll\(way) at \(spot)"
         case .moveMouse:
+            if MouseMove.isByAmount(arguments) {
+                return "Move the mouse \((try? MouseMove.amount(arguments))??.words ?? "a little")"
+            }
             return "Move the pointer to \(spot)"
         case .typeText:
             let text = ((try? arguments.optionalString("text")) ?? nil) ?? ""
             let pressesReturn = ((try? arguments.optionalBool("press_enter")) ?? nil) ?? false
             return typingQuestion(text, pressesReturn: pressesReturn, limit: typingLimit)
         case .pressKey:
+            if let keys = try? KeyPresses(arguments) { return keys.question }
             let keys = ((try? arguments.optionalString("keys")) ?? nil) ?? ""
-            let shown = (try? KeyCombo.parse(keys))?.spokenString ?? keys
-            let times = min(max(((try? arguments.optionalInt("repeat")) ?? nil) ?? 1, 1), 50)
-            return "Press \(shown.isEmpty ? "a key" : preview(shown))\(times > 1 ? " \(times) times" : "")"
+            return "Press \(keys.isEmpty ? "a key" : preview(keys))"
+        case .chooseMenu:
+            let app = preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
+            return "Choose \((try? MenuPath(arguments))?.shown ?? "something from a menu")" + (app.isEmpty ? "" : " in \(app)")
         case .openApp:
             let name = preview(((try? arguments.optionalString("name")) ?? nil) ?? "", limit: 60)
             return "Open \(name.isEmpty ? "an app" : name)"
@@ -199,7 +232,7 @@ enum ActionDescriber {
             return "Wait \(shown) seconds"
         case .doActions:
             return listQuestion(input)
-        case .screenshot, .highlight, .clearHighlights, .requestApproval, .remember, .forget:
+        case .screenshot, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting:
             return describe(toolName: tool.rawValue, input: input).title
         }
     }

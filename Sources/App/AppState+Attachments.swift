@@ -34,9 +34,9 @@ extension AppState: AttachmentReceiving {
         SafeMode.isOn ? pasteboardForTesting : NSPasteboard.general
     }
 
-    /// Attachments can be added while the chat waits for a request. While Claude works, or while
-    /// the checklist shows, there is nowhere to show them.
-    var canAttach: Bool { phase == .idle && !showsChecklist }
+    /// Attachments can be added for the next request, or, while Claude works, for what the user adds
+    /// to that. While the checklist shows, there is nowhere to show them.
+    var canAttach: Bool { phase != .stopping && !showsChecklist }
 
     func acceptsDrop(from pasteboard: NSPasteboard) -> Bool? {
         guard AttachableContent.hasAny(on: pasteboard) else { return nil }
@@ -50,6 +50,7 @@ extension AppState: AttachmentReceiving {
         attach(content)
         // Ready for the question.
         showPanel(focus: true)
+        typeWhileWorking()
         return true
     }
 
@@ -66,7 +67,7 @@ extension AppState: AttachmentReceiving {
 
     /// What the drop highlight says when what is dragged over the chat can't be attached.
     var dropRefusal: String {
-        if phase != .idle { return "Claude is busy. Drop it again once it’s done." }
+        if phase == .stopping { return "Claude is just stopping. Drop it again in a moment." }
         if showsChecklist { return "Finish setting up Wingsuit first." }
         return AttachmentTray.fullHint
     }

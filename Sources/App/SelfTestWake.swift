@@ -80,7 +80,7 @@ extension SelfTest {
         var gotReply = false
         let didNotCatchThat = Hint(text: "Claude didn't catch that. Try again, or type instead.")
 
-        func hear(_ words: String?, isFinal: Bool = false) { listener.rehearse(hearing: words, isFinal: isFinal) }
+        func hear(_ words: String?, endsPhrase: Bool = false, isFinal: Bool = false) { listener.rehearse(hearing: words, endsPhrase: endsPhrase, isFinal: isFinal) }
         func press() {
             state.hotKeyDown()
             state.hotKeyUp()
@@ -155,29 +155,28 @@ extension SelfTest {
         check("and what listening on after replies does",
               WakeWordSettingsRows.keepListeningFootnote
                   == "After Wingsuit answers something you said, it listens for 3 more seconds, so you can just keep talking.")
-        let noOnDevice = WakeStatus.problem(.noOnDeviceRecognition(.french)).line(whileClaudeWorks: false)
+        let noOnDevice = WakeStatus.problem(.noOnDeviceRecognition(.french)).line
         check("a Mac that can't recognize the language on its own is told what to do, with the language's name in English",
-              noOnDevice == "This Mac can’t recognize French speech on its own yet, so Wingsuit can’t listen for “Hey Wingsuit”. "
-                  + "Turn on Dictation in Keyboard settings, or pick another voice language."
+              noOnDevice == "This Mac can’t recognize French speech on its own yet. macOS may be downloading what it needs: then “Hey Wingsuit” starts "
+                  + "working by itself. If it doesn’t, turn on Dictation in Keyboard settings, or pick another voice language."
                   && WakeStatus.problem(.noOnDeviceRecognition(.french)).buttonTitle == "Open System Settings", noOnDevice)
         check("each state has a line of its own, and a button only where there is something to do",
-              WakeStatus.listening.line(whileClaudeWorks: false) == "Listening for “Hey Wingsuit”."
-                  && WakeStatus.listening.line(whileClaudeWorks: true) == "Listening for “Hey Wingsuit, stop” while Claude works."
-                  && WakeStatus.paused(.talking).line(whileClaudeWorks: false) == "Paused while you talk to Wingsuit."
-                  && WakeStatus.paused(.away).line(whileClaudeWorks: false) == "Paused while your Mac is locked or asleep."
+              WakeStatus.listening.line == "Listening for “Hey Wingsuit”."
+                  && WakeStatus.paused(.talking).line == "Paused while you talk to Wingsuit."
+                  && WakeStatus.paused(.away).line == "Paused while your Mac is locked or asleep."
                   && WakeStatus.listening.buttonTitle == nil && WakeStatus.paused(.away).buttonTitle == nil
                   && WakeStatus.problem(.notAsked).buttonTitle == "Allow…"
                   && WakeStatus.problem(.notAllowed).buttonTitle == "Open System Settings"
                   && WakeStatus.problem(.keepsFailing("The microphone keeps changing.")).buttonTitle == nil)
         let notInJapanese = WakeStatus.problem(.notInLanguage(.japanese))
         check("in a language it can't make the words out in, it says so, and how to use it",
-              notInJapanese.line(whileClaudeWorks: false)
+              notInJapanese.line
                   == "Wingsuit can’t listen for “Hey Wingsuit” in Japanese yet. Pick another voice language to use it."
-                  && notInJapanese.buttonTitle == nil, notInJapanese.line(whileClaudeWorks: false))
+                  && notInJapanese.buttonTitle == nil, notInJapanese.line)
         check("with only a Bluetooth headset's microphone, it says why it waits",
-              WakeStatus.paused(.bluetooth).line(whileClaudeWorks: false)
+              WakeStatus.paused(.bluetooth).line
                   == "Paused while the only microphone is your Bluetooth headset’s, so it keeps sounding its best.")
-        let givenUp = WakeStatus.problem(.keepsFailing("No microphone was found.")).line(whileClaudeWorks: false)
+        let givenUp = WakeStatus.problem(.keepsFailing("No microphone was found.")).line
         check("having given up, it says it tries again by itself, and how to try now",
               givenUp == "Wingsuit stopped listening for “Hey Wingsuit”. No microphone was found. "
                   + "Wingsuit will try again by itself later. To try now, turn this off and on again.", givenUp)
@@ -226,7 +225,7 @@ extension SelfTest {
         state.setVoiceLanguage(unsupported)
         check("in a language this Mac can't recognize on its own, it doesn't listen, and says what to do",
               !listener.isListening && listener.status == .problem(.noOnDeviceRecognition(unsupported))
-                  && listener.status.line(whileClaudeWorks: false).contains("recognize German speech"), "\(listener.status)")
+                  && listener.status.line.contains("recognize German speech"), "\(listener.status)")
         opened = []
         state.followWakeRemedy()
         check("with a button for the Keyboard settings, where Dictation is", opened == [.openDictationSettings], "\(opened)")
@@ -398,6 +397,75 @@ extension SelfTest {
         check("all of which is sent", gotReply && harness.received.count == received + 4
               && sentWords.contains("\nOpen the Downloads folder\n"), harness.summary())
 
+        // As recorded on this Mac: after two seconds of quiet a phrase is marked as over, and the next begins from nothing.
+        hear("Hey Wingsuit")
+        _ = await listening()
+        hear("Open Safari")
+        hear("Open Safari", endsPhrase: true)
+        hear("And")
+        hear("And " + TestHarness.request("go to YouTube", [["say": "On my way"]]))
+        check("nothing is lost before a pause, however short it is", state.draft.hasPrefix("Open Safari And go to YouTube"), state.draft)
+        _ = await lastWords()
+        gotReply = await replied("On my way")
+        sentWords = harness.received.last ?? ""
+        check("and all of that is sent, too", gotReply && harness.received.count == received + 5
+              && sentWords.contains("\nOpen Safari And go to YouTube\n"), harness.summary())
+
+        // “Hey Wingsuit” heard as “play Wingsuit”, as recognition on this Mac does with some voices: another word tells, or
+        // a moment without one.
+        sounds = []
+        var began = WakeWordListener.clock()
+        hear("Play Wingsuit")
+        let atOnce = state.voiceState != .off
+        await snooze(0.3)
+        hear("Play Wingsuit")
+        let called = await listening()
+        let waited = WakeWordListener.clock() - began
+        check("“play Wingsuit” calls it after a moment without another word", !atOnce && called && state.voiceSource == .wakeWord
+              && waited > WakePhrase.secondsToBeSure - 0.05 && waited < WakePhrase.secondsToBeSure + 0.4, "after \(waited) s")
+        hear("Play Wingsuit " + TestHarness.request("open the Music folder", [["say": "Opened Music"]]))
+        check("and what follows is the request", state.draft.hasPrefix("Open the Music folder"), state.draft)
+        _ = await lastWords()
+        gotReply = await replied("Opened Music")
+        sentWords = harness.received.last ?? ""
+        check("which is sent without the words", gotReply && harness.received.count == received + 6 && sentWords.contains("\nOpen the Music folder\n"), harness.summary())
+        hear("Play Wingsuit open")
+        check("another word right after it calls it at once", state.voiceState != .off && state.voiceSource == .wakeWord, "\(state.voiceState)")
+        state.cancelVoice()
+        hear(nil, isFinal: true)
+        began = WakeWordListener.clock()
+        hear("Play wingsuit")
+        await snooze(WakePhrase.secondsToBeSure / 2)
+        hear("Play wingsuit videos")
+        await snooze(WakePhrase.secondsToBeSure + 0.3)
+        check("“play wingsuit videos” doesn't", state.voiceState == .off && !listener.isTakingDownRequest && harness.received.count == received + 6, "\(state.voiceState)")
+        hear(nil, isFinal: true)
+        // As recorded: “footage” is written as “foot” for more than half a second.
+        hear("Play Wingsuit")
+        hear("Play Wingsuit foot")
+        await snooze(0.75)
+        let wasQuiet = state.voiceState == .off
+        hear("Play Wingsuit footage")
+        await snooze(WakePhrase.secondsForAWord + 0.2)
+        check("nor does it when a word is only half written at first", wasQuiet && state.voiceState == .off, "\(state.voiceState)")
+        hear(nil, isFinal: true)
+        hear("Play Wingsuit on")
+        await snooze(0.4)
+        hear("Play Wingsuit on my desktop")
+        check("“on my desktop” is nothing to play", state.voiceSource == .wakeWord && state.voiceState != .off, "\(state.voiceState)")
+        state.cancelVoice()
+        hear(nil, isFinal: true)
+        hear("Let's play Wingsuit")
+        await snooze(WakePhrase.secondsToBeSure + 0.3)
+        check("nor does it in the middle of a sentence", state.voiceState == .off, "\(state.voiceState)")
+        hear(nil, isFinal: true)
+        hear("Play Wingsuit")
+        hear(nil, isFinal: true)
+        await snooze(WakePhrase.secondsToBeSure + 0.3)
+        check("recognition that ends by itself right after it says that nothing followed", state.voiceSource == .wakeWord && state.voiceState != .off, "\(state.voiceState)")
+        state.cancelVoice()
+        hear(nil, isFinal: true)
+
         // Pressing the shortcut sends at once.
         state.pressOnceTimings.quiet = 5
         sounds = []
@@ -494,33 +562,47 @@ extension SelfTest {
 
         var sent = state.send(TestHarness.request("Long job", [["say": "Working on it"], ["sleep": 30], ["say": "Finished"]]), mode: .act)
         _ = await working("Working on it")
-        check("while Claude works, it listens for “Hey Wingsuit, stop”", sent && listener.isListening
-              && listener.status.line(whileClaudeWorks: state.isBusy) == "Listening for “Hey Wingsuit, stop” while Claude works.")
+        check("while Claude works, it goes on listening", sent && listener.isListening
+              && listener.status.line == "Listening for “Hey Wingsuit”.")
+        state.hidePanel()
         sounds = []
         received = harness.received.count
         hear("Hey Wingsuit")
-        check("“Hey Wingsuit” shows the dot, and nothing else", listener.awaitsStopWord && dot.isShowing
-              && state.voiceState == .off && sounds.isEmpty && state.phase == .working)
+        check("“Hey Wingsuit” shows the dot, and Claude gives way at once, with the chat still closed", state.voiceState == .listening
+              && dot.isShowing && state.voiceSource == .wakeWord && state.router.talk.floor.isTalking && state.phase == .working
+              && !panel.isVisible, "\(state.voiceState)")
         hear("Hey Wingsuit, stop.")
         let stoppedByVoice = await waitUntil(5) { state.phase == .idle }
-        check("“stop” after it stops Claude, as the Stop button does, with the stop sound",
+        await snooze(0.4)    // the start sound would have come by now
+        check("“stop” after it stops Claude at once, as the Stop button does. Said in one breath, only the stop sound plays",
               stoppedByVoice && harness.kinds.last == .note("Stopped.") && sounds == [.stop]
                   && !harness.kinds.contains(.assistant("Finished")), "\(sounds.map(\.rawValue)), \(harness.summary())")
-        check("the dot goes", await dotIsGone() && !listener.awaitsStopWord)
+        check("the dot goes, and nothing went to Claude", await dotIsGone() && state.voiceState == .off && state.draft.isEmpty
+              && harness.received.count == received, "\(harness.received.count - received) sent")
+
+        // Heard as “play Wingsuit, stop”, as recognition on this Mac does with some voices.
+        sent = state.send(TestHarness.request("Long job", [["say": "Working on it for you"], ["sleep": 30], ["say": "Finished"]]), mode: .act)
+        _ = await working("Working on it for you")
+        hear("Play Wingsuit stop")
+        let stoppedAsPlay = await waitUntil(5) { state.phase == .idle }
+        check("heard as “play Wingsuit, stop”, it stops Claude too", sent && stoppedAsPlay && harness.kinds.last == .note("Stopped."), harness.summary())
+        _ = await dotIsGone()
 
         // Recognition that begins again from nothing between the words and “stop”, or ends by itself there.
         sent = state.send(TestHarness.request("Long job", [["say": "Working on it once more"], ["sleep": 30], ["say": "Finished"]]), mode: .act)
         _ = await working("Working on it once more")
+        sounds = []
         hear("Hey Wingsuit")
+        check("with a pause after the words, the start sound says it is listening", await waitUntil(2) { sounds == [.start] })
         hear("Stop.")
         let stoppedAfterPause = await waitUntil(5) { state.phase == .idle }
-        check("“stop” after a pause stops Claude too", sent && stoppedAfterPause && harness.kinds.last == .note("Stopped."),
-              harness.summary())
+        check("“stop” after a pause stops Claude too", sent && stoppedAfterPause && harness.kinds.last == .note("Stopped.")
+              && sounds == [.start, .stop], harness.summary())
         sent = state.send(TestHarness.request("Long job", [["say": "Working on it one more time"], ["sleep": 30], ["say": "Finished"]]),
                           mode: .act)
         _ = await working("Working on it one more time")
         hear("Hey Wingsuit", isFinal: true)
-        let goesOn = listener.awaitsStopWord && dot.isShowing
+        let goesOn = listener.isTakingDownRequest && dot.isShowing
         hear("stop")
         let stoppedAfterEnd = await waitUntil(5) { state.phase == .idle }
         check("and so does “stop” heard by another recognition, after the one that heard the words ended by itself",
@@ -531,13 +613,38 @@ extension SelfTest {
         sent = state.send(TestHarness.request("Long job", [["say": "Working on it again"], ["sleep": 30], ["say": "Finished"]]), mode: .act)
         _ = await working("Working on it again")
         sounds = []
-        hear("Hey Wingsuit, open Safari")
-        check("anything else after the words is not taken for a request", listener.awaitsStopWord && state.voiceState == .off)
+        hear("Hey Wingsuit, the other one")
+        check("anything else after the words is taken down, to add to what Claude does", state.voiceState == .listening
+              && state.draft == "The other one" && state.phase == .working, state.draft)
+        state.cancelVoice()
+        check("cancelled, nothing comes of it, and Claude goes on",
+              await dotIsGone() && state.phase == .working && !state.router.talk.floor.isTaken(at: SpeechController.clock()))
+        // With the user typing in the chat just then, what follows is not taken down. “Stop” still counts.
+        state.showPanel(focus: false)
+        state.typeWhileWorking()
+        let chatHasKeyboard = await waitUntil(2) { panel.isKey }
+        await typeKey(0, "a")
+        let typed = state.draft
+        hear("Hey Wingsuit")
+        check("while the user types in the chat, only “stop” is listened for after the words", chatHasKeyboard
+              && listener.awaitsStopWord && dot.isShowing && state.voiceState == .off && state.draft == typed,
+              "key \(chatHasKeyboard), \(state.voiceState), \(state.draft)")
         let decided = await waitUntil(WakeWordListener.secondsForStopWord + WakeWordListener.moreSecondsForStopWord + 0.5) {
             !listener.awaitsStopWord
         }
         check("after a few seconds without “stop”, the dot goes, and Claude goes on",
-              decided && state.phase == .working && !dot.isShowing && sounds.isEmpty)
+              decided && state.phase == .working && !dot.isShowing)
+        await typeKey(0, "a")
+        hear("Hey Wingsuit, cancel")
+        hear("Hey Wingsuit, cancel the second one")
+        let passedOver = listener.awaitsStopWord && state.phase == .working
+        let decidedAgain = await waitUntil(WakeWordListener.secondsForStopWord + WakeWordListener.moreSecondsForStopWord + 0.5) {
+            !listener.awaitsStopWord
+        }
+        check("“cancel the second one” doesn't stop it then", passedOver && decidedAgain && state.phase == .working, harness.summary())
+        state.stopTypingWhileWorking()
+        state.draft = ""
+        state.hidePanel()
         hear("Stop")
         hear("Stop, stop", isFinal: true)
         await snooze(0.3)
@@ -547,9 +654,26 @@ extension SelfTest {
         state.stop()
         _ = await waitUntil(5) { state.phase == .idle }
 
+        // “Cancel” alone does, once nothing has followed it for a while.
+        sent = state.send(TestHarness.request("Long job", [["say": "Working on it while you type"], ["sleep": 30], ["say": "Finished"]]), mode: .act)
+        _ = await working("Working on it while you type")
+        state.showPanel(focus: false)
+        state.typeWhileWorking()
+        let typesAgain = await waitUntil(2) { panel.isKey }
+        await typeKey(0, "a")
+        hear("Hey Wingsuit, cancel")
+        await snooze(0.6)
+        let notYet = state.phase == .working && listener.awaitsStopWord
+        let stoppedAfterAll = await waitUntil(5) { state.phase == .idle }
+        check("“cancel” alone stops it all the same, once nothing has followed it", sent && typesAgain && notYet && stoppedAfterAll
+              && harness.kinds.last == .note("Stopped."), "key \(typesAgain), not yet \(notYet); \(harness.summary())")
+        state.draft = ""
+        state.hidePanel()
+
         sent = state.send(TestHarness.request("Ask", [["tool": "request_approval", "args": ["action": "Do it"]], ["say": "Did it"]]), mode: .act)
         _ = await waitUntil(5) { state.approval != nil }
         hear("Hey Wingsuit, cancel")
+        _ = await lastWords()    // something to cancel could follow
         let stoppedWhileAsking = await waitUntil(5) { state.phase == .idle }
         check("also while Claude asks for your OK", sent && stoppedWhileAsking && state.approval == nil
               && !harness.kinds.contains(.assistant("Did it")), harness.summary())
@@ -579,7 +703,7 @@ extension SelfTest {
         }
         check("a microphone that keeps changing makes it stop, and the line says so",
               !listener.isListening && listener.status == .problem(.keepsFailing("The microphone keeps changing."))
-                  && listener.status.line(whileClaudeWorks: false).hasSuffix("To try now, turn this off and on again."),
+                  && listener.status.line.hasSuffix("To try now, turn this off and on again."),
               "\(listener.status)")
         state.setListensForWakeWord(false)
         state.setListensForWakeWord(true)

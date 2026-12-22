@@ -30,6 +30,9 @@ struct SettleRule: Equatable {
     /// After moving the pointer, which is done to bring up a menu or a tip that
     /// shows once the pointer has rested a moment: first look as late as always.
     static let hover = SettleRule(minimum: 0.5, maximum: 1)
+    /// After moving the pointer to the very edge of the screen, where a hidden menu bar or Dock slides
+    /// out: that begins later than a tip shows, and takes a moment itself.
+    static let edge = SettleRule(minimum: 0.8, maximum: 1.6, interval: 0.15)
     /// After an app has opened and come to the front: its window may still be on
     /// its way. First look as late as always.
     static let openedApp = SettleRule(minimum: 0.9, maximum: 2, interval: 0.15)

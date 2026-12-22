@@ -213,12 +213,20 @@ struct ExampleMenuBar: View {
             Text(app).font(.system(size: 13, weight: .bold))
             ForEach(menus, id: \.self) { Text($0).font(.system(size: 13)) }
             Spacer()
-            Image(nsImage: MenuController.statusImage(activity)).renderingMode(.template)
+            if let icon { Image(decorative: icon, scale: Self.sharpness).renderingMode(.template) }
             Text(time).font(.system(size: 13))
         }
         .foregroundStyle(isDark ? Color.white.opacity(0.95) : Color.black.opacity(0.82))
         .padding(.horizontal, 16)
         .frame(height: Self.height)
+    }
+
+    /// The icon draws itself, but only for the screen it is on. Here it is drawn for a very sharp one, and made smaller.
+    private static let sharpness: CGFloat = 8
+    private var icon: CGImage? {
+        let icon = MenuController.statusImage(activity), size = icon.size
+        var whole = NSRect(origin: .zero, size: size)
+        return icon.cgImage(forProposedRect: &whole, context: nil, hints: [.ctm: AffineTransform(scale: Self.sharpness)])
     }
 }
 
@@ -391,7 +399,7 @@ struct InboxWindow: View {
     static let size = CGSize(width: 640, height: 330)
     private static let listWidth: CGFloat = 196
     /// The field the answer goes in, from the window's top left.
-    static let reply = CGRect(x: listWidth + 21, y: size.height - 106, width: size.width - listWidth - 41, height: 86)
+    static let reply = CGRect(x: listWidth + 21, y: size.height - 120, width: size.width - listWidth - 41, height: 100)
 
     var colors: WindowColors
     var answer: String

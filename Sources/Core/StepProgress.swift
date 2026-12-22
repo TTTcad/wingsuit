@@ -12,8 +12,9 @@ struct StepMark: Equatable {
     /// Numbers above this are taken for a slip, as if there were none.
     static let largest = 99
 
+    /// Not the words of a link in Markdown, such as `[Step 2](https://…)`.
     private static let pattern: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"\[\s*step\s*(?:(\d{1,9})\s*(?:(?:/|of)\s*(\d{1,9})\s*)?)?\]"#,
+        pattern: #"\[\s*step\s*(?:(\d{1,9})\s*(?:(?:/|of)\s*(\d{1,9})\s*)?)?\](?!\(\s*<?https?://)"#,
         options: [.caseInsensitive])
 
     /// The text without its step marks, and the mark it carries, if any. Every mark is taken

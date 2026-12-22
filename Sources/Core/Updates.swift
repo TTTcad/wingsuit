@@ -150,6 +150,11 @@ enum UpdateRules {
         URL(string: "https://api.github.com/repos/\(repository)/releases/latest")
     }
 
+    /// The page on GitHub that says what is new in a version: its release, as Scripts/release.sh names it.
+    static func releasePage(repository: String, version: AppVersion) -> URL? {
+        URL(string: "https://github.com/\(repository)/releases/tag/v\(version)")
+    }
+
     /// The name of the file a release has for its version: "Wingsuit-1.2.0.zip".
     static func assetName(for version: AppVersion) -> String {
         "Wingsuit-\(version).zip"
@@ -463,6 +468,14 @@ enum UpdateStatus: Equatable, Sendable {
         case .installing(let version): return "Installing Wingsuit \(version)…"
         case .updated(let version): return "Wingsuit was updated to \(version)."
         case .problem(let problem): return problem.text(running: running, retrying: automatic)
+        }
+    }
+
+    /// It speaks of the version running, not of another one.
+    var isAboutThisVersion: Bool {
+        switch self {
+        case .notChecked, .upToDate, .updated: return true
+        default: return false
         }
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 
-// Settings › Claude: how Claude asks and helps, the model, and how much it thinks.
+// Settings › Claude: how Claude asks and helps, looking things up on the web, the model, how much it
+// thinks, and how much of the user's plan is used (PlanUsageViews.swift).
 
 struct ClaudeSettingsTab: View {
     @ObservedObject var app: AppState
@@ -23,11 +24,14 @@ struct ClaudeSettingsTab: View {
                     .settingsFootnote()
             }
 
+            InstantSettingsSection(app: app)
+
             Section {
                 Toggle(isOn: Binding(get: { app.advancesStepsByItself }, set: { app.setAdvancesStepsByItself($0) })) {
                     Text("Show me how: move on by itself")
                     Text(Self.movesOnDetail)
                 }
+                WebLookupToggle(app: app)
             }
 
             Section {
@@ -55,7 +59,7 @@ struct ClaudeSettingsTab: View {
                 }
                 Toggle("Think less on quick requests", isOn: Binding(get: { app.thinksLessOnQuickRequests },
                                                                      set: { app.setThinksLessOnQuickRequests($0) }))
-                    .help("Requests like “open Safari” or “scroll down” get less thinking. The rest get the Thinking level above.")
+                    .help("Requests like “click the first link” or “what app is this?” get less thinking. The rest get the Thinking level above.")
             } header: {
                 Text("Model and thinking")
             } footer: {
@@ -69,7 +73,10 @@ struct ClaudeSettingsTab: View {
                 }
             }
             .disabled(app.isBusy)
+
+            PlanUsageSection(app: app, store: app.planUsage)
         }
+        .modifier(ShowsPlanUsage(app: app))
     }
 
     /// What “Show me how: move on by itself” does, under it.
@@ -90,7 +97,7 @@ struct ClaudeSettingsTab: View {
             parts.append("Claude turned down \(skipped), so Auto skips \(app.autoSkippedTitles.count == 1 ? "it" : "them") for now.")
         }
         parts.append(app.thinksLessOnQuickRequests
-                     ? "Quick requests, like “open Safari”, get less thinking, so they’re done sooner."
+                     ? "Quick requests, like “click the first link”, get less thinking, so they’re done sooner."
                      : "Every request gets the Thinking level above.")
         parts.append(app.isBusy ? "You can change these once Claude is done."
                                 : "Changing the model or Thinking starts a new conversation.")

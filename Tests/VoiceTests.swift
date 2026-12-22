@@ -257,7 +257,7 @@ func runVoiceTests() {
         expectEqual(act(0.2), .doublePress, "also when listening could not start, so the chat can still be opened or put away")
         expectEqual(act(-0.1, listening: true), .finishListening, "a clock that seems to go back makes no double press")
         expectEqual(act(nil, finishing: true), .asWithSwitchOff, "while the last words are worked out, as with the switch off")
-        expectEqual(act(nil, busy: true), .asWithSwitchOff, "and while Claude works")
+        expectEqual(act(nil, busy: true), .asWithSwitchOff, "and while Claude is stopping")
         expectEqual(act(5, busy: true), .asWithSwitchOff)
         expectEqual(act(nil, listening: true, busy: true), .finishListening)
         expectEqual(act(0.6, within: 0.7, listening: true), .doublePress, "with a slower double-click speed, a slower double press")

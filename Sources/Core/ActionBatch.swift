@@ -5,7 +5,7 @@ import Foundation
 enum ActionBatch {
     static let maximumActions = 10
     /// The tools a list can hold, by the name Claude gives in "action".
-    static let tools: [ToolName] = [.click, .drag, .scroll, .typeText, .pressKey, .moveMouse, .wait]
+    static let tools: [ToolName] = [.click, .drag, .scroll, .typeText, .pressKey, .chooseMenu, .moveMouse, .wait]
 
     /// One action of the list.
     struct Step: Equatable {
@@ -59,7 +59,7 @@ enum ActionBatch {
         }
     }
 
-    /// "click, drag, scroll, type_text, press_key, move_mouse or wait"
+    /// "click, drag, scroll, type_text, press_key, choose_menu, move_mouse or wait"
     static var toolList: String {
         let names = tools.map(\.rawValue)
         return names.dropLast().joined(separator: ", ") + " or " + (names.last ?? "")
@@ -87,6 +87,17 @@ enum ActionBatch {
         }
     }
 
+    /// The same for one action as Claude gave it: a click made without moving the mouse, and a
+    /// movement by an amount, are at no spot of the screenshot.
+    static func spotCount(_ step: Step) -> Int {
+        let arguments = ToolArguments(step.arguments)
+        switch step.tool {
+        case .click where ClickHow(arguments).inPlace: return 0
+        case .moveMouse where MouseMove.isByAmount(arguments): return 0
+        default: return spotCount(step.tool)
+        }
+    }
+
     /// A spot in pixels of the screenshot.
     struct Spot: Equatable {
         var x: Double
@@ -102,7 +113,7 @@ enum ActionBatch {
                 guard let x = (try? arguments.optionalDouble(x)) ?? nil, let y = (try? arguments.optionalDouble(y)) ?? nil else { return nil }
                 return Spot(x: x, y: y)
             }
-            switch spotCount(step.tool) {
+            switch spotCount(step) {
             case 1: return [spot("x", "y")]
             case 2: return [spot("from_x", "from_y"), spot("to_x", "to_y")]
             default: return []
@@ -130,9 +141,14 @@ enum ActionBatch {
         }
     }
 
-    /// Whether an action sends keys to wherever the keyboard is.
+    /// Whether an action goes to wherever the keyboard is: keys do, and so does an item chosen from
+    /// the menus of the app in front, unless Claude names the app.
     static func sendsKeys(_ step: Step) -> Bool {
-        step.tool == .typeText || step.tool == .pressKey
+        switch step.tool {
+        case .typeText, .pressKey: return true
+        case .chooseMenu: return ((try? MenuPath.namedApp(ToolArguments(step.arguments))) ?? nil) == nil
+        default: return false
+        }
     }
 
     /// Whether the keys of the actions after this one may rightly go somewhere
@@ -141,12 +157,10 @@ enum ActionBatch {
     static func movesKeyboard(_ step: Step) -> Bool {
         let arguments = ToolArguments(step.arguments)
         switch step.tool {
-        case .click, .drag:
+        case .click, .drag, .chooseMenu:
             return true
         case .pressKey:
-            guard let keys = (try? arguments.optionalString("keys")) ?? nil, let combo = try? KeyCombo.parse(keys) else { return true }
-            if combo.modifiers.contains(.command) || combo.modifiers.contains(.control) { return true }
-            return combo.key == .named(.returnKey) || combo.key == .named(.escape)
+            return (try? KeyPresses(arguments))?.mayMoveKeyboard ?? true
         case .typeText:
             let text = ((try? arguments.optionalString("text")) ?? nil) ?? ""
             let pressesReturn = ((try? arguments.optionalBool("press_enter")) ?? nil) ?? false
@@ -160,9 +174,16 @@ enum ActionBatch {
     /// can open a menu, move the content or take the keyboard elsewhere, and as long
     /// as a pointer move by itself gets, for whatever shows once the pointer rests.
     /// Nil for none: keys that follow plain typing go in order, and a wait has waited.
-    static func settleRule(after step: Step, before next: Step) -> SettleRule? {
+    /// `pointed`: how the screen settles once the pointer has been put somewhere, which depends on where.
+    static func settleRule(after step: Step, before next: Step, pointed: SettleRule = .hover) -> SettleRule? {
         if step.tool == .wait { return nil }
-        if sendsKeys(step), sendsKeys(next), !movesKeyboard(step) { return nil }
-        return step.tool == .moveMouse ? .hover : .between
+        // Turning the view of a game brings nothing up that would have to be waited for: what comes next, such
+        // as a click there, goes in order.
+        let turns = step.tool == .moveMouse && MouseMove.isByAmount(ToolArguments(step.arguments))
+        if step.tool == .moveMouse, !turns { return pointed }
+        // Keys on their way must have arrived first: a menu item is chosen without waiting in line behind them.
+        if next.tool == .chooseMenu { return .between }
+        if turns || sendsKeys(step) && sendsKeys(next) && !movesKeyboard(step) { return nil }
+        return .between
     }
 }

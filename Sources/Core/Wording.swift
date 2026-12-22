@@ -15,6 +15,9 @@ enum Wording {
     /// The button in the chat under a shortcut another app is using: it opens Wingsuit's own
     /// Settings at Voice, where the shortcut is recorded.
     static let changeShortcut = "Change Shortcut…"
+
+    /// What a new version of Wingsuit brought, on its page on GitHub: in the chat after an update, and in Settings.
+    static let whatsNew = "What’s New"
 }
 
 /// What the buttons beside one thing remembered say, in Settings › Memory, and the question

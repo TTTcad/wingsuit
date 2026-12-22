@@ -31,6 +31,14 @@ struct VoiceActivity: Equatable {
     /// grunt or a laugh. Shorter, it is more likely a knock, or the clatter of a keyboard. `VoicedSound` counts in steps
     /// of 10 milliseconds: this is 6 of them, as a number between two counts is never rounded the wrong way.
     static let shortestVoice = 0.055
+    /// The end of what is said may have no steady voice in it: an “s”, or a voice that creaks as it fades. Speech-like sound that
+    /// goes on after a voice is still the user's for this long at most, in seconds...
+    static let longestEnd = 0.7
+    /// ...unless there is a pause in between that is longer than those within words.
+    static let pauseWithinWords = 0.25
+    /// Sound that is this much softer than the voice before it, in decibels, isn't the user's, but a keyboard's, say. The soft end of
+    /// a word is louder than that.
+    static let softestEnd = 22.0
 
     /// How loud the background is, in dBFS. Nil until there has been sound to learn it from.
     private(set) var background: Double?
@@ -43,6 +51,14 @@ struct VoiceActivity: Equatable {
     /// When a voice was last heard: speech-like sound that had been steady and voiced for at least `shortestVoice`.
     /// Every “umm” is one. Nil until one has been heard.
     private(set) var lastVoiceAt: Double?
+    /// When what was said with that voice ended: see `longestEnd`. While sound is passed over, that can be later than now. Nil until
+    /// a voice has been heard.
+    private(set) var voiceEndedAt: Double?
+    /// When speech-like sound was last heard that may be the user's, as it isn't much softer than the voice before: see
+    /// `softestEnd`. Until there has been a voice, any may be. Nil until there has been some.
+    private(set) var lastUserSoundAt: Double?
+    /// How loud the voice was at its loudest lately, in dBFS.
+    private var voiceLevel: Double?
     /// When the steady voiced sound going on at the end of the last piece of sound began, if that piece was
     /// speech-like; nil while there is none. It may be too short yet to tell whether it is a voice.
     private(set) var voicedSince: Double?
@@ -87,7 +103,19 @@ struct VoiceActivity: Equatable {
         let voiced = voicedFor >= 0 ? min(voicedFor, counted) : 0
         let stillVoiced = stillVoicedFor ?? voicedFor
         let goingOn = stillVoiced >= 0 ? min(stillVoiced, voiced) : 0
-        if speechLike, voiced >= Self.shortestVoice { lastVoiceAt = max(lastVoiceAt ?? time, time) }
+        if speechLike {
+            let isVoice = voiced >= Self.shortestVoice
+            if isVoice { voiceLevel = lastVoiceAt.map { time - $0 < 1 } == true ? max(voiceLevel ?? level, level) : level }
+            let mayBeUser = level >= (voiceLevel ?? level) - Self.softestEnd
+            if mayBeUser { lastUserSoundAt = max(lastUserSoundAt ?? time, time) }
+            if isVoice {
+                lastVoiceAt = max(lastVoiceAt ?? time, time)
+                voiceEndedAt = max(voiceEndedAt ?? time, time)
+            } else if mayBeUser, let lastVoiceAt, let ended = voiceEndedAt, time > ended,
+                      time - ended <= Self.pauseWithinWords, time - max(lastVoiceAt, ignoredUntil) <= Self.longestEnd {
+                voiceEndedAt = time
+            }
+        }
         if speechLike, voiced >= Self.shortestFiller { lastFillerAt = max(lastFillerAt ?? time, time) }
         if isLatest { voicedSince = speechLike && goingOn > 0 ? time - goingOn : nil }
         return speechLike
@@ -96,6 +124,8 @@ struct VoiceActivity: Equatable {
     /// Sound until `time` is passed over, for example while a sound of Wingsuit's own plays.
     mutating func ignore(until time: Double) {
         guard time > ignoredUntil else { return }
+        // Whoever is talking just now is taken to talk on meanwhile, as nobody can tell.
+        if let ended = voiceEndedAt, let lastHeardAt, lastHeardAt - ended <= Self.pauseWithinWords { voiceEndedAt = time }
         ignoredUntil = time
         // What goes on meanwhile does not count: voiced sound counts again from then on.
         voicedSince = nil
@@ -105,6 +135,7 @@ struct VoiceActivity: Equatable {
     /// When speech-like sound, a voice and an “umm” were last heard is kept.
     mutating func forgetBackground() {
         background = nil
+        voiceLevel = nil
         lastHeardAt = nil
         voicedSince = nil
     }
@@ -157,6 +188,15 @@ struct ListeningTimings: Equatable {
     /// Listening on after a reply goes on for at most this long, in seconds: nobody asked for it, and the
     /// sound of a room, such as a television, could otherwise keep it going for a minute.
     static let longestFollowUp = 15.0
+
+    /// The same, but a quiet of `seconds` after words is enough to end it, if that is shorter: for words that say all
+    /// there is to say as they are, such as “stop”. Nil: the same.
+    func ending(afterQuiet seconds: Double?) -> ListeningTimings {
+        guard let seconds else { return self }
+        var timings = self
+        timings.quiet = min(quiet, seconds)
+        return timings
+    }
 
     /// The same, for listening on after a reply: as long at most as `longestFollowUp`.
     var forFollowUp: ListeningTimings {
@@ -240,8 +280,8 @@ enum ShortcutPress: Equatable {
     case doublePress
     /// Listening is going on: what has been heard goes now.
     case finishListening
-    /// Claude is working, or the last words are still being worked out: the press does
-    /// what it does with the switch off.
+    /// Claude is just stopping, or the last words are still being worked out: the press does
+    /// what it does with the switch off. While Claude works, a press talks to it as at any other time.
     case asWithSwitchOff
     case startListening
 
@@ -264,7 +304,7 @@ enum ShortcutPress: Equatable {
     ///   - doublePressInterval: two presses closer together than this, in seconds, are a double press.
     ///   - isListening: the microphone is on, or about to be.
     ///   - isFinishing: the microphone is off, and the last words are being worked out.
-    ///   - isBusy: Claude is working on a request.
+    ///   - isBusy: Claude is stopping what it was doing.
     static func action(sinceStartingPress: Double?, doublePressInterval: Double,
                        isListening: Bool, isFinishing: Bool, isBusy: Bool) -> ShortcutPress {
         if let since = sinceStartingPress, since >= 0, since < doublePressInterval { return .doublePress }

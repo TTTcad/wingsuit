@@ -58,7 +58,7 @@ extension ToolRouter {
         // done: the screen may have changed by then.
         if asked {
             let firstKeys = keysFirst ? steps.firstIndex(where: ActionBatch.sendsKeys) : nil
-            for (index, step) in steps.enumerated() where ActionBatch.spotCount(step.tool) > 0 || index == firstKeys {
+            for (index, step) in steps.enumerated() where ActionBatch.spotCount(step) > 0 || index == firstKeys {
                 let arguments = ToolArguments(step.arguments)
                 let refusal: String?
                 do {
@@ -108,6 +108,8 @@ extension ToolRouter {
             keysGoTo = KeysWatch(watchingFocus(or: stopped))
         }
         for (index, step) in steps.enumerated() {
+            // The user is saying something: the list waits. Once there are words for Claude, it ends here.
+            if index > 0, let said = await givingWayInList(stopped: stopped) { return await stop(said) }
             // Planned for the app that was in front, the rest of the list would go wherever an
             // off-limits app came forward. It is hidden again when that is the list's doing.
             if index > 0, let came = await offLimitsAppCameForward(since: appsBefore, waitsForOpening: false, stopped: stopped) {
@@ -123,15 +125,15 @@ extension ToolRouter {
                 return await stop("The user has just chosen to be asked before every action, so the rest was not done. Do the rest again: Wingsuit asks the user first.")
             }
             // Places worked out from a screenshot of a display as it no longer is would be off.
-            if ActionBatch.spotCount(step.tool) > 0, displayChanged || displayID != display || lastMapping != mapping {
+            if ActionBatch.spotCount(step) > 0, displayChanged || displayID != display || lastMapping != mapping {
                 Log.write("Not done: the display changed during a list")
                 return await stop(Self.displayChangedMessage)
             }
+            if ActionBatch.sendsKeys(step) || step.tool == .chooseMenu, !(await handKeyboardBack()) {
+                Log.write("Not done: a Wingsuit window has the keyboard")
+                return await stop(Self.keyboardIsOursMessage)
+            }
             if ActionBatch.sendsKeys(step) {
-                guard await handKeyboardBack() else {
-                    Log.write("Not done: a Wingsuit window has the keyboard")
-                    return await stop(Self.keyboardIsOursMessage)
-                }
                 // Typing over a selection: only into the app it is in, checked just before the keys go.
                 if let elsewhere = keysGoElsewhere() {
                     Log.write("Not done: the app with the selection is no longer in front")
@@ -163,7 +165,7 @@ extension ToolRouter {
                         }
                         // The keyboard is where this action put it. A click from now on is not its own.
                         let clicks = keysLater && ActionBatch.movesKeyboard(step) ? self.keyboardFocus().clicks : nil
-                        if let rule = ActionBatch.settleRule(after: step, before: steps[index + 1]),
+                        if let rule = ActionBatch.settleRule(after: step, before: steps[index + 1], pointed: settle),
                            !(await self.settleBetween(rule, on: display, as: mapping, stopped: stopped)) {
                             displayChanged = true
                         }
@@ -192,16 +194,8 @@ extension ToolRouter {
     /// The checks an action of a list makes before anything is done, the same as
     /// by itself, and the spots on the screen it works on.
     private func spotsAfterChecking(_ step: ActionBatch.Step) throws -> [CGPoint] {
-        let arguments = ToolArguments(step.arguments)
-        try validate(step.tool, arguments)
-        switch step.tool {
-        case .click, .scroll, .moveMouse:
-            return [try screenPoint(arguments, x: "x", y: "y")]
-        case .drag:
-            return [try screenPoint(arguments, x: "from_x", y: "from_y"), try screenPoint(arguments, x: "to_x", y: "to_y")]
-        default:
-            return []
-        }
+        try validate(step.tool, ToolArguments(step.arguments))
+        return try spots(of: step)
     }
 
     /// Gives the screen a moment between two actions, by the rule, until it looks still.

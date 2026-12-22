@@ -574,7 +574,7 @@ extension SelfTest {
         // Auto, the default, starts it on the stronger of its two models, by its family's name.
         let expected = ClaudeLaunch.arguments(ClaudeLaunchOptions(model: AutoModels.fallback.full, effort: .standard,
                                                                   mcpConfigPath: AppPaths.mcpConfigFile.path,
-                                                                  systemPrompt: Prompts.system))
+                                                                  systemPrompt: Prompts.system(webLookups: true), webLookups: true))
         let lastLaunch = harness.launches.count - 1
         check("it was started with exactly the intended settings", harness.launchArguments(lastLaunch) == expected,
               otherwise: harness.launchArguments(lastLaunch).prefix(12).joined(separator: " "))
@@ -1954,8 +1954,8 @@ extension SelfTest {
         }
         _ = await waitUntil(5) { state.approval != nil && state.approvalCanBeAllowed }
         await snooze(0.4)    // the bar has finished resizing
-        // Measured from the bar's bottom right corner.
-        for (button, place) in [("Allow", CGPoint(x: 58, y: 41)), ("Don't Allow", CGPoint(x: 142, y: 41))] {
+        // Measured from the bar's bottom right corner. The text field is below them.
+        for (button, place) in [("Allow", CGPoint(x: 58, y: 94)), ("Don't Allow", CGPoint(x: 142, y: 94))] {
             let before = timesIgnored(button)
             await postClick(at: CGPoint(x: window.frame.width - place.x, y: place.y), in: window)
             check("a click on \(button) reaches it at once, and does not count when Claude made it",
@@ -2300,12 +2300,14 @@ extension SelfTest {
         _ = await waitUntil(4) { state.voiceState == .off }
         check("letting go at once ends quietly", state.voiceState == .off && state.phase == .idle)
 
-        // Not while Claude works, and not once the bar is closed.
-        let started = state.send(TestHarness.request("Busy", [["sleep": 0.6], ["say": "Not busy any more"]]), mode: .act)
+        // While Claude works too, but not once the bar is closed.
+        let started = state.send(TestHarness.request("Busy", [["sleep": 1.0], ["say": "Not busy any more"]]), mode: .act)
         state.toggleVoice()
-        await snooze(0.2)
-        check("the microphone stays off while Claude works", started && state.voiceState == .off)
+        let listensWhileWorking = await listening()
+        check("the microphone button works while Claude does", started && listensWhileWorking && state.phase == .working)
+        state.cancelVoice()
         _ = await waitUntil(5) { state.phase == .idle }
+        check("and Claude goes on when nothing comes of it", harness.lastAssistantText == "Not busy any more", harness.summary())
         state.toggleVoice()
         _ = await listening()
         state.hidePanel()
@@ -2682,6 +2684,7 @@ extension SelfTest {
             }
         }
         func running() -> Int { harness.launches.compactMap { $0["pid"]?.intValue }.filter(isRunning).count }
+        let launched = harness.launches.count
         await requests(1...15)
         await snooze(2)
         let before = usage()
@@ -2692,6 +2695,8 @@ extension SelfTest {
         check("memory does not pile up", after.memory < before.memory + 40,
               String(format: "%.0f → %.0f MB", before.memory, after.memory))
         check("no file, pipe or connection is left open", after.files <= before.files + 2, "\(before.files) → \(after.files) open")
+        // The one for the next conversation takes a moment to start, and longer on a busy Mac.
+        _ = await waitUntil(10) { harness.launches.count == launched + 4 && running() == 1 }
         check("old copies of Claude Code are gone", running() == 1, "\(harness.launches.count) started, \(running()) running")
     }
 

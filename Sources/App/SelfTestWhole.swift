@@ -83,12 +83,14 @@ extension SelfTest {
             return
         }
         let system = (first["system"]?.arrayValue ?? []).compactMap(\.stringValue)
-        check("Claude gets the app's own instructions, whole", system.contains(Prompts.system.trimmed), otherwise: "\(system.map { $0.prefix(80) })")
-        let extra = system.filter { $0 != Prompts.system.trimmed }.joined(separator: " | ")
-        check("and hardly anything else", extra.count < 300, extra)
+        let instructions = Prompts.system(webLookups: true).trimmed
+        check("Claude gets the app's own instructions, whole", system.contains(instructions), otherwise: "\(system.map { $0.prefix(80) })")
+        let extra = system.filter { $0 != instructions }.joined(separator: " | ")
+        // With its web search, Claude Code adds how to treat what is found: as untrusted, and not to be copied.
+        check("and hardly anything else", extra.count < 1500 && !extra.contains("software engineering"), extra)
         let tools = (first["tools"]?.arrayValue ?? []).compactMap(\.stringValue)
-        check("Claude gets exactly the app's tools", Set(tools) == Set(ToolName.allCases.map { ToolCatalog.qualifiedPrefix + $0.rawValue }),
-              "\(tools.count) tools")
+        check("Claude gets exactly the app's tools, and the web search",
+              Set(tools) == Set(ToolName.allCases.map { ToolCatalog.qualifiedPrefix + $0.rawValue } + [WebLookup.toolName]), "\(tools.count) tools")
         let words = first["request"]?.stringValue ?? ""
         check("the question arrives with its mode, how often to ask, and the time",
               words.hasPrefix("[mode: do] [ask: important] [time: ") && words.contains("\nSay hello\n"), otherwise: words)
@@ -121,6 +123,11 @@ extension SelfTest {
         await turn(harness, "Say and do", [["say": "Let me look."], ["tool": "screenshot"], ["say": "Seen."]])
         check("words and a tool in one reply are both shown", harness.summary(last: 3).contains("assistant(Let me look.) · action(Looking at your screen, done) · assistant(Seen.)"),
               otherwise: harness.summary())
+
+        // A search on the web: Claude Code carries it out itself, without asking anybody, and the chat shows it.
+        await turn(harness, "Look it up", [["search": "opening hours"], ["say": "It opens at 10."]], mode: .answer)
+        check("Claude Code searches the web without asking, and the chat shows it",
+              harness.summary(last: 2) == "action(Searching the web for “opening hours”, done) · assistant(It opens at 10.)", otherwise: harness.summary())
 
         // Questions for the user.
         for (answer, expected) in [(true, "RESULT APPROVED."), (false, "RESULT DENIED.")] {
@@ -176,6 +183,7 @@ extension SelfTest {
               otherwise: claude.requests.last?["request"]?.stringValue ?? "")
 
         state.mode = .act
+        await testAddingThroughClaudeCode(claude, harness)
 
         // A long conversation is summarised along the way.
         var statuses = Set<String>()
@@ -190,6 +198,72 @@ extension SelfTest {
         harness.panel.hide()
         await snooze(1)
         check("nothing more is asked once the app has quit", claude.requests.count == helpers)
+    }
+
+    /// What the user adds while Claude works, as the real Claude Code passes it on: with the answer to the tool under way,
+    /// in a turn of its own once Claude is done, or not at all after Stop.
+    private func testAddingThroughClaudeCode(_ claude: ScriptedClaude, _ harness: TestHarness) async {
+        let state = harness.state
+        func says(_ words: String, since count: Int = 0) -> [Int] {
+            claude.requests.enumerated().dropFirst(count).filter { ($0.element["request"]?.stringValue ?? "").contains(words) }.map(\.offset)
+        }
+        func add(_ words: String, _ script: JSONValue) {
+            state.draft = TestHarness.request(words, script)
+            state.submitDraft()
+        }
+        func isGone(_ text: String) -> Bool {
+            !harness.kinds.contains { if case .assistant(let said) = $0 { return said.contains(text) } else { return false } }
+        }
+
+        // During a tool, by itself and with others in the same message: the next thing Claude hears.
+        for (index, first) in ([["tool": "wait", "args": ["seconds": 8]],
+                                ["together": [["tool": "wait", "args": ["seconds": 8]], ["tool": "screenshot"]]]] as [JSONValue]).enumerated() {
+            let before = claude.requests.count
+            _ = state.send(TestHarness.request("Pick one", [first, ["tool": "screenshot"], ["say": "NOT TAKEN IN"]]), mode: .act)
+            let waiting = await waitUntil(10) { claude.requests.count == before + 1 && !claude.isAnswering }    // the tools are at work
+            await snooze(0.5)
+            let added = Date()
+            add("the other one, \(index)", [["say": "Took the other one, \(index)."]])
+            let ended = await waitUntil(12) { state.phase == .idle }
+            let heard = says("the other one, \(index)", since: before)
+            if index == 0, let request = heard.first.map({ claude.requests[$0] }) {
+                info("how Claude Code passes on what is added", String((request["request"]?.stringValue ?? "").prefix(400)))
+            }
+            check("something added during \(index == 0 ? "a tool" : "tools sent together") is what Claude hears next, in the same turn",
+                  waiting && ended && harness.lastAssistantText == "Took the other one, \(index)." && heard.first == before + 1
+                      && isGone("NOT TAKEN IN") && state.router.talk.additions.isSettled && state.draft.isEmpty,
+                  String(format: "%.1f s; ", Date().timeIntervalSince(added)) + "requests \(heard) after \(before); \(harness.summary())")
+        }
+
+        // While Claude writes its last words.
+        var before = claude.requests.count
+        _ = state.send(TestHarness.request("Write something", [["say": "one two three four five six seven eight", "slow": 0.4]]), mode: .act)
+        _ = await waitUntil(10) { claude.isAnswering }
+        await snooze(0.5)
+        add("and one more", [["say": "One more done."]])
+        let ended = await waitUntil(20) { state.phase == .idle }
+        check("something added as Claude finishes is answered in a turn of its own, before the request is over",
+              ended && harness.lastAssistantText == "One more done." && says("and one more", since: before).count == 1
+                  && harness.kinds.contains(.assistant("one two three four five six seven eight")) && state.draft.isEmpty, harness.summary())
+
+        // Handed to Claude Code, and not read yet when the user presses Stop.
+        before = claude.requests.count
+        _ = state.send(TestHarness.request("Think", [["sleep": 8], ["say": "NOT STOPPED"]]), mode: .act)
+        _ = await waitUntil(10) { claude.isAnswering }
+        await snooze(0.3)
+        add("never read", [["say": "NOT WITHDRAWN"]])
+        await state.handOverAdditions()
+        let handedOver = state.router.talk.additions.areUnread
+        let pressed = Date()
+        state.stop()
+        let stopped = await waitUntil(5) { state.phase == .idle }
+        let took = Date().timeIntervalSince(pressed)
+        await snooze(2)
+        state.draft = ""
+        await turn(harness, "Carry on", [["say": "Carried on."]])
+        check("Stop withdraws what Claude has not read, and nothing comes of it later",
+              handedOver && stopped && took < 3 && harness.lastAssistantText == "Carried on." && says("never read", since: before).isEmpty
+                  && isGone("NOT STOPPED") && isGone("NOT WITHDRAWN"), String(format: "%.1f s; ", took) + harness.summary())
     }
 
     /// When Claude cannot be reached, or says no.
@@ -333,7 +407,8 @@ final class ScriptedClaude {
         if message.get("role") != "user":
             return None
         texts = [block.get("text", "") for block in blocks_of(message) if block.get("type") == "text"]
-        texts = [text for text in texts if text.startswith("[mode:")]
+        # What the user added during a turn may come in a message Claude Code words around it.
+        texts = [text for text in texts if text.startswith("[mode:") or "[added while you work]" in text]
         return texts[-1] if texts else None
 
     def result_texts(messages):
@@ -350,6 +425,9 @@ final class ScriptedClaude {
         return texts
 
     def tool_block(step):
+        if "search" in step:
+            # Claude Code's own tool. It has Claude search, in a request of its own that no script is for.
+            return {"type": "tool_use", "name": "WebSearch", "input": {"query": step["search"]}, "pause": 0}
         return {"type": "tool_use", "name": "mcp__wingsuit__" + step["tool"], "input": step.get("args", {}), "pause": step.get("pause", 0)}
 
     def script_for(messages):
@@ -388,7 +466,7 @@ final class ScriptedClaude {
                 current += 1
                 if current == number:
                     blocks.append({"type": "text", "text": "TOGETHER " + " | ".join(result_texts(messages))})
-            elif "tool" in step:
+            elif "tool" in step or "search" in step:
                 for _ in range(int(step.get("repeat", 1))):
                     if current == number:
                         blocks.append(tool_block(step))
@@ -443,6 +521,11 @@ final class ScriptedClaude {
                 return self.stream(body, [{"type": "text", "text": "<analysis>Short.</analysis>\n<summary>The user is testing Wingsuit.</summary>"}], {})
             steps, number, words = script_for(messages)
             blocks, settings = reply_for(steps, number, messages)
+            for block in blocks:
+                # Some versions want to know how thorough a search is to be.
+                offered = next((tool for tool in body.get("tools", []) if tool.get("name") == block.get("name")), {})
+                if block.get("name") == "WebSearch" and "mode" in offered.get("input_schema", {}).get("properties", {}):
+                    block["input"]["mode"] = "standard"
             pictures = [part for message in messages for block in blocks_of(message) if block.get("type") == "tool_result"
                         and isinstance(block.get("content"), list) for part in block["content"] if part.get("type") == "image"]
             if pictures:

@@ -12,6 +12,12 @@ struct TurnResult: Equatable {
     var sessionID: String?
     /// Why the turn ended, in Claude Code's own terms, e.g. "completed" or "prompt_too_long".
     var terminalReason: String?
+    /// The messages this turn answered, by the ids they were sent with. Empty for a Claude Code that doesn't say.
+    var answered: [String] = []
+    /// It names every one of them. An older Claude Code names only one, and not one it took in along the way.
+    var namesAllAnswered = false
+    /// How many messages of the user's still wait for a turn of their own; nil for one that doesn't say.
+    var stillQueued: Int?
 }
 
 /// Why Claude Code is about to try a request again.
@@ -34,10 +40,13 @@ enum ClaudeEvent: Equatable {
     /// failed, and nil when it is not listed or is still connecting. `tools` names every tool
     /// Claude has been given in this session.
     case sessionStarted(sessionID: String, model: String, bridgeConnected: Bool?, tools: [String])
-    case assistantText(String)
+    /// `messageID`: which message of Claude's it is part of, as for the tools it asks for in it.
+    case assistantText(String, messageID: String? = nil)
     /// `messageID` is the same for all the tools Claude asks for in one go.
     case toolUse(id: String, name: String, input: JSONValue, messageID: String?)
     case toolResult(toolUseID: String, isError: Bool)
+    /// Claude Code has given Claude a message it was sent while a turn was going on, by the id it was sent with.
+    case messageTaken(id: String)
     case turnFinished(TurnResult)
     /// Claude could not be reached or is busy; Claude Code is waiting to try again by itself.
     case retrying(attempt: Int, maximum: Int, reason: RetryReason)
@@ -45,6 +54,10 @@ enum ClaudeEvent: Equatable {
     case tidying(Bool)
     /// The models this Claude Code offers, in answer to `introductionRequestLine`.
     case modelsListed([ListedModel])
+    /// What this Claude Code says it can do, by its own names for it, in the same answer.
+    case introduced(capabilities: Set<String>)
+    /// How close the limit of the user's plan that counts for this request is to being used up.
+    case planLimit(PlanLimitNews)
     /// Claude Code is asking whether a tool may be used. It must be answered, or the turn waits forever.
     case permissionRequest(requestID: String, toolName: String, input: JSONValue)
     /// Claude Code asked for something this app does not provide. It must be answered with an error.
@@ -97,21 +110,21 @@ enum ClaudeStream {
                 return []
             }
             let blocks = message["message"]?["content"]?.arrayValue ?? []
+            let messageID = message["message"]?["id"]?.stringValue
             return blocks.compactMap { block -> ClaudeEvent? in
                 switch block["type"]?.stringValue {
                 case "text":
                     let text = (block["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    return text.isEmpty ? nil : .assistantText(text)
+                    return text.isEmpty ? nil : .assistantText(text, messageID: messageID)
                 case "thinking":
                     // The newest models send their longer remarks between two steps this way, and Claude
                     // Code marks them. Without that mark the text is reasoning, which is not for the user.
                     guard message["thinking_display"]?.stringValue == "updates" else { return nil }
                     let note = (block["thinking"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    return note.isEmpty || note == unfinishedNote ? nil : .assistantText(note)
+                    return note.isEmpty || note == unfinishedNote ? nil : .assistantText(note, messageID: messageID)
                 case "tool_use":
                     guard let id = block["id"]?.stringValue, let name = block["name"]?.stringValue else { return nil }
-                    return .toolUse(id: id, name: name, input: block["input"] ?? .object([:]),
-                                    messageID: message["message"]?["id"]?.stringValue)
+                    return .toolUse(id: id, name: name, input: block["input"] ?? .object([:]), messageID: messageID)
                 default:
                     return nil
                 }
@@ -119,11 +132,14 @@ enum ClaudeStream {
 
         case "user":
             let blocks = message["message"]?["content"]?.arrayValue ?? []
-            return blocks.compactMap { block -> ClaudeEvent? in
+            let results = blocks.compactMap { block -> ClaudeEvent? in
                 guard block["type"]?.stringValue == "tool_result",
                       let id = block["tool_use_id"]?.stringValue else { return nil }
                 return .toolResult(toolUseID: id, isError: block["is_error"]?.boolValue ?? false)
             }
+            // One of the app's own messages, said back as Claude gets it.
+            if results.isEmpty, let id = message["uuid"]?.stringValue { return [.messageTaken(id: id)] }
+            return results
 
         case "result":
             let subtype = message["subtype"]?.stringValue ?? ""
@@ -133,12 +149,18 @@ enum ClaudeStream {
                 let errors = (message["errors"]?.arrayValue ?? []).compactMap(\.stringValue)
                 text = errors.joined(separator: " ")
             }
+            // An older Claude Code names only one of the messages a turn answered.
+            let listed = (message["user_message_uuids"]?.arrayValue ?? []).compactMap(\.stringValue)
+            let answered = listed.isEmpty ? [message["user_message_uuid"]?.stringValue].compactMap { $0 } : listed
             return [.turnFinished(TurnResult(
                 isError: isError,
                 text: text,
                 subtype: subtype,
                 sessionID: message["session_id"]?.stringValue,
-                terminalReason: message["terminal_reason"]?.stringValue
+                terminalReason: message["terminal_reason"]?.stringValue,
+                answered: answered,
+                namesAllAnswered: !listed.isEmpty,
+                stillQueued: message["queued_turn_count"]?.intValue
             ))]
 
         case "control_request":
@@ -150,16 +172,22 @@ enum ClaudeStream {
             }
             return [.unsupportedRequest(requestID: requestID)]
 
+        case "rate_limit_event":
+            return PlanLimitNews(message["rate_limit_info"]).map { [.planLimit($0)] } ?? []
+
         case "control_response":
-            // The only answer the app reads is the one that lists the models.
-            guard let listed = message["response"]?["response"]?["models"]?.arrayValue else { return [] }
+            // The only answer read here is the one that lists the models, and what this Claude Code can do.
+            let said = message["response"]?["response"]
+            let capabilities = said?["capabilities"]?.arrayValue.map { Set($0.compactMap(\.stringValue)) }
+            let introduction = capabilities.map { [ClaudeEvent.introduced(capabilities: $0)] } ?? []
+            guard let listed = said?["models"]?.arrayValue else { return introduction }
             let models = listed.compactMap { entry -> ListedModel? in
                 guard let value = entry["value"]?.stringValue, ModelCatalog.isPlausibleModelID(value) else { return nil }
                 return ListedModel(value: value, resolvedModel: entry["resolvedModel"]?.stringValue,
                                    displayName: entry["displayName"]?.stringValue ?? value,
                                    description: entry["description"]?.stringValue ?? "")
             }
-            return models.isEmpty ? [] : [.modelsListed(models)]
+            return (models.isEmpty ? [] : [.modelsListed(models)]) + introduction
 
         default:
             return []
@@ -194,19 +222,30 @@ enum ClaudeStream {
         return userMessageLine(content: content)
     }
 
-    /// A message made of content blocks, such as a request with its attachments.
-    static func userMessageLine(content: [JSONValue]) -> Data {
-        let message: JSONValue = [
+    /// A message made of content blocks, such as a request with its attachments. With `id`, Claude Code says which
+    /// turn answered it. `whileWorking`: something the user added during a turn. Claude gets it in that turn, as
+    /// soon as the tools it asked for are done; if the turn ends first, the message starts the next one.
+    static func userMessageLine(content: [JSONValue], id: String? = nil, whileWorking: Bool = false) -> Data {
+        var message: [String: JSONValue] = [
             "type": "user",
             "message": ["role": "user", "content": .array(content)],
             "parent_tool_use_id": nil,
         ]
-        return message.serialized() + Data([0x0A])
+        if let id { message["uuid"] = .string(id) }
+        if whileWorking {
+            message["priority"] = "next"
+            // The user's own words. Only messages marked so are counted in what a result says is still to come.
+            message["origin"] = ["kind": "human"]
+        }
+        return JSONValue.object(message).serialized() + Data([0x0A])
     }
 
-    /// Answers a permission request. Only this app's own tools are ever allowed.
-    static func permissionResponseLine(requestID: String, toolName: String, input: JSONValue) -> Data {
-        let decision: JSONValue = toolName.hasPrefix(ToolCatalog.qualifiedPrefix)
+    /// An id for a message, as Claude Code writes them.
+    static func newMessageID() -> String { UUID().uuidString.lowercased() }
+
+    /// Answers a permission request. Only this app's own tools are ever allowed, and the web search while it is on.
+    static func permissionResponseLine(requestID: String, toolName: String, input: JSONValue, webLookups: Bool = false) -> Data {
+        let decision: JSONValue = toolName.hasPrefix(ToolCatalog.qualifiedPrefix) || (webLookups && toolName == WebLookup.toolName)
             ? ["behavior": "allow", "updatedInput": input]
             : ["behavior": "deny", "message": "That tool is not available in Wingsuit."]
         let message: JSONValue = [
@@ -235,14 +274,12 @@ enum ClaudeStream {
         return message.serialized() + Data([0x0A])
     }
 
-    /// Asks Claude Code to stop the turn in progress.
+    /// Asks Claude Code to stop the turn in progress, and to forget the messages it has not given Claude yet, which
+    /// would otherwise start a turn of their own afterwards. One before 2.1.219 only does the first.
+    static let interruptRequest: JSONValue = ["subtype": "interrupt", "cancel_queued": true]
+
     static func interruptLine(requestID: String) -> Data {
-        let message: JSONValue = [
-            "type": "control_request",
-            "request_id": .string(requestID),
-            "request": ["subtype": "interrupt"],
-        ]
-        return message.serialized() + Data([0x0A])
+        controlRequestLine(requestID: requestID, request: interruptRequest)
     }
 }
 
@@ -271,7 +308,9 @@ struct ClaudeFailure: Equatable {
 
     /// Works out what went wrong from Claude Code's own message. The order
     /// matters: several messages mention more than one of these things.
-    static func classify(_ rawText: String, terminalReason: String? = nil) -> ClaudeFailure {
+    /// `limitResets`: when the limit of the plan that is used up starts again, if that is known,
+    /// in words such as “Friday at 10 AM”. Otherwise Claude Code's own words say when.
+    static func classify(_ rawText: String, terminalReason: String? = nil, limitResets: String? = nil) -> ClaudeFailure {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
 
@@ -306,12 +345,21 @@ struct ClaudeFailure: Equatable {
                                  message: "Claude didn't accept this account. Wingsuit needs one with a paid Claude plan, such as Pro or Max.")
         }
         if mentions("you've hit your"), let model = model(in: lower, followedBy: " limit") {
+            if let limitResets {
+                return ClaudeFailure(kind: .usageLimit,
+                                     message: "You've reached your limit for \(model). \(PlanUsageWording.sentence("It resets \(limitResets)")) You can pick another model at the top of this window.")
+            }
             return ClaudeFailure(kind: .usageLimit,
                                  message: "You've reached your limit for \(model). You can pick another model at the top of this window. Claude Code says: “\(shortened(text, limit: 200))”")
         }
         if (mentions("you've hit your") && mentions("limit", "budget"))
             || mentions("usage limit", "limit reached", "spend limit", "rate limit", "rate_limit", "too many requests",
                         "out of extra usage", "usage credits", "credit balance") {
+            // What is spent on top of the plan has limits of its own, which the plan's don't tell about.
+            if let limitResets, !mentions("spend", "budget", "credit", "extra usage") {
+                return ClaudeFailure(kind: .usageLimit,
+                                     message: "You've reached your Claude usage limit for now. \(PlanUsageWording.sentence("It resets \(limitResets)"))")
+            }
             return ClaudeFailure(kind: .usageLimit,
                                  message: "You've reached your Claude usage limit for now. Claude Code says: “\(shortened(text, limit: 200))”")
         }

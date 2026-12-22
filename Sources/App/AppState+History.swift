@@ -48,7 +48,7 @@ extension AppState {
         let window = HistoryWindowController(app: self)
         historyUI = HistoryDialogs.live(app: self, openHistory: { window.show() }, openSettings: openSettings)
         let notifications = SystemNotifications()
-        notifications.onClick = { [weak self] in self?.notifier.clicked() }
+        notifications.onClick = { [weak self] id in self?.notifier.clicked(id) }
         notifications.install()
         notifier.poster = notifications
     }
@@ -59,7 +59,9 @@ extension AppState {
             guard let panel = self?.panel, panel.isVisible else { return .closed }
             return panel.window.occlusionState.contains(.visible) ? .seen : .unseen
         }
-        notifier.onClick = { [weak self] in self?.showPanel(focus: true) }
+        notifier.onClick = { [weak self] id in
+            if id == DoneNotifier.updatedID { self?.updateNoticeClicked() } else { self?.showPanel(focus: true) }
+        }
     }
 
     // MARK: Requests ending
@@ -121,6 +123,8 @@ extension AppState {
         let requestMode = AssistMode(rawValue: saved.mode) ?? mode
         let plan = RedoPlan.forSaved(text: saved.text, selectionShortcut: selectionHotKey?.title)
         guard plan == .send else { return prepareToRedo(plan, mode: requestMode, name: saved.name) }
+        // Something simple needn't wait for Claude to be ready.
+        if doInstantly(RequestWords(saved.text), mode: requestMode, takesAttachments: fromChat, spoken: false) { return true }
         guard isReadyForRequest(saved.text, name: saved.name, mode: requestMode) else { return false }
         let sent = fromChat ? send(saved.text, mode: requestMode)
             : sendWithChatClosed(saved.text, mode: requestMode, takesAttachments: false)
@@ -135,15 +139,19 @@ extension AppState {
     /// Returns true once it is sent, or waits in the chat for what went with it.
     @discardableResult
     func doAgain(_ entry: HistoryEntry) -> Bool {
-        Log.write("Doing a request again (\(entry.text.count) characters)")
+        // With what the user added while Claude was working on it: as they wanted it in the end.
+        let text = entry.wholeText
+        Log.write("Doing a request again (\(text.count) characters)")
         let requestMode = AssistMode(rawValue: entry.mode) ?? mode
         let name = ActionDescriber.preview(entry.text, limit: 40)
         let plan = entry.redoPlan(selectionShortcut: selectionHotKey?.title)
         guard plan == .send else { return prepareToRedo(plan, mode: requestMode, name: name) }
-        guard isReadyForRequest(entry.text, name: name, mode: requestMode) else { return false }
+        // Something simple needn't wait for Claude to be ready. The pill, or the chat if it is open, says what was done.
+        if doInstantly(RequestWords(text), mode: requestMode, takesAttachments: false, spoken: false) { return true }
+        guard isReadyForRequest(text, name: name, mode: requestMode) else { return false }
         showPanel(focus: false)
-        let sent = send(entry.text, mode: requestMode, takesAttachments: false)
-        if !sent { whyNotSent(entry.text, mode: requestMode) }
+        let sent = send(text, mode: requestMode, takesAttachments: false)
+        if !sent { whyNotSent(text, mode: requestMode) }
         return sent
     }
 
@@ -236,7 +244,7 @@ extension AppState {
             historyUI.inform("This request can’t be saved", RedoWording.cantSave)
             return
         }
-        offerToSave(text: entry.text, mode: AssistMode(rawValue: entry.mode) ?? mode)
+        offerToSave(text: entry.wholeText, mode: AssistMode(rawValue: entry.mode) ?? mode)
     }
 
     /// Asks for a name and mode, then saves the request. Returns it once it is saved, or if it was already.

@@ -38,6 +38,8 @@ final class TestHarness {
         // Listening on after replies would follow every spoken request; the groups written before it
         // expect none. The "wake" group tries it.
         state.setKeepsListeningAfterReplies(false)
+        // Nor do they expect “open Safari” to be done without Claude: the "instant" group tries that.
+        state.setDoesSimpleThingsInstantly(false)
         panel = PanelController(defaults: defaults)
         state.panel = panel
         panel.setContent(PanelRootView(app: state, setup: state.setup, menus: MenuActions()))
@@ -136,9 +138,46 @@ final class TestHarness {
         put(ignores ? "" : nil, into: "ignore-effort")
     }
 
+    /// What it says about how much of the plan is used: the answer to `ClaudeStream.usageRequest()`. From its next
+    /// start it also says that it can answer that. Nil, as at first: it is one that doesn't know the question.
+    func setPlanUsage(_ answer: JSONValue?) {
+        put(answer?.serializedString(), into: "usage.json")
+    }
+
+    /// From now on, it takes this many seconds to answer that.
+    func setPlanUsageDelay(_ seconds: Double?) {
+        put(seconds.map { String($0) }, into: "slow-usage")
+    }
+
     /// From now on, it switches models when asked, but answers with its fixed error, which names the new model.
     func setFailsAfterSwitch(_ fails: Bool) {
         put(fails ? "" : nil, into: "fail-after-switch")
+    }
+
+    /// From now on, what it is sent during a turn waits for a turn of its own, even when tools are used meanwhile.
+    func setLeavesAdditions(_ leaves: Bool) {
+        put(leaves ? "" : nil, into: "leave-additions")
+    }
+
+    /// From now on, it never goes on with what it was sent during a turn, and doesn't say so either.
+    func setLosesAdditions(_ loses: Bool) {
+        put(loses ? "" : nil, into: "lose-additions")
+    }
+
+    /// From now on, it says what it knows the way an older Claude Code does: not which messages a turn answered, nor how
+    /// many wait; and Stop does not withdraw those that wait.
+    func setSaysLittle(_ littles: Bool) {
+        put(littles ? "" : nil, into: "say-little")
+    }
+
+    /// From now on, it says as little as one from before 2.1.205: its answer to Stop doesn't mention messages either.
+    func setSaysNothing(_ nothing: Bool) {
+        put(nothing ? "" : nil, into: "say-nothing")
+    }
+
+    /// From now on, it says back what it was sent during a turn, as Claude gets it.
+    func setSaysBack(_ says: Bool) {
+        put(says ? "" : nil, into: "say-back")
     }
 
     // MARK: What the stand-in recorded
@@ -170,8 +209,15 @@ final class TestHarness {
     var controlAnswers: [(subtype: String, at: Double)] {
         records("answers.jsonl").map { ($0["subtype"]?.stringValue ?? "?", $0["at"]?.doubleValue ?? 0) }
     }
+    /// Every time it was asked how much of the plan is used: what exactly, when, and the process that was asked.
+    var planUsageAsks: [(request: JSONValue, at: Double, pid: Int)] {
+        records("usage-asks.jsonl").map { ($0["request"] ?? .null, $0["at"]?.doubleValue ?? 0, $0["pid"]?.intValue ?? 0) }
+    }
     /// When each request reached it.
     var receivedTimes: [Double] { records("received.jsonl").map { $0["at"]?.doubleValue ?? 0 } }
+    /// Every message that reached Claude as it was sent: “text”, “uuid”, “priority”, “origin”, and “mid_turn”, true for
+    /// one that Claude read during a turn.
+    var receivedMessages: [JSONValue] { records("received.jsonl") }
     /// The process each request reached.
     var receivedPIDs: [Int] { records("received.jsonl").map { $0["pid"]?.intValue ?? 0 } }
     /// The content blocks of every request that reached it: the text of each, and what each picture was.
@@ -215,6 +261,8 @@ final class TestHarness {
             case .problem(let text): return "problem(\(text.prefix(80)))"
             case .divider(let text): return "divider(\(text))"
             case .memory(let text): return "memory(\(text))"
+            case .told(let text, _, _, let offer): return "told(\(text.prefix(80))\(offer == nil ? "" : ", with a button"))"
+            case .instant(let row): return "instant(\(row.text))"
             }
         }.joined(separator: " · ")
     }
@@ -401,6 +449,19 @@ enum StandInClaude {
                 state["effort"] = str(request.get("settings", {}).get("effortLevel"))
             answer({"subtype": "success", "request_id": request_id}, subtype)
 
+    def answer_usage(message):
+        # How much of the plan is used, the way Claude Code 2.1.354 answers.
+        if state["deaf"]:
+            return
+        time.sleep(float(contents("slow-usage", "0") or "0"))
+        usage = contents("usage.json", None)
+        if usage is None:
+            emit({"type": "control_response", "response": {"subtype": "error", "request_id": message.get("request_id"),
+                  "error": "Unsupported control request subtype: get_usage"}})
+        else:
+            emit({"type": "control_response", "response": {"subtype": "success", "request_id": message.get("request_id"),
+                  "response": json.loads(usage)}})
+
     slow_controls = queue.Queue()
 
     def answer_slowly():
@@ -411,6 +472,26 @@ enum StandInClaude {
             answer_control(message)
 
     threading.Thread(target=answer_slowly, daemon=True).start()
+
+    def withdraw_waiting():
+        # Takes the messages that wait out of the queue, and says which they were.
+        waiting = []
+        ended = False
+        while True:
+            try:
+                message = inbox.get_nowait()
+            except queue.Empty:
+                break
+            if message is None:
+                ended = True
+            else:
+                waiting.append(message)
+        if ended:
+            inbox.put(None)
+        return waiting
+
+    def flag(name):
+        return os.path.exists(os.path.join(here, name))
 
     def read_input():
         global model
@@ -425,13 +506,34 @@ enum StandInClaude {
             kind = message.get("type")
             if kind == "control_request":
                 if message.get("request", {}).get("subtype") == "initialize":
+                    hello = {"commands": [], "agents": [], "models": offered, "account": {}, "pid": os.getpid()}
+                    if contents("usage.json", None) is not None:
+                        hello["capabilities"] = ["interrupt_receipt_v1", "get_usage_detached_v1"]
                     emit({"type": "control_response", "response": {"subtype": "success", "request_id": message.get("request_id"),
-                          "response": {"commands": [], "agents": [], "models": offered, "account": {}, "pid": os.getpid()}}})
+                          "response": hello}})
+                elif message.get("request", {}).get("subtype") == "get_usage":
+                    asked = message["request"]
+                    note("usage-asks.jsonl", {"request": asked, "at": time.time(), "pid": os.getpid()})
+                    if asked.get("detached") and asked.get("skip_behaviors"):
+                        threading.Thread(target=answer_usage, args=(message,), daemon=True).start()
+                    else:
+                        answer_usage(message)    # what comes after it waits, as it does in the real one
                 elif message.get("request", {}).get("subtype") == "interrupt" and not state["deaf"]:
+                    # What waits is withdrawn if asked to, or else goes on by itself afterwards.
+                    waiting = withdraw_waiting()
+                    receipt = {"still_queued": []}
+                    if message["request"].get("cancel_queued") and not flag("say-little") and not flag("say-nothing"):
+                        receipt["cancelled"] = [entry.get("uuid") for entry in waiting]
+                    else:
+                        receipt["still_queued"] = [entry.get("uuid") for entry in waiting]
+                        for entry in waiting:
+                            inbox.put(entry)
+                    if flag("say-nothing"):
+                        receipt = {}
                     if state["busy"]:
                         interrupted.set()
                     emit({"type": "control_response", "response": {"subtype": "success",
-                          "request_id": message.get("request_id"), "response": {"still_queued": []}}})
+                          "request_id": message.get("request_id"), "response": receipt}})
                 elif message.get("request", {}).get("subtype") in ("set_model", "apply_flag_settings", "get_settings"):
                     request = message["request"]
                     if request["subtype"] == "get_settings":
@@ -503,7 +605,8 @@ enum StandInClaude {
     def script_for(text):
         marker = text.find("FAKE:")
         if marker >= 0:
-            return json.loads(text[marker + 5:])
+            # Something the user added to it can follow.
+            return json.JSONDecoder().raw_decode(text[marker + 5:])[0]
         if followups:
             return followups.pop(0)
         return [{"say": "(no script)"}]
@@ -552,6 +655,20 @@ enum StandInClaude {
               "session_id": session_id})
         return said
 
+    def search(step):
+        # Claude Code's own web search: it never reaches Wingsuit's tools. What for, or just how long it takes.
+        is_time = isinstance(step["search"], (int, float))
+        words = "made up" if is_time else step["search"]
+        ident = new_id("toolu")
+        say([{"type": "tool_use", "id": ident, "name": "WebSearch", "input": {"query": words}}])
+        if interrupted.wait(float(step["search"] if is_time else step.get("seconds", 0))):
+            raise Stopped()
+        failed = bool(step.get("fails"))
+        said = "Web search error" if failed else 'Web search results for query: "%s"' % words
+        emit({"type": "user", "message": {"role": "user", "content": [
+              {"type": "tool_result", "tool_use_id": ident, "is_error": failed, "content": [{"type": "text", "text": said}]}]},
+              "session_id": session_id})
+
     def use_tool(step):
         said = ""
         for _ in range(int(step.get("repeat", 1))):
@@ -559,6 +676,28 @@ enum StandInClaude {
                 raise Stopped()
             said = carry_out(step, ask_for_tool(step))
         return said
+
+    def record_message(message, mid_turn):
+        answered.append(message.get("uuid"))
+        note("received.jsonl", {"text": text_of(message), "pid": os.getpid(), "model": model, "effort": state["effort"],
+                                "at": time.time(), "blocks": blocks_of(message), "uuid": message.get("uuid"),
+                                "priority": message.get("priority"), "origin": message.get("origin"), "mid_turn": mid_turn})
+
+    def take_in(steps):
+        # The tools asked for are done: what was sent meanwhile goes to Claude along with their results. Its own
+        # script, or the next one kept for later, takes the place of what was still to come.
+        if flag("leave-additions") or flag("lose-additions"):
+            return steps
+        for message in withdraw_waiting():
+            record_message(message, True)
+            if flag("say-back"):
+                emit(dict(message, session_id=session_id, isReplay=True))
+            text = text_of(message)
+            if "FAKE:" in text or followups:
+                steps = list(script_for(text))
+            else:
+                steps = [{"say": "HEARD " + text.split("\n", 1)[-1]}] + steps
+        return steps
 
     def use_tools_together(steps):
         # Several tools in one message, the way Claude sometimes asks for them.
@@ -569,7 +708,9 @@ enum StandInClaude {
     def run(steps):
         last = ""
         closing = None
-        for step in steps:
+        steps = list(steps)
+        while steps:
+            step = steps.pop(0)
             if interrupted.is_set():
                 raise Stopped()
             if "say" in step:
@@ -577,12 +718,40 @@ enum StandInClaude {
                 say([{"type": "text", "text": last}])
             elif "tool" in step:
                 said = use_tool(step)
+                steps = take_in(steps)
                 if step.get("echo"):
                     last = "RESULT " + said
                     say([{"type": "text", "text": last}])
+            elif "limit" in step:
+                # What the server says about the plan's limits while it answers.
+                emit({"type": "rate_limit_event", "rate_limit_info": step["limit"], "uuid": new_id("event"), "session_id": session_id})
             elif "together" in step:
                 last = "TOGETHER " + " | ".join(use_tools_together(step["together"]))
+                steps = take_in(steps)
                 say([{"type": "text", "text": last}])
+            elif "search" in step:
+                search(step)
+                steps = take_in(steps)
+            elif "missed" in step:
+                # A search that ends just as something is sent to it: that comes too late to go along with the result.
+                ident = new_id("toolu")
+                say([{"type": "tool_use", "id": ident, "name": "WebSearch", "input": {"query": "made up"}}])
+                while inbox.qsize() == 0:
+                    if interrupted.wait(0.002):
+                        raise Stopped()
+                emit({"type": "user", "message": {"role": "user", "content": [
+                      {"type": "tool_result", "tool_use_id": ident, "is_error": False, "content": [{"type": "text", "text": "Found it"}]}]},
+                      "session_id": session_id})
+            elif "streamed" in step:
+                # One message, part by part: a tool is used as soon as Claude has asked for it, while the message goes on.
+                message_id = new_id("msg")
+                for part in step["streamed"]:
+                    if "say" in part:
+                        say([{"type": "text", "text": part["say"]}], message_id)
+                    else:
+                        carry_out(part, ask_for_tool(part, message_id))
+                    time.sleep(0.05)
+                steps = take_in(steps)
             elif "sleep" in step:
                 if interrupted.wait(float(step["sleep"])):
                     raise Stopped()
@@ -645,17 +814,29 @@ enum StandInClaude {
                 closing = (True, step["error"])
         return closing or (False, last)
 
+    answered = []
+
+    def closing_facts():
+        # Which messages the turn answered, and how many of the user's still wait.
+        if flag("say-little") or flag("say-nothing"):
+            return {}
+        waiting = 0 if flag("lose-additions") else inbox.qsize() - (1 if input_ended.is_set() else 0)
+        return {"user_message_uuid": answered[-1], "user_message_uuids": list(answered), "queued_turn_count": max(waiting, 0)}
+
     while True:
         message = inbox.get()
         if message is None:
             break
+        if flag("lose-additions") and message.get("priority"):
+            continue
         text = text_of(message)
-        note("received.jsonl", {"text": text, "pid": os.getpid(), "model": model, "effort": state["effort"], "at": time.time(),
-                                "blocks": blocks_of(message)})
         interrupted.clear()
         state["busy"] = True
+        answered.clear()
+        record_message(message, False)
         emit({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": session_id,
-              "tools": ["mcp__%s__%s" % (tools.name, name) for name in tools.names],
+              "tools": ["mcp__%s__%s" % (tools.name, name) for name in tools.names]
+                       + [name for name in (value_after("--tools") or "").split(",") if name],
               "mcp_servers": [{"name": tools.name, "status": tools.status}], "model": model,
               "permissionMode": "default"})
         try:
@@ -667,10 +848,11 @@ enum StandInClaude {
                 # The way the real program reports a failed request: a made-up reply, then the result.
                 emit({"type": "assistant", "message": {"id": "synthetic", "type": "message", "role": "assistant",
                       "model": "<synthetic>", "content": [{"type": "text", "text": closing}]}, "session_id": session_id})
-            emit({"type": "result", "subtype": "success", "is_error": failed, "result": closing,
-                  "session_id": session_id, "terminal_reason": "api_error" if failed else "completed"})
+            emit(dict({"type": "result", "subtype": "success", "is_error": failed, "result": closing,
+                       "session_id": session_id, "terminal_reason": "api_error" if failed else "completed"}, **closing_facts()))
         except Stopped:
-            emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": session_id})
+            emit(dict({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": session_id},
+                      **closing_facts()))
         state["busy"] = False
         interrupted.clear()
         if state["late"] is not None:

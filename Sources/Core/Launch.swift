@@ -263,6 +263,8 @@ struct ClaudeLaunchOptions: Equatable {
     var effort: EffortLevel
     var mcpConfigPath: String
     var systemPrompt: String
+    /// Whether Claude may search the web, with Claude Code's own tool for that: see `WebLookup`.
+    var webLookups = false
 }
 
 enum ClaudeLaunch {
@@ -270,8 +272,8 @@ enum ClaudeLaunch {
     static let minimumVersion = "2.1.284"
 
     /// Arguments for a long-lived Claude Code process that reads requests from
-    /// its standard input and can use nothing but this app's own tools: no
-    /// shell, no file access, no other tool servers.
+    /// its standard input and can use nothing but this app's own tools, and the
+    /// web search if `webLookups` is on: no shell, no file access, no other tool servers.
     ///
     /// The conversation is not written to disk, so screenshots of the user's
     /// screen are never stored. The user's own Claude Code settings, hooks and
@@ -285,10 +287,10 @@ enum ClaudeLaunch {
             "--verbose",
             "--model", options.model,
             "--effort", options.effort.rawValue,
-            "--tools", "",
+            "--tools", options.webLookups ? WebLookup.toolName : "",
             "--mcp-config", options.mcpConfigPath,
             "--strict-mcp-config",
-            "--allowedTools", "mcp__\(ToolCatalog.serverName)",
+            "--allowedTools", "mcp__\(ToolCatalog.serverName)" + (options.webLookups ? ",\(WebLookup.toolName)" : ""),
             "--system-prompt", options.systemPrompt,
             "--no-session-persistence",
             "--setting-sources", "",
@@ -298,8 +300,8 @@ enum ClaudeLaunch {
 
     /// Arguments for a short-lived Claude Code process that looks at the
     /// pictures it is sent and answers in a word. It has no tools at all, no
-    /// tool servers, and nothing of the user's own Claude Code settings.
-    static func checkerArguments(model: String) -> [String] {
+    /// tool servers, and nothing of the user's own Claude Code settings. `systemPrompt`: what it is to look for.
+    static func checkerArguments(model: String, systemPrompt: String = Prompts.stepCheckSystem) -> [String] {
         [
             "-p",
             "--input-format", "stream-json",
@@ -309,7 +311,7 @@ enum ClaudeLaunch {
             "--effort", EffortLevel.low.rawValue,
             "--tools", "",
             "--strict-mcp-config",
-            "--system-prompt", Prompts.stepCheckSystem,
+            "--system-prompt", systemPrompt,
             "--no-session-persistence",
             "--setting-sources", "",
             "--disable-slash-commands",

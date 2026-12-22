@@ -7,12 +7,16 @@ import SwiftUI
 /// What listening goes to: the speech controller, or the “Hey Wingsuit” listener.
 @MainActor
 protocol VoiceInput: AnyObject {
-    /// Hears no more, and delivers what was heard. `cutShort` says that the user may not have finished.
+    /// The user ends listening: it goes on until their voice is over, half a second at most, and what was heard is
+    /// delivered. `cutShort` says that they may not have finished; it then ends at once.
     func finish(cutShort: Bool)
     /// Hears no more, and delivers nothing.
     func cancel()
     /// Sound in the next `seconds` is not taken for the user talking, such as Wingsuit's own sounds.
     func ignoreSound(for seconds: Double)
+    /// How long a quiet after what was heard so far ends listening, in seconds, for words that are complete as they
+    /// are, such as “stop”. Nil: as usual. Set whenever new words come in.
+    var quietThatEnds: Double? { get set }
     /// Speech-like sound was heard while listening went on, or the last time it did.
     var heardSpeechLikeSound: Bool { get }
     /// Asked to finish before the microphone was even on.
@@ -42,7 +46,11 @@ extension AppState {
         listener.onFinished = { [weak self] text, isComplete in self?.fromWakeListener { $0.onFinished?(text, isComplete) } }
         listener.onFailure = { [weak self] message, remedy in self?.fromWakeListener { $0.onFailure?(message, remedy) } }
         listener.onPhrase = { [weak self] in self?.wakePhraseHeard() ?? .ignore }
-        listener.onStopWord = { [weak self] in self?.stopByVoice() }
+        listener.onStopWord = { [weak self] saidAt in
+            // Said to a request that has ended since: the one going on now is another.
+            guard let self, !self.requestEnded(since: saidAt) else { return }
+            self.stopByVoice()
+        }
         listener.onTroubleChanged = { [weak self] in self?.updateWakeListening() }
         presence.onBack = { [weak self] in
             // The Mac woke up, or was unlocked: worth another try if it had given up, as things may be different now.
@@ -107,19 +115,19 @@ extension AppState {
         return (WakePhrase.tidied(rest), true)
     }
 
-    /// The listener heard “Hey Wingsuit”. With nothing going on, what follows is a request, as after a
-    /// single press of the shortcut; while Claude works, only “stop” counts.
+    /// The listener heard “Hey Wingsuit”. What follows is a request, as after a single press of the shortcut; while
+    /// Claude works, something to add to that, or “stop”.
     func wakePhraseHeard() -> WakeWordListener.PhraseUse {
-        guard listensForWakeWord else { return .ignore }
-        if phase == .working { return .stopWord }
-        guard phase == .idle, voiceState == .off else { return .ignore }
+        guard listensForWakeWord, phase != .stopping, voiceState == .off else { return .ignore }
+        // When what follows can't be taken down while Claude works, “stop” still counts.
+        let otherwise = phase == .working ? WakeWordListener.PhraseUse.stopWord : .ignore
         // The user is typing in the chat: that is theirs, and not taken over.
         if wakeWhileTyping == .passesOver {
             Log.write("Passed over “Hey Wingsuit” while typing in the chat")
-            return .ignore
+            return otherwise
         }
         startVoice(from: .wakeWord)
-        return voiceState == .starting && voiceSource == .wakeWord ? .request(pressOnceTimings) : .ignore
+        return voiceState == .starting && voiceSource == .wakeWord ? .request(pressOnceTimings) : otherwise
     }
 
     /// What “Hey Wingsuit” makes of the chat's text field now.
@@ -239,9 +247,9 @@ struct WakeWordSettingsRows: View {
     @ObservedObject var listener: WakeWordListener
 
     static let footnoteWhenOn = "Say “Hey Wingsuit”, then what you need. Wingsuit sends it once you’ve been quiet for 3 seconds, "
-        + "or right away when you press the shortcut. “Hey Wingsuit, stop” stops Claude while it works. While this is on, "
-        + "your microphone stays on and macOS shows its orange dot. Listening for “Hey Wingsuit” happens on this Mac only, "
-        + "and nothing it hears goes to Claude until you say “Hey Wingsuit”."
+        + "or right away when you press the shortcut. It works while Claude is busy too: say “Hey Wingsuit, the other one”, "
+        + "or “Hey Wingsuit, stop”. While this is on, your microphone stays on and macOS shows its orange dot. Listening for "
+        + "“Hey Wingsuit” happens on this Mac only, and nothing it hears goes to Claude until you say “Hey Wingsuit”."
     static let footnoteWhenOff = "Talk to Wingsuit without pressing anything."
     static let keepListeningFootnote = "After Wingsuit answers something you said, it listens for 3 more seconds, so you can just keep talking."
 
@@ -251,7 +259,7 @@ struct WakeWordSettingsRows: View {
             Text(app.listensForWakeWord ? Self.footnoteWhenOn : Self.footnoteWhenOff)
         }
         if listener.status != .off {
-            WakeStatusLine(status: listener.status, whileClaudeWorks: app.isBusy, accent: app.accent) { app.followWakeRemedy() }
+            WakeStatusLine(status: listener.status, accent: app.accent) { app.followWakeRemedy() }
         }
         Toggle(isOn: Binding(get: { app.keepsListeningAfterReplies }, set: { app.setKeepsListeningAfterReplies($0) })) {
             Text("Keep listening after replies")
@@ -263,7 +271,6 @@ struct WakeWordSettingsRows: View {
 /// Whether Wingsuit listens for “Hey Wingsuit” now, and if not, why not.
 struct WakeStatusLine: View {
     let status: WakeStatus
-    let whileClaudeWorks: Bool
     let accent: AccentColor
     let follow: () -> Void
 
@@ -273,7 +280,7 @@ struct WakeStatusLine: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .frame(width: 14)
                 .accessibilityHidden(true)
-            Text(status.line(whileClaudeWorks: whileClaudeWorks))
+            Text(status.line)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

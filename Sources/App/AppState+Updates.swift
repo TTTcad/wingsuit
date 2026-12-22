@@ -53,14 +53,25 @@ extension AppState {
         Task { await setup.updateClaudeCodeIfDue() }
     }
 
+    /// Whether something the user was told, such as that Claude left something to them, is still to be seen: as Wingsuit
+    /// closes, it goes with the chat, and its Do It Now button. After a day it no longer holds an update back.
+    var newsWaitsForTheUser: Bool {
+        guard let told = waiting.lastNewsAt.map({ Date().timeIntervalSince($0) }) else { return false }
+        let hands = waiting.hands()
+        let mayHaveSeen = !waiting.hasNews && min(hands.sinceKey, hands.sinceClick) < told
+        return told < (mayHaveSeen ? UpdateSchedule.quietBeforeInstalling : 24 * 3600)
+    }
+
     /// Whether Wingsuit can quit now, to install an update, without getting in the user's way: nothing is
     /// going on, and nothing the user started would be lost. `automatic`: by itself, rather than because
     /// the user pressed Install Now. Then Wingsuit must also have been left alone for a while, with none
     /// of its windows in use, and no conversation Claude could still carry on: Wingsuit opens again with a
     /// fresh one, so an update waits until the conversation would have ended by itself anyway.
     func isIdleForUpdate(automatic: Bool) -> Bool {
-        guard phase == .idle, voiceState == .off, approval == nil, !stepIsWaiting, !followUpIsPlanned, !hotKeyIsSetAside,
+        guard phase == .idle, voiceState == .off, approval == nil, !stepIsWaiting, !followUpIsPlanned, !hotKeyIsSetAside, !instant.isRunning,
               draft.trimmed.isEmpty, tray.isEmpty, !areaPicker.isShowing, NSApp.modalWindow == nil,
+              // Timers and what is watched for go on afterwards, but not in the middle of a check or a minute before one rings.
+              waiting.canCloseForAMoment,
               !NSApp.windows.contains(where: { $0.isVisible && $0.attachedSheet != nil }) else { return false }
         guard automatic else { return true }
         // Claude Code installs a newer version of itself.
@@ -69,26 +80,34 @@ extension AppState {
         let quiet = UpdateSchedule.quietBeforeInstalling
         if quietFor < quiet { return false }
         if let typed = typedInChatAt, SpeechController.clock() - typed < quiet { return false }
+        if newsWaitsForTheUser { return false }
         let conversationGoesOn = (claudeProcess?.requests ?? 0) > 0 && quietFor <= quietSecondsBeforeFreshConversation
         if conversationGoesOn { return false }
         return panel?.isKey != true && !SettingsWindow.isOpen && !HistoryWindow.isOpen
     }
 
-    /// Wingsuit has just been updated: a notification says so, if notifications are on and allowed.
-    /// Otherwise the chat says so the first time it opens.
-    private func announceUpdate() async {
+    /// Wingsuit has just been updated: a notification says so, if notifications are on and allowed. The chat says so as
+    /// well, the first time it opens: Wingsuit updates itself when nobody is using it, so the notification is easily missed.
+    func announceUpdate() async {
         guard case .updated(let version) = updater.relaunch, updater.hasChatNote, notifier.isOn,
               let poster = notifier.poster, await poster.permission() == .allowed,
               updater.hasChatNote else { return }    // the chat may have opened and said so meanwhile
         let notice = DoneNotice(kind: .done, title: "Wingsuit was updated", subtitle: "",
-                                body: "You’re now using Wingsuit \(version).", playsSound: false)
-        poster.post(notice, id: "wingsuit-updated")
+                                body: "You’re now using Wingsuit \(version)." + (updater.whatsNewPage == nil ? "" : " Click to see what’s new."), playsSound: false)
+        poster.post(notice, id: DoneNotifier.updatedID)
+    }
+
+    /// The notification about an update was clicked.
+    func updateNoticeClicked() {
+        guard updater.whatsNewPage != nil else { return showPanel(focus: true) }
         updater.dropChatNote()
+        updater.showWhatsNew()
     }
 
     /// The note about the update, under the text field, the first time the chat opens after it.
     func showUpdateNoteIfWaiting() {
         guard !showsChecklist, panel?.isVisible == true, let note = updater.takeChatNote() else { return }
-        setHint(Hint(text: note, isNews: true), seconds: 8)
+        let hasPage = updater.whatsNewPage != nil
+        setHint(Hint(text: note, action: hasPage ? .whatsNew : nil, isNews: true), seconds: hasPage ? 30 : 8)
     }
 }

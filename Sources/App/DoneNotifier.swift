@@ -12,6 +12,13 @@ enum NotificationPermission: Equatable {
     case unavailable
 }
 
+/// A notification for a time to come.
+struct TimedNotice {
+    var notice: DoneNotice
+    var id: String
+    var date: Date
+}
+
 /// Where notifications go: the Mac's Notification Center in the app, a recorder in the self-test.
 @MainActor
 protocol NotificationPosting: AnyObject {
@@ -23,6 +30,8 @@ protocol NotificationPosting: AnyObject {
     func post(_ notice: DoneNotice, id: String)
     /// The same, as Wingsuit quits: it waits a moment, until macOS has the notification.
     func postBeforeQuitting(_ notice: DoneNotice, id: String)
+    /// The same, for a time to come, when Wingsuit may be closed.
+    func schedule(_ notices: [TimedNotice])
     /// Takes back a notification, such as a question that has been answered.
     func withdraw(id: String)
     /// Takes back every notification Wingsuit has posted, as when the history is cleared.
@@ -33,6 +42,8 @@ protocol NotificationPosting: AnyObject {
 enum AlertSound: String {
     case done = "Glass"
     case approval = "Tink"
+    /// Something the user asked to be told about, when no notification can tell them.
+    case waited = "Ping"
 
     @MainActor
     static func play(_ sound: AlertSound) {
@@ -55,6 +66,8 @@ enum ChatVisibility: Equatable {
 final class DoneNotifier: ObservableObject {
     static let key = "notifiesWhenDone"
     static let approvalID = "wingsuit-approval"
+    /// The notification that says Wingsuit was updated.
+    static let updatedID = "wingsuit-updated"
     /// How long the window server can take to tell whether a chat that was just brought back can be seen.
     static let secondsToSettle = 0.5
 
@@ -72,8 +85,8 @@ final class DoneNotifier: ObservableObject {
     }
     /// Supplied by the app.
     var chatVisibility: () -> ChatVisibility = { .closed }
-    /// A notification was clicked.
-    var onClick: () -> Void = {}
+    /// A notification was clicked: which, by its id.
+    var onClick: (_ id: String) -> Void = { _ in }
 
     private let defaults: UserDefaults
     /// Goes up with every request that ends, so a late check can tell it is out of date.
@@ -161,6 +174,24 @@ final class DoneNotifier: ObservableObject {
         return await ask(poster)
     }
 
+    /// Whether a notification can tell the user of something they ask to be told about later, such as a timer. If macOS
+    /// has never asked them, it does now; their answer is not waited for.
+    func canTellLater() async -> WaitPrompts.Notifying {
+        guard let poster else { return .off }
+        if asking != nil { return .asking }
+        let found = await poster.permission()
+        guard self.poster === poster else { return .off }
+        permission = settled(found)
+        guard found == .notAsked else { return found == .allowed ? .allowed : .off }
+        // Asked already, and macOS couldn't put the question.
+        guard !askFailed else { return .off }
+        Task {
+            let answer = await self.ask(poster)
+            if self.poster === poster { self.permission = self.settled(answer) }
+        }
+        return .asking
+    }
+
     // MARK: When to post
 
     /// A request ended. `doneSoundPlays`: Wingsuit's own done sound is playing. `showsStep`: in
@@ -234,8 +265,8 @@ final class DoneNotifier: ObservableObject {
         poster?.withdrawAll()
     }
 
-    func clicked() {
-        onClick()
+    func clicked(_ id: String) {
+        onClick(id)
     }
 
     private func notify(id: String, isCurrent: @escaping () -> Bool, notice: @escaping (_ chatIsSeen: Bool) -> DoneNotice?) {
@@ -280,8 +311,8 @@ final class DoneNotifier: ObservableObject {
 /// never the self-test, nor snapshots.
 @MainActor
 final class SystemNotifications: NSObject, NotificationPosting, UNUserNotificationCenterDelegate {
-    /// A notification was clicked.
-    var onClick: () -> Void = {}
+    /// A notification was clicked: which, by its id.
+    var onClick: (_ id: String) -> Void = { _ in }
 
     /// Becomes the one told about clicks. Called once, as the app starts.
     func install() {
@@ -319,19 +350,34 @@ final class SystemNotifications: NSObject, NotificationPosting, UNUserNotificati
     }
 
     func postBeforeQuitting(_ notice: DoneNotice, id: String) {
-        let handedOver = DispatchSemaphore(value: 0)
-        UNUserNotificationCenter.current().add(Self.request(notice, id: id)) { _ in handedOver.signal() }
+        Self.addAndWait([Self.request(notice, id: id)])
+    }
+
+    func schedule(_ notices: [TimedNotice]) {
+        Self.addAndWait(notices.map { timed in
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(timed.date.timeIntervalSinceNow, 1), repeats: false)
+            return Self.request(timed.notice, id: timed.id, trigger: trigger)
+        })
+    }
+
+    /// Hands macOS notifications as Wingsuit quits: waits, a second at most, until it has them all.
+    private static func addAndWait(_ requests: [UNNotificationRequest]) {
+        let handedOver = DispatchGroup()
+        for request in requests {
+            handedOver.enter()
+            UNUserNotificationCenter.current().add(request) { _ in handedOver.leave() }
+        }
         _ = handedOver.wait(timeout: .now() + 1)
     }
 
-    private static func request(_ notice: DoneNotice, id: String) -> UNNotificationRequest {
+    private static func request(_ notice: DoneNotice, id: String, trigger: UNNotificationTrigger? = nil) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.subtitle = notice.subtitle
         content.body = notice.body
         content.sound = notice.playsSound ? .default : nil
         content.threadIdentifier = "wingsuit"
-        return UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        return UNNotificationRequest(identifier: id, content: content, trigger: trigger)
     }
 
     func withdraw(id: String) {
@@ -374,7 +420,8 @@ final class SystemNotifications: NSObject, NotificationPosting, UNUserNotificati
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-            Task { @MainActor in self.onClick() }
+            let id = response.notification.request.identifier
+            Task { @MainActor in self.onClick(id) }
         }
         completionHandler()
     }

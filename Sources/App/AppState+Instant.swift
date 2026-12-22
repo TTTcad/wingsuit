@@ -1,0 +1,222 @@
+import AppKit
+
+// Instant commands: simple things, such as “open Safari”, “volume 40%” or “what’s 15% of 80?”, that Wingsuit does itself
+// the moment they are asked for, without asking Claude. Typed or said, from a saved request or Do Again, they all come
+// through `send`, which asks here first. What is understood is in Sources/Core/Instant*.swift, and InstantRunner does it.
+extension AppState {
+    /// Called once, from start().
+    func connectInstantCommands() {
+        instant.offLimitsApps = { [weak self] in self?.offLimits.bundleIDs ?? [] }
+        instant.offLimitsAppForKeys = { [weak self] in self?.router.offLimitsAppForKeys()?.name }
+        instant.letGoOfKeyboard = { [weak self] in await self?.handKeyboardToApp() ?? false }
+        instant.keyboardIsFree = { [weak self] goesOnInTheApp in self?.takeKeyboardBack(goesOnInTheApp: goesOnInTheApp) }
+        instant.chatIsInPictures = { [weak self] on in
+            // Seen through rather than taken away, which would lose its place in front.
+            self?.panel?.window.alphaValue = on ? 1 : 0
+        }
+        instant.carryOutOwn = { [weak self] action in self?.carryOut(action) }
+        instant.timers = { [weak self] in self?.instantTimers }
+        instantTimers = InstantTimers(
+            start: { [weak self] seconds, label in self?.startInstantTimer(seconds: seconds, label: label.isEmpty ? nil : label) ?? false },
+            cancel: { [weak self] in self?.stopInstantTimer() },
+            knowsWhich: { [weak self] in (self?.timersToCancel.count ?? 0) <= 1 })
+        // While someone is talking: a whole command goes after a shorter quiet than other words.
+        speech.quietForCommand = { [weak self] in self?.quietForWhatIsSaid() }
+        wakeListener.quietForCommand = { [weak self] in self?.quietForWhatIsSaid() }
+        wakeListener.stopHeard = { [weak self] words in self?.stopHeard(words) }
+        guard !SafeMode.isOn else { return }
+        instant.catalog.start()
+        instant.hands.prepare()
+    }
+
+    // MARK: Whether something is one
+
+    /// A question of Claude's counts as waiting for its answer this long, in seconds. After that, “open Safari” is about Safari.
+    static let secondsToAnswerClaude = 180.0
+    /// And its reply, or what it did, is what “that” stands for this long.
+    static let secondsClaudeIsMeant = 120.0
+
+    /// Claude has asked the user something with its last reply, and what they say now may be the answer.
+    var claudeAwaitsAnswer: Bool { claudeAskedAt.map { Date().timeIntervalSince($0) < Self.secondsToAnswerClaude } ?? false }
+
+    private func instantSituation(mode requestMode: AssistMode, hasAttachments: Bool) -> InstantRules.Situation {
+        InstantRules.Situation(mode: requestMode, ask: askLevel, isWorking: phase != .idle,
+                               isWaitingForUser: approval != nil || stepIsWaiting || followUpIsPlanned,
+                               claudeAsked: claudeAwaitsAnswer,
+                               claudeJustReplied: secondsSinceClaude.map { $0 < Self.secondsClaudeIsMeant } ?? false,
+                               undoKeyIsForSomethingElse: instant.notes.things.last.map { !$0.isForUndoKey && Date().timeIntervalSince($0.date) < Self.secondsClaudeIsMeant } ?? false,
+                               hasAttachments: hasAttachments, hasTimers: instantTimers != nil, chatIsOpen: panel?.isVisible == true)
+    }
+
+    /// What `text` asks for, if all of it is something simple that can be done right here, now; nil if it is for Claude.
+    func instantRequest(in text: String, mode requestMode: AssistMode, hasAttachments: Bool, spoken: Bool) -> InstantRequest? {
+        guard doesSimpleThingsInstantly else { return nil }
+        guard let request = InstantParser.parse(text, knowing: instantContext(spoken: spoken)),
+              InstantRules.allows(request, in: instantSituation(mode: requestMode, hasAttachments: hasAttachments)),
+              instant.canDo(request.commands) else { return nil }
+        return request
+    }
+
+    func instantContext(spoken: Bool) -> InstantContext {
+        instant.context(InstantLanguage(identifier: spoken && voiceLanguage != .system ? voiceLanguage.identifier : Self.userLanguage))
+    }
+
+    /// Whether something is attached in the chat that would go with a request.
+    private func hasAttachments(_ takesAttachments: Bool) -> Bool {
+        takesAttachments && panel?.isVisible == true && !tray.isEmpty
+    }
+
+    /// What was said so far, with what it would be sent with, is a whole command: how long a quiet after it is enough. Nil for
+    /// everything else, when there is more to it than words, and after “remind me in 20 minutes…”: of what?
+    func quietForWhatIsSaid() -> CommandQuiet? {
+        let text = draft.trimmed
+        guard voiceState != .off, !text.isEmpty,
+              let request = instantRequest(in: text, mode: modeForWhatIsSaid, hasAttachments: hasAttachments(true), spoken: true),
+              !request.leavesOutWhat else { return nil }
+        let words = text.split(whereSeparator: \.isWhitespace).count
+        return CommandQuiet(seconds: InstantQuiet.seconds(for: request, words: words), goesAtOnce: InstantQuiet.goesAtOnce(request, words: words))
+    }
+
+    // MARK: Doing it
+
+    /// Does what `words` ask for right here, without Claude, if it is that simple. Returns false if it is for Claude.
+    /// With the chat closed it stays closed, and a pill at the top of the screen says what was done.
+    @discardableResult
+    func doInstantly(_ words: RequestWords, mode requestMode: AssistMode, takesAttachments: Bool, spoken: Bool) -> Bool {
+        // What comes with a note for Claude, such as what was waited for, is Claude's.
+        guard words.areTheUsers, words.keysOnlyFor == nil, words.context == nil,
+              let request = instantRequest(in: words.text, mode: requestMode, hasAttachments: hasAttachments(takesAttachments),
+                                           spoken: spoken) else { return false }
+        // Only what kinds of things: never the words, nor which app or page.
+        Log.write("Done instantly: \(request.commands.map(\.kind.rawValue).joined(separator: ", "))")
+        cancelVoice()
+        setHint(nil)
+
+        // A new conversation takes every row away, and the chat being there, or gone, says it all.
+        if request.commands.count == 1, case .wingsuit(let action)? = request.commands.first, action.showsItself {
+            carryOut(action)
+            if panel?.isVisible != true, let line = InstantWording.line(for: .wingsuit(action), .none, request.language) {
+                tellInPill(line.text, isAnswer: false, hasFailed: false)
+            }
+            return true
+        }
+
+        guard let wordsRow = addInstantRow(.user(words.shown)) else { return true }
+        history.instantRequestBegan(rowID: wordsRow, mode: requestMode)
+        var row: UUID?
+        var isOver = false
+        Task {
+            // Most are done before anyone could read this.
+            await snooze(0.4)
+            if !isOver { row = self.addInstantRow(.instant(.waiting), under: wordsRow) }
+        }
+        instant.start(request) { [weak self] report in
+            isOver = true
+            self?.instantRequestEnded(report, request: request, words: words, mode: requestMode, spoken: spoken, wordsRow: wordsRow, row: row)
+        }
+        return true
+    }
+
+    private func instantRequestEnded(_ report: InstantRunner.Report, request: InstantRequest, words: RequestWords,
+                                     mode requestMode: AssistMode, spoken: Bool, wordsRow: UUID, row: UUID?) {
+        let chatIsOpen = panel?.isVisible == true
+        // Claude does better, and with the chat closed there is no button to ask it with: it gets the request now, as if it
+        // had been sent there at first.
+        let goesOn = report.isForClaude || (!chatIsOpen && report.failures.contains(where: \.isForClaude))
+        if goesOn, !report.wasStopped, phase == .idle || phase == .working, voiceState == .off {
+            let done = report.text.isEmpty ? nil : InstantNotes.Thing(date: Date(), request: words.text, outcome: report.text)
+            Log.write("What was to be done instantly goes to Claude")
+            for id in [row, wordsRow].compactMap({ $0 }) { changeInstantRow(id, to: nil) }
+            if phase == .working { return addToRequest(words, spoken: spoken, alreadyDone: done) }
+            if let done { instant.notes.add(done) }
+            if !sendToClaude(words, mode: requestMode, spoken: spoken, chatWasClosed: !chatIsOpen) {
+                putInTextField(words.text, mode: requestMode)
+                showPanel(focus: true)
+            }
+            return
+        }
+
+        // Claude is busy, or the user has moved on: what there is to say says so.
+        let text = report.isForClaude && report.text.isEmpty ? InstantWording.text(for: .other, report.language) : report.text
+        let hasFailed = report.hasFailed || report.isForClaude
+        guard !text.isEmpty else {
+            if let row { changeInstantRow(row, to: nil) }
+            return
+        }
+        let offers = report.isForClaude || report.failures.contains(where: \.isForClaude)
+        let line = InstantRow(text: text, state: hasFailed ? .failed : .done,
+                              forClaude: offers ? InstantRow.Handover(words: words.text, mode: requestMode) : nil)
+        if let row { changeInstantRow(row, to: .instant(line)) } else { addInstantRow(.instant(line), under: wordsRow) }
+
+        let answers = request.commands.contains { $0.kind == .answer }
+        // Some versions of macOS put the pill in the user's picture: macOS shows itself that it is ready to take one.
+        let isInTheWay = !hasFailed && request.commands.contains(where: \.takesPictureNext)
+        if !chatIsOpen, !isInTheWay { tellInPill(text, isAnswer: answers, hasFailed: hasFailed) }
+        InstantPillController.announce(text)
+        instant.notes.add(InstantNotes.Thing(date: Date(), request: words.text, outcome: text, isForUndoKey: request.commands.allSatisfy(\.isForUndoKey)))
+        if request.commands.contains(where: \.isWorthKeeping) {
+            let problems = report.failures.map { InstantWording.text(for: $0, .english) }.joined(separator: " ")
+            history.recordInstant(words.shown, mode: requestMode, spoken: spoken, reply: answers ? text : "", actions: report.actions,
+                                  outcome: report.wasStopped ? .stopped : hasFailed ? .failed(problems) : .done)
+        }
+        // An answer to something said may be asked about further. After something that was done, there is nothing to say. Nor
+        // while VoiceOver reads the answer out: the microphone would hear that.
+        if spoken, answers, !hasFailed, !report.wasStopped, !instant.voiceOverIsOn(), request.commands.allSatisfy({ !$0.actsOnTheMac }) {
+            listenOnAfterInstantAnswer()
+        }
+    }
+
+    func tellInPill(_ text: String, isAnswer: Bool, hasFailed: Bool) {
+        instant.pill.show(text, seconds: InstantWording.pillSeconds(text, isAnswer: isAnswer || hasFailed), hasFailed: hasFailed, accent: accent,
+                          scale: chatSize.scale)
+    }
+
+    /// The button beside something that didn't work: Claude gets the request, as it was made.
+    func askClaudeInstead(_ rowID: UUID) {
+        guard phase == .idle, let item = items.first(where: { $0.id == rowID }), case .instant(var line) = item.kind,
+              let handover = line.forClaude else { return }
+        line.forClaude = nil
+        changeInstantRow(rowID, to: .instant(line))
+        if !sendToClaude(RequestWords(handover.words), mode: handover.mode, spoken: false, chatWasClosed: false) {
+            putInTextField(handover.words, mode: handover.mode)
+        }
+    }
+
+    // MARK: Wingsuit itself
+
+    private func carryOut(_ action: InstantOwnAction) {
+        switch action {
+        case .stop: stop()
+        case .newConversation: startNewConversation()
+        case .settings(let tab): if let tab { openSettings(at: tab) } else { openSettings() }
+        case .history: historyUI.openHistory()
+        case .mode(let chosen): mode = chosen
+        case .hideChat: hidePanel()
+        case .showChat: showPanel(focus: true)
+        }
+    }
+
+    // MARK: The keyboard
+
+    /// Keys are about to be pressed that are meant for the app in front: neither the chat nor another window of Wingsuit's
+    /// may have the keyboard. False if that can't be done.
+    private func handKeyboardToApp() async -> Bool {
+        chatHadKeyboard = panel?.isKey == true
+        if chatHadKeyboard { panel?.releaseKeyboard() }
+        guard await router.handKeyboardBack() else {
+            takeKeyboardBack(goesOnInTheApp: true)
+            return false
+        }
+        // macOS gives the keyboard back to the app in front.
+        if chatHadKeyboard { await snooze(0.1) }
+        return true
+    }
+
+    private func takeKeyboardBack(goesOnInTheApp: Bool) {
+        // While Claude works, its typing must not land in the chat.
+        guard phase == .idle else { return }
+        panel?.allowKeyboard()
+        if chatHadKeyboard, !goesOnInTheApp, panel?.isVisible == true { panel?.show(focus: true) }
+        chatHadKeyboard = false
+    }
+}

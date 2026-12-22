@@ -11,7 +11,8 @@ import SwiftUI
 /// Unless `--with-permissions` is given, the test runs in safe mode: nothing
 /// is captured from the screen and no clicks or keys are sent. `--real-cli`
 /// also starts the Claude Code installed on this Mac; when that is signed in,
-/// two short questions are sent to Claude.
+/// two short questions are sent to Claude. (The group "real-claude" asks it for a lot more, and only with
+/// `--real-claude`: see SelfTestRealClaude.swift.)
 ///
 /// The test keeps its files in a folder of its own, so it can run while the
 /// real app is open without disturbing it.
@@ -57,7 +58,7 @@ final class SelfTest {
         // Before anything else touches them.
         AppPaths.testRoot = root
         SafeMode.isOn = !options.contains("--with-permissions")
-        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes"]) }
+        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes", "talk", "instant", "quickend", "seams"]) }
     }
 
     var usesPermissions: Bool { !SafeMode.isOn }
@@ -78,9 +79,11 @@ final class SelfTest {
         await runGroup("acting") { await self.testActing() }
         await runGroup("lookup") { await self.testLookup() }
         await runGroup("cursor") { await self.testCursor() }
+        await runGroup("fullscreen") { await self.testFullScreen() }
         await runGroup("page") { await self.testPage() }
         await runGroup("bridge") { await self.testBridge() }
         await runGroup("claude") { await self.testClaudeReadiness() }
+        await runGroup("usage") { await self.testPlanUsage() }
         await runGroup("panel") { await self.testPanel() }
         await runGroup("flows") { await self.testFlows() }
         await runGroup("memory") { await self.testMemory() }
@@ -91,6 +94,10 @@ final class SelfTest {
         await runGroup("listening") { await self.testListening() }
         await runGroup("wake") { await self.testWakeWords() }
         await runGroup("voicefix") { await self.testVoiceFixes() }
+        await runGroup("talk") { await self.testTalking() }
+        await runGroup("instant") { await self.testInstantCommands() }
+        await runGroup("quickend") { await self.testQuickEnd() }
+        await runGroup("seams") { await self.testSeams() }
         await runGroup("chat") { await self.testChat() }
         await runGroup("attachments") { await self.testAttachments() }
         await runGroup("chatfixes") { await self.testChatFixes() }
@@ -104,12 +111,16 @@ final class SelfTest {
         await runGroup("ux") { await self.testUX() }
         await runGroup("history") { await self.testHistory() }
         await runGroup("requests") { await self.testRequests() }
+        await runGroup("waiting") { await self.testWaiting() }
         await runGroup("together") { await self.testTogether() }
         await runGroup("endurance") { await self.testEndurance() }
         await runGroup("quitting") { await self.testQuitting() }
         await runGroup("real-cli") { await self.testRealCLI() }
         await runGroup("whole") { await self.testWholeChain() }
         await runGroup("whole-failures") { await self.testWholeChainFailures() }
+        #if DEBUG
+        await runGroup("real-claude") { await self.testRealClaude() }
+        #endif
         await runGroup("rehearsal") { await self.testScreenAndInput(rehearsal: true) }
         await runGroup("screen") { await self.testScreenAndInput(rehearsal: false) }
     }
@@ -223,7 +234,7 @@ final class SelfTest {
         check("a copy that tests itself is not taken for the app: a new version would wait for it to go, and give up",
               !AppDelegate.isTheAppItself(getpid()) && AppDelegate.isTheAppItself(getppid())
                   && !AppDelegate.otherInstances().contains { ProcessArguments.of($0.processIdentifier)?.contains("--self-test") == true })
-        for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"] {
+        for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSAppleEventsUsageDescription"] {
             check("macOS is told why: \(key)", !((plist[key] as? String) ?? "").isEmpty)
         }
         check("the icon is in the bundle", Bundle.main.url(forResource: "AppIcon", withExtension: "icns") != nil)
@@ -702,8 +713,8 @@ final class SelfTest {
             }
         }
 
-        let options = ClaudeLaunchOptions(model: AutoModels.fallback.full, effort: .standard,
-                                          mcpConfigPath: configURL.path, systemPrompt: Prompts.system)
+        let options = ClaudeLaunchOptions(model: AutoModels.fallback.full, effort: .standard, mcpConfigPath: configURL.path,
+                                          systemPrompt: Prompts.system(webLookups: true), webLookups: true)
         do {
             try session.start(executable: cli, options: options, workingDirectory: workingDirectory)
         } catch {
@@ -717,6 +728,23 @@ final class SelfTest {
                     exits.first.map { "it ended with status \($0.status): \($0.errorOutput.suffix(600))" } ?? "") else { return }
         info("what it says before the first request",
              started().isEmpty ? "nothing" : "it announces itself (model \(started()[0].model))")
+
+        // How much of the plan is used, asked the way the app asks. Never how much, here either.
+        let tellsPlanUsage = events.contains { if case .introduced(let capabilities) = $0 { return capabilities.contains(ClaudeStream.usageCapability) } else { return false } }
+        if tellsPlanUsage {
+            let asked = Date()
+            let answer = await session.control([ClaudeStream.usageRequest()], timeout: 20).first ?? nil
+            let took = String(format: "%.1f s", Date().timeIntervalSince(asked))
+            switch answer?.usage {
+            case .usage(let usage)?:
+                check("it says how much of the plan is used", signedIn != true || !usage.meters.isEmpty, "\(usage.meters.count) limits, \(took)")
+            case .notNow?: info("how much of the plan is used", "it couldn’t find out just now (\(took))")
+            case .noPlan?: check("without a plan, it says so", signedIn != true, took)
+            case nil: check("it says how much of the plan is used", false, answer?.error ?? "no answer in 20 s")
+            }
+        } else {
+            info("how much of the plan is used", "this version doesn’t say that it can tell")
+        }
 
         // First request.
         let question = "This is a connection test from the Wingsuit app. Reply with the single word READY and do not use any tools."
@@ -749,7 +777,8 @@ final class SelfTest {
             check("all of Wingsuit's tools are offered to Claude",
                   Set(ours) == Set(ToolName.allCases.map { ToolCatalog.qualifiedPrefix + $0.rawValue }),
                   "\(ours.count) of \(ToolName.allCases.count)")
-            check("Claude is offered no other tools (no shell, no files)", others.isEmpty, others.joined(separator: ", "))
+            check("Claude is offered no other tools but the web search (no shell, no files)", others == [WebLookup.toolName],
+                  others.joined(separator: ", "))
         } else {
             check("it announces the session", false, "no start-of-session message was seen")
         }
@@ -764,7 +793,7 @@ final class SelfTest {
                 check("the request succeeds when signed in", false, "\(failure.kind): \(first.text.prefix(300))")
             }
         } else {
-            let said = events.compactMap { if case .assistantText(let text) = $0 { return text } else { return nil } }
+            let said = events.compactMap { if case .assistantText(let text, _) = $0 { return text } else { return nil } }
             check("Claude replies", (said.joined(separator: " ") + " " + first.text).uppercased().contains("READY"),
                   (said.last ?? first.text).prefix(200).description)
         }

@@ -24,6 +24,8 @@ final class ToolRouter {
     /// Every kind of tool call counts toward this one, including looking and waiting.
     static let maximumCallsPerRequest = 300
     static let maximumTextLength = 5000
+    /// A wait no longer than this, in seconds, isn't worth a word of its own.
+    static let shortWait = 2.0
     static let stoppedMessage = "This request was stopped: the user pressed Stop, or the Mac was locked. Do not continue with it. End your turn now."
     static let refusedMessage = "The user has not allowed something in this request, so nothing more is done on the computer until their next message. Tell them where things stand, ask what they would like instead, and end your turn."
     static let outdatedMessage = "This was not done. You sent it before the user had answered your question, and the screen may have changed since. Look at the newest screenshot, then do it again if it is still right."
@@ -70,8 +72,14 @@ final class ToolRouter {
     var offLimitsApps: () -> [String] = { [] }
     /// Carries out the remember and forget tools. Supplied by the app.
     var carryOutMemory: (MemoryRequest) -> MCPToolResult = { _ in .failure("Memory isn't available.") }
+    /// Carries out the tools that have Wingsuit wait for something (AppState+Waiting.swift). Supplied by the app.
+    var carryOutWaiting: (_ tool: ToolName, _ arguments: ToolArguments, _ stopped: @escaping () -> Bool) async -> MCPToolResult = { _, _, _ in
+        .failure("Waiting isn't available.")
+    }
     /// Counts the user's own clicks and key presses while Claude works.
     let userInput = UserInputWatch()
+    /// What the user says or types while Claude works, which Claude gives way to (ToolRouter+Talking.swift).
+    let talk = TalkGate()
     /// How many times the user has clicked or pressed a key by their own hand, so far: what an
     /// action brings about while it stays the same is Claude's doing.
     var userInputCount: () -> Int = { 0 }
@@ -84,6 +92,17 @@ final class ToolRouter {
         }
         return hidden
     }
+    /// Called as each action begins, once it is known to be allowed, with the words that say what it does:
+    /// Claude's own, or “Clicking” and the like. Each action of a list has its own.
+    var onActing: (String) -> Void = { _ in }
+    /// The apps whose menus choose_menu uses (ToolRouter+Menus.swift).
+    var menuHooks = MenuHooks.current
+    /// What macOS says about Spaces and full screen (ToolRouter+FullScreen.swift).
+    var spaces = SpaceHooks.current
+    /// The app in front as Claude's last action began, and the app in full screen Claude was told about
+    /// during this request.
+    var frontBeforeAction: pid_t?
+    var toldOfFullScreen: pid_t?
     /// How things stood once Claude's last action of this request was over: an off-limits app
     /// it opened may only come to the front after that (ToolRouter+OffLimits.swift).
     var afterLastAction: AppsInFront?
@@ -100,11 +119,12 @@ final class ToolRouter {
     private(set) var isCancelled = false
     /// Goes up with every request, so a tool call left over from an earlier
     /// request can tell that it no longer belongs.
-    private var turnSerial = 0
+    private(set) var turnSerial = 0
     private var actionCount = 0
     private var callCount = 0
-    /// The user said no to something, or did not answer. Nothing more is done for this request.
-    private var wasRefused = false
+    /// The user said no to something, or did not answer. Nothing more is done for this request, unless they
+    /// say something more, and Claude has read that.
+    private(set) var wasRefused = false
     /// The actions not done during this request because of that, by Claude Code's name for the call.
     private var refusedActions: Set<String> = []
     /// The actions that ended part-way during this request, such as a list of
@@ -139,6 +159,8 @@ final class ToolRouter {
         input.mouse.windowInFront = { [weak self] point in self?.windowsInFront(at: [point]).first??.number }
         // However long the pointer rested somewhere, the cursor stays for a while after that.
         input.lending.onHoldEnded = { [weak overlay] in overlay?.cursor.stay() }
+        input.keysMustWait = { [weak self] in self.map { $0.isTurnActive && $0.talk.keysMustWait() } ?? false }
+        input.beforeKeysGo = { [weak self] in await self?.talk.takeKeyboardBack() }
     }
 
     // MARK: Request lifecycle
@@ -147,8 +169,9 @@ final class ToolRouter {
     func beginTurn(mode: AssistMode, ask: AskLevel = .standard, display: CGDirectDisplayID = CGMainDisplayID()) {
         self.mode = mode
         if mode.mayOperate {
-            overlay.cursor.prepare()    // ready before the first click needs it
+            overlay.cursor.begin()    // ready before the first click needs it
             input.mouse.start()
+            input.hand.start()
         }
         askLevel = ask
         askLevelSent = ask
@@ -167,6 +190,8 @@ final class ToolRouter {
         announced = [:]
         keysOnlyFor = nil
         afterLastAction = nil
+        frontBeforeAction = nil
+        toldOfFullScreen = nil
         userInput.start()
         // The screen may have changed since the last request, so coordinates
         // must come from a screenshot taken during this one.
@@ -225,6 +250,13 @@ final class ToolRouter {
         putPointersAway()
     }
 
+    /// Claude has read something more from the user, which may change what it does next: an earlier no no longer
+    /// keeps it from acting, and an earlier yes covers nothing more.
+    func userSaidMore() {
+        wasRefused = false
+        approvalCoversNextAction = false
+    }
+
     /// Claude Code has announced an action. If Claude sent it in one go with a
     /// question to the user, it was decided without the answer, and will not be carried out.
     func noteAction(_ useID: String, sentWithQuestion: Bool) {
@@ -257,6 +289,7 @@ final class ToolRouter {
         afterLastAction = nil
         userInput.stop()
         input.mouse.stop()
+        input.hand.stop()
         letThroughBar(false)
         putPointersAway()
         input.restoreInputSource()
@@ -310,9 +343,11 @@ final class ToolRouter {
         defer { if operates { afterLastAction = appsInFront() } }
 
         Log.write("Tool: \(name)")
+        // What is carried out. Asked first, the user allows the very menu item they were shown.
+        var toDo = arguments
         do {
-            // Keys go to the active app, which must not be Wingsuit itself.
-            if tool == .typeText || tool == .pressKey, !(await handKeyboardBack()) {
+            // Keys go to the active app, which must not be Wingsuit itself. So does what is chosen from its menus.
+            if tool == .typeText || tool == .pressKey || tool == .chooseMenu, !(await handKeyboardBack()) {
                 Log.write("Not done: a Wingsuit window has the keyboard")
                 return .failure(Self.keyboardIsOursMessage)
             }
@@ -328,14 +363,23 @@ final class ToolRouter {
                     if wasRefused, let useID { refusedActions.insert(useID) }
                     return result
                 }
-                if askLevel == .everyAction, !covered,
-                   let refusal = try await askFirst(tool, name: name, input: arguments, useID: useID, stopped: stopped) {
-                    if wasRefused, let useID { refusedActions.insert(useID) }
-                    return refusal
+                if askLevel == .everyAction, !covered {
+                    switch try await askFirst(tool, name: name, input: arguments, useID: useID, stopped: stopped) {
+                    case .allowed(let allowed):
+                        toDo = allowed
+                    case .refused(let refusal):
+                        if wasRefused, let useID { refusedActions.insert(useID) }
+                        return refusal
+                    }
+                }
+                // While the user decided, a window of Wingsuit's may have got the keyboard.
+                if tool == .typeText || tool == .pressKey || tool == .chooseMenu, !(await handKeyboardBack()) {
+                    Log.write("Not done: a Wingsuit window has the keyboard")
+                    return .failure(Self.keyboardIsOursMessage)
                 }
             }
             // Typing over a selection: only into the app it is in, checked just before the keys go.
-            if tool == .typeText || tool == .pressKey, let elsewhere = keysGoElsewhere() {
+            if ActionBatch.sendsKeys(ActionBatch.Step(tool: tool, arguments: arguments)), let elsewhere = keysGoElsewhere() {
                 Log.write("Not done: the app with the selection is no longer in front")
                 return .failure(elsewhere)
             }
@@ -345,7 +389,7 @@ final class ToolRouter {
             // as planned or not: stopped after Return in Spotlight, it may still have opened one.
             // (A list of nothing but waits brings nothing forward.)
             let before = operates && Self.mayBringAppsForward(tool) ? appsInFront() : nil
-            var result = try await perform(tool, ToolArguments(arguments), useID: useID, stopped: stopped)
+            var result = try await perform(tool, ToolArguments(toDo), useID: useID, stopped: stopped)
             if let before { result = await tellingOfOffLimitsApp(broughtForwardSince: before, result, stopped: stopped) }
             if result.isError { Log.write("Tool \(name) reported a problem") }
             return result
@@ -382,7 +426,7 @@ final class ToolRouter {
             let shot = try await capture(stopped: stopped)
             return try screenshotResult("Screenshot", shot)
 
-        case .click, .drag, .scroll, .typeText, .pressKey, .moveMouse, .wait:
+        case .click, .drag, .scroll, .typeText, .pressKey, .chooseMenu, .moveMouse, .wait:
             // A pointer that was moved somewhere to rest has rested there until its picture was taken.
             defer { input.lending.endHold() }
             return try await act(tool, arguments, keysGoTo: nil, stopped: stopped) { outcome, stopped in
@@ -396,6 +440,8 @@ final class ToolRouter {
         case .openApp:
             let name = try appName(arguments)
             if let refusal = try offLimitsRefusal(tool, arguments, points: []) { return .failure(refusal) }
+            saysWhatItDoes(tool, arguments)
+            frontBeforeAction = frontAppProcessID()
             if SafeMode.isOn {
                 openingRecorder?(.app(name))
                 return await afterAction("Opened \(name).", settle: .openedApp, stopped: stopped)
@@ -421,6 +467,8 @@ final class ToolRouter {
         case .openURL:
             let (url, host) = try webAddress(arguments)
             if let refusal = try offLimitsRefusal(tool, arguments, points: []) { return .failure(refusal) }
+            saysWhatItDoes(tool, arguments)
+            frontBeforeAction = frontAppProcessID()
             if SafeMode.isOn {
                 openingRecorder?(.webPage(url))
                 return await afterAction("Opened \(host).", settle: .openedPage, stopped: stopped)
@@ -484,35 +532,61 @@ final class ToolRouter {
 
         case .remember, .forget:
             return carryOutMemory(try memoryRequest(tool, arguments))
+
+        case .watchFor, .setTimer, .stopWaiting:
+            // What Claude is to do later is done on the computer too: after the user's no, only telling them is left.
+            if wasRefused, tool != .stopWaiting, WaitOrder.line(try arguments.optionalString("then"), limit: 1) != nil {
+                if let useID { refusedActions.insert(useID) }
+                return .failure(Self.refusedMessage)
+            }
+            return await carryOutWaiting(tool, arguments, stopped)
         }
     }
 
     // MARK: Helpers
 
+    /// What came of asking the user before an action.
+    private enum AskedFirst {
+        /// They allowed it: just what is to be done.
+        case allowed(JSONValue)
+        /// It isn't to be done, and what to tell Claude.
+        case refused(MCPToolResult)
+    }
+
     /// With "Before every action" chosen, Wingsuit asks the user itself before
     /// any action Claude did not ask about. The spots it would act on are circled
-    /// while the question is up. Returns what to tell Claude if it is not to be done.
+    /// while the question is up.
     private func askFirst(_ tool: ToolName, name: String, input: JSONValue, useID: String?,
-                          stopped: @escaping () -> Bool) async throws -> MCPToolResult? {
+                          stopped: @escaping () -> Bool) async throws -> AskedFirst {
         let arguments = ToolArguments(input)
         // Nothing is asked about that would only fail.
         try validate(tool, arguments)
-        var spots: [CGPoint] = []
-        switch tool {
-        case .click, .scroll, .moveMouse:
-            spots = [try screenPoint(arguments, x: "x", y: "y")]
-        case .drag:
-            spots = [try screenPoint(arguments, x: "from_x", y: "from_y"), try screenPoint(arguments, x: "to_x", y: "to_y")]
-        default:
-            break
-        }
+        let step = ActionBatch.Step(tool: tool, arguments: input)
+        let spots = try spots(of: step)
         // Nothing is asked about that would be refused.
         if let refusal = try offLimitsRefusal(tool, arguments, points: spots) ?? ownWindowRefusal(tool, points: spots) {
-            return .failure(refusal)
+            return .refused(.failure(refusal))
         }
-        let question = ActionDescriber.approvalQuestion(toolName: name, input: input)
-        return await ask(question, circling: circles(for: [ActionBatch.Step(tool: tool, arguments: input)], at: spots),
-                         watchingKeys: tool == .typeText || tool == .pressKey, before: tool.rawValue, useID: useID, stopped: stopped)
+        var asked = input, allowed = input
+        if tool == .chooseMenu {
+            let item = try await menuItemToAskAbout(input, stopped: stopped)
+            if let problem = item.problem { return .refused(.failure(problem)) }
+            (asked, allowed) = (item.asked, item.allowed)
+        }
+        let question = ActionDescriber.approvalQuestion(toolName: name, input: asked)
+        let refusal = await ask(question, circling: circles(for: [step], at: spots), watchingKeys: ActionBatch.sendsKeys(step),
+                                before: tool.rawValue, useID: useID, stopped: stopped)
+        return refusal.map(AskedFirst.refused) ?? .allowed(allowed)
+    }
+
+    /// The spots on the screen an action works on, from the places in the latest screenshot it names.
+    func spots(of step: ActionBatch.Step) throws -> [CGPoint] {
+        let arguments = ToolArguments(step.arguments)
+        switch ActionBatch.spotCount(step) {
+        case 1: return [try screenPoint(arguments, x: "x", y: "y")]
+        case 2: return [try screenPoint(arguments, x: "from_x", y: "from_y"), try screenPoint(arguments, x: "to_x", y: "to_y")]
+        default: return []
+        }
     }
 
     /// The circles to show while the user is asked about actions: one for each place
@@ -612,8 +686,9 @@ final class ToolRouter {
 
     /// True as well once the keyboard may no longer belong to the app that had
     /// it at the start: the user has gone to another app, or clicked somewhere.
-    /// Not on the floating bar: that never takes the keyboard while Claude is
-    /// working, so a click on it does no harm, and doesn't count (`KeyboardFocus`).
+    /// Not on the floating bar: a click on it doesn't count (`KeyboardFocus`), as it does no harm. While Claude
+    /// works, the bar takes the keyboard only if the user clicks in its text field; the keys wait then, and the
+    /// keyboard is taken back before they go on (`TalkGate`).
     /// `start`: where things stood at the start, when not now.
     func watchingFocus(from start: KeyboardFocus? = nil, or stopped: @escaping () -> Bool) -> () -> Bool {
         let before = start ?? keyboardFocus()
@@ -692,7 +767,9 @@ final class ToolRouter {
 
     private func capture(stopped: @escaping () -> Bool) async throws -> Screenshot {
         do {
-            let shot = try await capturer.capture(displayID: displayID, shouldAbort: stopped)
+            let shot = try await standingStill(displayID, stopped: stopped) {
+                try await self.capturer.capture(displayID: self.displayID, shouldAbort: stopped)
+            }
             // Taking the picture takes a moment. It must not count for a request that began since.
             if stopped() { throw ToolFailure(Self.stoppedMessage) }
             workOn(shot.displayID)    // the main display, if the wanted one has been unplugged
@@ -716,7 +793,9 @@ final class ToolRouter {
     /// display is gone, or no longer as `mapping` has it.
     func glance(at display: CGDirectDisplayID, as mapping: ScreenMapping?,
                 stopped: @escaping () -> Bool) async throws -> Screenshot {
-        let shot = try await capturer.capture(displayID: display, showsPointer: false, shouldAbort: stopped)
+        let shot = try await standingStill(display, stopped: stopped) {
+            try await self.capturer.capture(displayID: display, showsPointer: false, shouldAbort: stopped)
+        }
         if stopped() { throw ToolFailure(Self.stoppedMessage) }
         guard shot.displayID == display, mapping?.covers(Displays.bounds(display)) ?? true else { throw DisplayChanged() }
         if display == displayID { lastPicture = shot.image }
@@ -735,6 +814,8 @@ final class ToolRouter {
             caption += " This is display \(index + 1) of \(displays.count). If what you need is not on it, call screenshot with another display number."
         }
         if let hidden = OffLimits.caption(hiddenApps: shot.hiddenApps) { caption += " " + hidden }
+        if let note = fullScreenNote(on: shot.displayID) { caption += " " + note }
+        if let empty = Self.emptiness(of: shot, bytes: jpeg.count) { caption += " " + empty.note }
         return MCPToolResult(content: [
             .text(caption),
             .image(base64: jpeg.base64EncodedString(), mimeType: "image/jpeg"),
@@ -782,6 +863,9 @@ final class ToolRouter {
             took = Date().timeIntervalSince(began)
             shot = next
         }
+        // An app that has come to the front may only now begin to slide into view.
+        if await anotherSpaceIsComing(stopped: stopped), let next = try? await take() { shot = next }
+        if stopped() { throw ToolFailure(Self.stoppedMessage) }
         return shot
     }
 
@@ -822,6 +906,7 @@ final class ToolRouter {
             _ = try mouseButton(arguments)
             _ = try arguments.optionalInt("clicks")
             _ = try clickFlags(arguments)
+            _ = try ClickHow(checking: arguments)
         case .scroll:
             _ = try scrollDirection(arguments)
             _ = try arguments.optionalInt("amount")
@@ -829,16 +914,26 @@ final class ToolRouter {
             _ = try textToType(arguments)
             _ = try arguments.optionalBool("press_enter")
         case .pressKey:
-            // Also whether this keyboard has the key at all.
-            _ = try input.resolve(try KeyCombo.parse(try arguments.string("keys")))
-            _ = try arguments.optionalInt("repeat")
+            // Also whether this keyboard has the keys at all.
+            let keys = try KeyPresses(arguments)
+            if let combo = keys.combo { _ = try input.resolve(combo, byPlace: !keys.isPlain) }
+            for case .key(let key) in keys.held { _ = try input.resolve(KeyCombo(modifiers: [], key: key), byPlace: true) }
+        case .chooseMenu:
+            _ = try MenuPath(arguments)
+            _ = try MenuPath.namedApp(arguments)
+        case .drag:
+            _ = try mouseButton(arguments)
+            _ = try dragSeconds(arguments)
+        case .moveMouse:
+            _ = try MouseMove.amount(arguments)
         case .openApp:
             _ = try appName(arguments)
         case .openURL:
             _ = try webAddress(arguments)
         case .wait:
             _ = try arguments.optionalDouble("seconds")
-        case .drag, .moveMouse, .screenshot, .highlight, .clearHighlights, .requestApproval, .doActions, .remember, .forget:
+        case .screenshot, .highlight, .clearHighlights, .requestApproval, .doActions, .remember, .forget,
+             .watchFor, .setTimer, .stopWaiting:
             break
         }
     }
@@ -849,6 +944,12 @@ final class ToolRouter {
             throw ToolFailure("button must be left, right or middle.")
         }
         return button
+    }
+
+    /// How long a drag takes, if Claude says so.
+    private func dragSeconds(_ arguments: ToolArguments) throws -> Double? {
+        guard let seconds = try arguments.optionalDouble("seconds"), seconds > InputController.dragTravel else { return nil }
+        return min(seconds, HandTiming.longestDrag)
     }
 
     private func scrollDirection(_ arguments: ToolArguments) throws -> String {
@@ -965,44 +1066,52 @@ extension ToolRouter {
     func act<Result>(_ tool: ToolName, _ arguments: ToolArguments, keysGoTo watch: (() -> Bool)?,
                      stopped: @escaping () -> Bool,
                      then: (ActOutcome, _ stopped: @escaping () -> Bool) async -> Result) async throws -> Result {
+        frontBeforeAction = frontAppProcessID()
         switch tool {
         case .click:
-            let point = try screenPoint(arguments, x: "x", y: "y")
+            let how = try ClickHow(checking: arguments)
             let button = try mouseButton(arguments)
             let clicks = min(max(try arguments.optionalInt("clicks") ?? 1, 1), 3)
             let flags = try clickFlags(arguments)
+            let point = how.inPlace ? try await placeInApp(stopped: stopped).point : try screenPoint(arguments, x: "x", y: "y")
 
             let bringsUpMenu = button == .right || flags.contains(.maskControl)
             let offLimitsWatch = OffLimitsWatch(points: [point])
-            let use = try await usingPointer(for: tool, arguments, at: [point],
+            let use = try await usingPointer(for: tool, arguments, at: [point], inPlace: how.inPlace,
                                              givingBackAfter: bringsUpMenu ? PointerLoan.restAfterMenuClick : PointerLoan.restAfterAction,
                                              stopped: stopped) { stopped in
-                await input.click(at: point, button: button, count: clicks, flags: flags,
-                                  shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped))
+                if let seconds = how.seconds, !how.inPlace { overlay.cursor.holdDown(for: seconds) }
+                return await input.click(at: point, button: button, count: clicks, flags: flags, inPlace: how.inPlace, holding: how.seconds,
+                                         shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped))
             }
-            let clicked: Bool
+            let held: InputController.Held
             switch use {
             case .notUsed(let outcome): return await then(outcome, stopped)
-            case .used(let done): clicked = done
+            case .used(let done):
+                if how.seconds != nil, !how.inPlace { overlay.cursor.letGo(at: overlayPoint(point)) }
+                if let app = offLimitsWatch.app { return await then(.notDone(OffLimits.refusal(app.name)), stopped) }
+                guard let done else { return await then(.notDone("Nothing was clicked. \(Self.stoppedMessage)"), stopped) }
+                held = done
             }
-            if let app = offLimitsWatch.app { return await then(.notDone(OffLimits.refusal(app.name)), stopped) }
-            guard clicked else { return await then(.notDone("Nothing was clicked. \(Self.stoppedMessage)"), stopped) }
             // Drawn once the click is made, so that it never holds the click up.
-            overlay.clicked(at: overlayPoint(point), times: clicks)
-            return await then(.done("Clicked.", settle: .pointer), stopped)
+            if how.seconds != nil || how.inPlace { overlay.ripple(at: overlayPoint(point)) } else { overlay.clicked(at: overlayPoint(point), times: clicks) }
+            return await then(Self.clickOutcome(held, of: how.seconds), stopped)
 
         case .drag:
             let start = try screenPoint(arguments, x: "from_x", y: "from_y")
             let end = try screenPoint(arguments, x: "to_x", y: "to_y")
+            let button = try mouseButton(arguments)
+            let seconds = try dragSeconds(arguments)
             // Both ends are looked at until the button goes down, then only where the drag ends:
             // what it moves, such as a window, uncovers whatever was behind where it began.
             // Stopped on the way, by Stop, the Mac locking or an off-limits app, it goes back and
             // lets go where it began, so nothing is dropped anywhere (InputController.drag).
             let offLimitsWatch = OffLimitsWatch(points: [start, end])
             let use = try await usingPointer(for: tool, arguments, at: [start, end], stopped: stopped) { stopped in
-                await input.drag(from: start, to: end, shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped)) {
+                await input.drag(from: start, to: end, button: button, taking: seconds,
+                                 shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped)) {
                     offLimitsWatch.points = [end]
-                    overlay.cursor.drag(to: overlayPoint(end), after: InputController.holdBeforeDrag, lasting: InputController.dragTravel)
+                    overlay.cursor.drag(to: overlayPoint(end), after: InputController.holdBeforeDrag, lasting: seconds ?? InputController.dragTravel)
                 }
             }
             let dragged: InputController.DragOutcome
@@ -1015,6 +1124,9 @@ extension ToolRouter {
                 return await then(.notDone((dragged == .takenBack ? Self.dragTakenBack : "") + OffLimits.refusal(app.name)), stopped)
             }
             switch dragged {
+            case .leftToUser:
+                Log.write("A long drag ended early: the user took the mouse")
+                return await then(.cutShort(Self.dragTakenBack + Self.userTookMouse), stopped)
             case .notStarted:
                 return await then(.notDone("Nothing was dragged. \(Self.stoppedMessage)"), stopped)
             case .takenBack:
@@ -1052,47 +1164,71 @@ extension ToolRouter {
             // What is typed goes where the keyboard is, whatever the pointer rests on, and can take a while.
             input.lending.endHold()
             let offLimitsWatch = OffLimitsWatch()
-            let interrupted = watchingOffLimitsForKeys(offLimitsWatch, or: watch ?? watchingFocus(or: stopped))
+            talk.keysBegin()
+            let interrupted = watchingOffLimitsForKeys(offLimitsWatch, or: givingWay(or: watch ?? watchingFocus(or: stopped)))
+            saysWhatItDoes(tool, arguments, lasting: Double(text.count) * InputController.secondsPerCharacter)
             let typed = await input.type(text, shouldAbort: interrupted)
+            talk.keysEnded()
             if let app = offLimitsWatch.app {
                 return await then(.notDone("Typing stopped after \(typed) of \(text.count) characters. " + OffLimits.keysRefusal(app.name)), stopped)
             }
             guard typed == text.count else {
-                return await then(.cutShort("Typing ended after \(typed) of \(text.count) characters: \(Self.focusMoved)"), stopped)
+                return await then(.cutShort("Typing ended after \(typed) of \(text.count) characters: \(whyKeysGiveWay ?? Self.focusMoved)"), stopped)
             }
             if pressEnter {
-                let pressed = try await input.press(KeyCombo(modifiers: [], key: .named(.returnKey)), repeatCount: 1, shouldAbort: interrupted)
+                let pressed = try await input.press(KeyCombo(modifiers: [], key: .named(.returnKey)), repeatCount: 1, rhythm: .brief, shouldAbort: interrupted)
+                talk.keysEnded()
                 if let app = offLimitsWatch.app {
                     return await then(.notDone("The text was typed, but Return was not pressed. " + OffLimits.keysRefusal(app.name)), stopped)
                 }
                 guard pressed == 1 else {
-                    return await then(.cutShort("The text was typed, but Return was not pressed: \(Self.focusMoved)"), stopped)
+                    return await then(.cutShort("The text was typed, but Return was not pressed: \(whyKeysGiveWay ?? Self.focusMoved)"), stopped)
                 }
             }
             return await then(.done(pressEnter ? "Typed the text and pressed Return." : "Typed the text.", settle: .light), stopped)
 
         case .pressKey:
-            let combo = try KeyCombo.parse(try arguments.string("keys"))
-            let repeatCount = min(max(try arguments.optionalInt("repeat") ?? 1, 1), 50)
-            // A shortcut may be meant to change what is in front. A plain key is meant for what is there.
-            let isShortcut = combo.modifiers.contains(.command) || combo.modifiers.contains(.control)
+            let keys = try KeyPresses(arguments)
             if let refusal = try offLimitsRefusal(tool, arguments, points: []) { return await then(.notDone(refusal), stopped) }
+            // A shortcut may be meant to change what is in front. A plain key is meant for what is there.
+            let isShortcut = keys.isShortcut
             let offLimitsWatch = OffLimitsWatch()
-            let pressed = try await input.press(combo, repeatCount: repeatCount,
-                                                shouldAbort: watchingOffLimitsForKeys(offLimitsWatch,
-                                                                                      or: isShortcut ? stopped : watch ?? watchingFocus(or: stopped)))
+            talk.keysBegin()
+            let interrupted = givingWay(or: isShortcut ? stopped : watch ?? watchingFocus(or: stopped))
+            guard let combo = keys.combo, keys.isPlain else {
+                return await then(try await holdKeys(keys, arguments, offLimitsWatch, or: interrupted), stopped)
+            }
+            let repeatCount = keys.times
+            saysWhatItDoes(tool, arguments)
+            let pressed = try await input.press(combo, repeatCount: repeatCount, rhythm: repeatCount > 1 && aGameSeemsToBeInFront ? .game : .ordinary,
+                                                shouldAbort: watchingOffLimitsForKeys(offLimitsWatch, or: interrupted))
+            talk.keysEnded()
             if let app = offLimitsWatch.app {
                 return await then(.notDone((pressed > 0 ? "Pressed \(combo.displayString) \(pressed) of \(repeatCount) times. " : "")
                                            + OffLimits.keysRefusal(app.name)), stopped)
             }
             guard pressed == repeatCount else {
-                return await then(.cutShort("Pressed \(combo.displayString) \(pressed) of \(repeatCount) times: \(Self.focusMoved)"), stopped)
+                return await then(.cutShort("Pressed \(combo.displayString) \(pressed) of \(repeatCount) times: \(whyKeysGiveWay ?? Self.focusMoved)"), stopped)
             }
             let times = repeatCount > 1 ? " \(repeatCount) times" : ""
             return await then(.done("Pressed \(combo.displayString)\(times).", settle: .light), stopped)
 
+        case .chooseMenu:
+            if let refusal = try offLimitsRefusal(tool, arguments, points: []) { return await then(.notDone(refusal), stopped) }
+            saysWhatItDoes(tool, arguments)
+            // Meant for the app in front, unless Claude names one: then it is brought to the front.
+            let elsewhere = try MenuPath.namedApp(arguments) != nil ? { false } : watch ?? watchingFocus(or: stopped)
+            let outcome = try await chooseMenuItem(arguments, keysMoved: elsewhere, stopped: stopped)
+            return await then(outcome, stopped)
+
         case .moveMouse:
-            let point = try screenPoint(arguments, x: "x", y: "y")
+            if let amount = try MouseMove.amount(arguments) {
+                return try await moveMouse(by: amount, arguments, stopped: stopped, then: then)
+            }
+            let wanted = try screenPoint(arguments, x: "x", y: "y")
+            // Right at the edge of the display, for a hidden menu bar or Dock to come out.
+            let edge = edgeToPushAgainst(at: wanted)
+            let point = edge?.place(near: wanted, of: Displays.bounds(displayID)) ?? wanted
             let offLimitsWatch = OffLimitsWatch(points: [point])
             // The pointer stays there for the picture, and in a list until something else needs it:
             // whoever carries out the action or the list ends that (`PointerLending.endHold`). It rests
@@ -1107,10 +1243,12 @@ extension ToolRouter {
                     return await then(.notDone(refusal ?? "The pointer was not moved. \(Self.stoppedMessage)"), stopped)
                 }
                 input.move(to: point)
+                if let edge { await input.push(against: edge, at: point, shouldAbort: refused) }
                 input.lending.hold(at: point, stopped: requestStopped)
                 // Claude's cursor shows where for as long as the pointer rests there, and a while longer.
                 overlay.cursor.stay(CursorGlide.staysFor + input.lending.longestHold)
-                return await then(.done("Moved the pointer.", settle: .hover), stopped)
+                let settle = edge == nil ? SettleRule.hover : await waitForBar(at: edge, stopped: stopped)
+                return await then(.done("Moved the pointer.", settle: settle), stopped)
             }
             switch use {
             case .used(let result): return result
@@ -1119,13 +1257,22 @@ extension ToolRouter {
 
         case .wait:
             let seconds = min(max(try arguments.optionalDouble("seconds") ?? 1, 0.2), 10)
+            if ActionLabel.given(in: arguments) != nil {
+                saysWhatItDoes(tool, arguments, lasting: seconds)
+            } else if seconds > Self.shortWait {
+                // Nothing to point out, but in a list the chat would go on saying what the action before it was. In the words it
+                // has for a wait by itself.
+                onActing(ActionDescriber.describe(toolName: tool.rawValue, input: .object(arguments.members)).title)
+            }
             let deadline = Date().addingTimeInterval(seconds)
-            while Date() < deadline && !stopped() {
+            // Not any longer once the user has said something: Claude is to hear it.
+            while Date() < deadline && !stopped() && !talk.hasWordsForClaude {
                 await snooze(min(0.1, max(deadline.timeIntervalSinceNow, 0.01)))
             }
             return await then(.done("Waited.", settle: .none), stopped)
 
-        case .screenshot, .openApp, .openURL, .doActions, .highlight, .clearHighlights, .requestApproval, .remember, .forget:
+        case .screenshot, .openApp, .openURL, .doActions, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
+             .watchFor, .setTimer, .stopWaiting:
             throw ToolFailure("\(tool.rawValue) cannot be part of a list.")
         }
     }

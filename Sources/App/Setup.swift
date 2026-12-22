@@ -421,6 +421,16 @@ final class SetupChecker: ObservableObject {
         if signInKeepsFailing { signInKeepsFailing = false }
     }
 
+    /// Claude has answered something else than a request, such as whether something waited for has happened, although the
+    /// sign-in was not accepted before. It works again, as when the user has signed in in their own Terminal.
+    func noteSignInAccepted() {
+        guard signInRejected else { return }
+        Log.write("Claude Code's sign-in is accepted again")
+        signInRejected = false
+        noteSignInWorks()
+        onClaudeChanged?(true)
+    }
+
     /// The "Try Again" button: the next request will show whether the sign-in works now.
     func trySignInAgain() {
         signInWasRenewed()

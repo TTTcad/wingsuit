@@ -18,6 +18,11 @@ struct ControlAnswer: Equatable {
     var model: String?
     /// The level of thinking the next request runs at, when Claude Code reads it back.
     var effort: String? = nil
+    /// How much of the user's plan is used, in the answer to `ClaudeStream.usageRequest()`.
+    var usage: PlanUsageAnswer? = nil
+    /// In its answer to an interrupt: the messages it will still give Claude afterwards, and those it forgets.
+    var stillQueued: [String]? = nil
+    var withdrawn: [String]? = nil
 }
 
 extension ClaudeStream {
@@ -61,7 +66,10 @@ extension ClaudeStream {
         return ControlAnswer(requestID: requestID, succeeded: succeeded,
                              error: succeeded ? nil : response["error"]?.stringValue ?? "No reason given",
                              model: (applied?["model"] ?? said?["model"])?.stringValue,
-                             effort: applied?["effort"]?.stringValue)
+                             effort: applied?["effort"]?.stringValue,
+                             usage: succeeded ? PlanUsageAnswer(said) : nil,
+                             stillQueued: said?["still_queued"]?.arrayValue?.compactMap(\.stringValue),
+                             withdrawn: said?["cancelled"]?.arrayValue?.compactMap(\.stringValue))
     }
 }
 
@@ -313,6 +321,13 @@ struct ClaudeProcessState: Equatable {
     /// It had not started up by the time a request could wait for it no longer. Until it
     /// says something, requests go to it as they are, without waiting again.
     var startUpTimedOut = false
+    /// It has searched the web. What it found stays in the conversation, and with it the order to end replies with a
+    /// list of sources in Markdown, also those that need no search of their own; see `WebLookup.plainReply`.
+    var hasSearchedTheWeb = false
+    /// What it said it can do when it started, by its own names for it.
+    var capabilities: Set<String> = []
+    /// It says how much of the plan is used when asked, and goes on with other things meanwhile.
+    var reportsPlanUsage: Bool { capabilities.contains(ClaudeStream.usageCapability) }
 
     /// What to send so the next request runs with `wanted`. Records the conversation's tier, decided now.
     /// `listed` tells which exact model each name Claude Code lists stands for: one started on “sonnet”,

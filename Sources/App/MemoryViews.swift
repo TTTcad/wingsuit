@@ -369,7 +369,7 @@ enum MemoryDialogs {
         if let window = NSApp.windows.first(where: { $0 is SettingsWindow && $0.isVisible }) {
             alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn) }
         } else {
-            answer(alert.runModal() == .alertFirstButtonReturn)
+            answer(alert.askWhereTheUserIs() == .alertFirstButtonReturn)
         }
     }
 }

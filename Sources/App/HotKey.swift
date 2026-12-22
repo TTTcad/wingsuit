@@ -310,6 +310,10 @@ final class HotKeyCenter {
     /// The main shortcut.
     var registered: HotKeyChoice? { registeredChoices[.main] }
 
+    /// The shortcuts whose keys Claude is pressing at this moment, for the app in front. They stay chosen, and macOS
+    /// has their keys back.
+    private var aside: Set<Slot> = []
+
     private static let signature: OSType = 0x574E_4753    // "WNGS"
     private static var nextNumber: UInt32 = 0
     /// Carbon's number for each slot, different in every `HotKeyCenter`.
@@ -338,19 +342,26 @@ final class HotKeyCenter {
         unregister(slot)
         installHandlerIfNeeded()
 
+        let status = claim(choice, for: slot)
+        let what = slot == .main ? "Shortcut" : "Shortcut for selected text"
+        guard status == noErr else {
+            Log.write("\(what) \(choice.title) could not be registered (\(status))")
+            return false
+        }
+        registeredChoices[slot] = choice
+        Log.write("\(what) registered: \(choice.title)")
+        return true
+    }
+
+    /// Asks macOS for the keys.
+    private func claim(_ choice: HotKeyChoice, for slot: Slot) -> OSStatus {
         var reference: EventHotKeyRef?
         let identifier = EventHotKeyID(signature: Self.signature, id: numbers[slot] ?? 0)
         let status = RegisterEventHotKey(choice.keyCode, choice.carbonModifiers, identifier,
                                          GetApplicationEventTarget(), 0, &reference)
-        let what = slot == .main ? "Shortcut" : "Shortcut for selected text"
-        guard status == noErr, let reference else {
-            Log.write("\(what) \(choice.title) could not be registered (\(status))")
-            return false
-        }
+        guard status == noErr else { return status }
         references[slot] = reference
-        registeredChoices[slot] = choice
-        Log.write("\(what) registered: \(choice.title)")
-        return true
+        return reference == nil ? OSStatus(eventInternalErr) : noErr
     }
 
     /// Gives back the main shortcut.
@@ -362,7 +373,42 @@ final class HotKeyCenter {
         if let reference = references[slot] { UnregisterEventHotKey(reference) }
         references[slot] = nil
         registeredChoices[slot] = nil
+        aside.remove(slot)
     }
+
+    /// The shortcuts that pressing these keys sets off, whoever presses them.
+    func slots(withKey keyCode: UInt32, _ modifiers: NSEvent.ModifierFlags) -> [Slot] {
+        let held = modifiers.intersection(SystemShortcut.relevantModifiers)
+        return Slot.allCases.filter { slot in
+            registeredChoices[slot].map { $0.keyCode == keyCode && $0.modifiers.intersection(SystemShortcut.relevantModifiers) == held } ?? false
+        }
+    }
+
+    /// Lets the keys of these shortcuts through to the app in front, until `comeBack`.
+    func stepAside(_ slots: [Slot]) {
+        for slot in slots {
+            guard let reference = references[slot] else { continue }
+            UnregisterEventHotKey(reference)
+            references[slot] = nil
+            aside.insert(slot)
+        }
+    }
+
+    /// Those that stepped aside work again. False if macOS refuses one: then it is no longer registered.
+    @discardableResult
+    func comeBack() -> Bool {
+        var worked = true
+        for slot in aside {
+            guard let choice = registeredChoices[slot], claim(choice, for: slot) != noErr else { continue }
+            registeredChoices[slot] = nil
+            worked = false
+        }
+        aside = []
+        return worked
+    }
+
+    /// Whether macOS hands Wingsuit the keys of this shortcut now.
+    func isListening(for slot: Slot) -> Bool { references[slot] != nil }
 
     func unregisterAll() {
         for slot in Slot.allCases { unregister(slot) }

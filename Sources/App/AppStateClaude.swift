@@ -267,6 +267,8 @@ extension AppState {
 
     /// The answer to a change that came after the request had stopped waiting for it.
     func lateControlAnswer(_ answer: ControlAnswer, to request: JSONValue) {
+        // No request waits for this one, and it says nothing about how requests run.
+        if request == ClaudeStream.usageRequest() { return planUsageAnswered(answer.usage) }
         guard session.isAlive, var process = claudeProcess else { return }
         let before = process.settings
         process.takeLateAnswer(answer, to: request, listed: listedModels)

@@ -32,17 +32,27 @@ enum Snapshots {
             try? FileManager.default.removeItem(at: scratch)
         }
 
+        #if DEBUG
+        // The screens Claude is given in the self-test group "real-claude", and nothing else.
+        if CommandLine.arguments.contains("--made-up-macs") { return renderMadeUpMacs(into: folder) }
+        #endif
+
         renderBar(into: folder, defaults: defaults)
+        renderTalking(into: folder, defaults: defaults)
         renderChatSizes(into: folder, defaults: defaults)
+        renderWaiting(into: folder, defaults: defaults)
         renderOverlay(into: folder)
         renderOverlay(into: folder, accent: .orange, name: "25-circles-in-orange")
         renderGlowStyles(into: folder)
         renderCursor(into: folder)
+        renderLabel(into: folder)
         renderAreaPicker(into: folder)
         renderMenuBarIcon(into: folder)
         renderListeningDot(into: folder)
         renderSettings(into: folder, defaults: defaults)
         renderHistory(into: folder, defaults: defaults)
+        renderUsage(into: folder, defaults: defaults)
+        renderInstantCommands(into: folder, defaults: defaults)
     }
 
     // MARK: The floating bar
@@ -88,7 +98,7 @@ enum Snapshots {
         .action(title: "Looking at your screen", symbol: "eye", state: .done),
         .action(title: "Opening Safari", symbol: "macwindow", state: .done),
         .action(title: "Typing “banana bread recipe”", symbol: "keyboard", state: .done),
-        .action(title: "Clicking", symbol: "cursorarrow.click", state: .done),
+        .action(title: "Opening the top result", symbol: "cursorarrow.click", state: .done),
         .assistant("I opened the top-rated recipe from King Arthur Baking. It takes about an hour and uses three ripe bananas."),
     ]
 
@@ -167,7 +177,7 @@ enum Snapshots {
                     .action(title: "Looking at your screen", symbol: "eye", state: .done),
                     .action(title: "Opening Safari", symbol: "macwindow", state: .done),
                     .action(title: "Typing “banana bread recipe”", symbol: "keyboard", state: .running),
-                ], phase: .working, statusLine: "Typing “banana bread recipe”…", resolvedModel: sampleModel)
+                ], phase: .working, statusLine: "Typing the recipe’s name…", resolvedModel: sampleModel)
             },
             Scenario(name: "08-approval") { app in
                 ready(app)
@@ -341,7 +351,7 @@ enum Snapshots {
             },
             Scenario(name: "13a-updated") { app in
                 ready(app)
-                app.setStateForPreview(hint: Hint(text: Updater.updatedNote(AppVersion("1.2.0")!), isNews: true),
+                app.setStateForPreview(hint: Hint(text: Updater.updatedNote(AppVersion("1.2.0")!), action: .whatsNew, isNews: true),
                                        resolvedModel: sampleModel)
             },
             Scenario(name: "13a2-new-models") { app in
@@ -532,7 +542,7 @@ enum Snapshots {
             ("working", { app in
                 ready(app)
                 app.setStateForPreview(items: Array(sampleConversation.prefix(4)), phase: .working,
-                                       statusLine: "Typing “banana bread recipe”…", resolvedModel: sampleModel)
+                                       statusLine: "Typing the recipe’s name…", resolvedModel: sampleModel)
             }),
             ("approval", { app in
                 ready(app)

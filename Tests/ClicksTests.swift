@@ -206,7 +206,7 @@ func runClicksTests() {
         expect(problem(["actions": .array(Array(repeating: typing, count: 11))]).contains("at most 10"))
         expect(problem(["actions": "click"]).contains("must be a list"), problem(["actions": "click"]))
         expect(problem(["actions": [click, 5]]).hasPrefix("Action 2 must be an object"), problem(["actions": [click, 5]]))
-        expect(problem(["actions": [["x": 1, "y": 2]]]).hasPrefix("Action 1 has no \"action\". It must be one of click, drag, scroll, type_text, press_key, move_mouse or wait."))
+        expect(problem(["actions": [["x": 1, "y": 2]]]).hasPrefix("Action 1 has no \"action\". It must be one of click, drag, scroll, type_text, press_key, choose_menu, move_mouse or wait."))
         expect(problem(["actions": [["action": 3]]]).hasPrefix("Action 1 has no \"action\""))
         for name in ["open_app", "open_url", "screenshot", "do_actions", "highlight", "clear_highlights", "request_approval", "teleport"] {
             expect(problem(["actions": [click, ["action": .string(name)]]]).hasPrefix("Action 2: “\(name)” cannot be part of a list."), name)
@@ -254,7 +254,7 @@ func runClicksTests() {
         expectEqual(settle(dragging, typed), .between)
         expectEqual(settle(waiting, clicking), nil, "a wait has waited already")
 
-        expectEqual(ActionBatch.tools.map(ActionBatch.spotCount), [1, 2, 1, 0, 0, 1, 0])
+        expectEqual(ActionBatch.tools.map { ActionBatch.spotCount($0) }, [1, 2, 1, 0, 0, 0, 1, 0])
 
         // A list of nothing but waits goes by the rules for a wait: it does nothing on the computer.
         let aWait: JSONValue = ["action": "wait", "seconds": 1]
@@ -363,12 +363,14 @@ func runClicksTests() {
         let item = actions?["items"]
         expectEqual(item?["required"], ["action"])
         expectEqual(item?["properties"]?["action"]?["enum"], .array(ActionBatch.tools.map { .string($0.rawValue) }))
-        // Every argument of every tool a list can hold is there, just as that tool describes it.
+        // Every argument of every tool a list can hold is there, just as that tool has it. What it is, the tool says: once is enough.
         for listed in ActionBatch.tools {
             let own = ToolCatalog.tools.first { $0.name == listed.rawValue }?.inputSchema["properties"]?.objectValue ?? [:]
             expect(!own.isEmpty || listed == .wait, "\(listed.rawValue) has arguments")
             for (key, schema) in own {
-                expectEqual(item?["properties"]?[key], schema, "\(listed.rawValue): \(key)")
+                var shape = schema.objectValue ?? [:]
+                expect(shape.removeValue(forKey: "description") != nil || key == "direction", "\(listed.rawValue) says what \(key) is")
+                expectEqual(item?["properties"]?[key], .object(shape), "\(listed.rawValue): \(key)")
             }
         }
         expect(Prompts.system.contains("do_actions"), "Claude is told when to use it")

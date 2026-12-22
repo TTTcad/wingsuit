@@ -14,33 +14,34 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="A Mac’s screen with a soft blue glow around its edge. In Wingsuit’s chat, someone has asked: “Tell Sam I’d love to come, and ask what I can bring.” Claude’s blue cursor is in the reply to Sam’s message, where it has just typed: “I’d love to! What can I bring?”">
+  <img src="docs/images/hero-light.png" alt="A Mac’s screen with a soft blue glow around its edge. In Wingsuit’s chat, someone has asked: “Tell Sam I’d love to come, and ask what I can bring.” Claude’s blue cursor is in the reply to Sam’s message, with a small label beside it that says “Typing…”. The reply says: “I’d love to! What can I bring?”">
 </picture>
 
 ## See it work
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="660" alt="Wingsuit listens and writes down: “Move the dentist to Thursday and remind me an hour before.” Claude’s cursor drags the appointment from Tuesday to Thursday, then turns on its reminder. Claude answers: “Done. The dentist is on Thursday at 9:30 now, with a reminder an hour before.” Wingsuit then listens for a few more seconds."><br>
+  <img src="docs/images/demo.gif" width="660" alt="Wingsuit listens and writes down: “Move the dentist to Thursday and remind me an hour before.” Claude’s cursor drags the appointment from Tuesday to Thursday, then turns on its reminder, and a label beside it says what it’s doing. Claude answers: “Done. The dentist is on Thursday at 9:30 now, with a reminder an hour before.” Wingsuit then listens for a few more seconds."><br>
   <sub>An illustration, drawn with Wingsuit’s own interface. It isn’t a recording.</sub>
 </p>
 
 ## What you can say
 
-**Do it for me.** Claude clicks, types and opens things until it’s done.
+**Do it for me.** Claude clicks, types and opens things until it’s done. Simple things happen the moment you ask.
 
 > “Move the dentist to Thursday and remind me an hour before.”<br>
-> “Put the screenshots on my desktop into one folder.”<br>
-> “Find a banana bread recipe and open the best one.”
+> “Find a banana bread recipe and open the best one.”<br>
+> “Open Safari.” “Volume 40%.” “Set a timer for 10 minutes.”<br>
+> “Tell me when the download finishes.”
 
 **Show me how.** Claude circles where to click, one step at a time, and you do it yourself.
 
 > “Show me how to turn on Dark Mode.”<br>
 > “How do I share my screen in this call?”
 
-**Just answer.** Claude looks at your screen if it needs to, and answers in words. It doesn’t touch anything.
+**Just answer.** Claude looks at your screen or the web if it needs to, and answers in words. It touches nothing.
 
 > “What does this error mean?”<br>
-> “Which of these two flights is cheaper?”
+> “Will it rain in Paris tomorrow?”
 
 ## What it does
 
@@ -50,25 +51,47 @@
 </td></tr></table>
 
 <table align="right"><tr><td width="370" height="306" valign="top">
-  <img src="docs/images/steps.png" alt="Show me how: a blue circle around the Share button of a photo album, labelled “Click Share”. Below it, the chat says “Step 1 of 3”, with a Next Step button."><br>
-  <b>Learn by doing.</b> Claude circles where to click, and you do it. Once you’ve done a step, the next one follows by itself.
+  <img src="docs/images/instant.png" alt="A screen that turns from light to dark. At the top of it, a small pill with a bolt says “Dark Mode is on.”"><br>
+  <b>Simple things, instantly.</b> “Turn on Dark Mode”, “Volume 40%”: Wingsuit does it itself, the moment you ask, in English or French.
 </td></tr></table>
 <br clear="both">
 
 <table align="left"><tr><td width="370" height="306" valign="top">
-  <img src="docs/images/asks.png" alt="A question in the chat: “Claude needs your OK to continue. Send this reply to Sam: “I’d love to! What can I bring?””, with the buttons Don’t Allow and Allow."><br>
-  <b>It asks first.</b> Before it sends, pays, installs or deletes something for good, Claude asks for your OK. Esc stops it at any time.
+  <img src="docs/images/talk.png" alt="A list with two people called Sam. Claude’s cursor is at the first one, and the label beside it says “Inviting Sam Carter”. In the chat, the words “No, the other Sam” appear as they are said, and a line says that Claude waits meanwhile."><br>
+  <b>Talk to it while it works.</b> About to click the wrong thing? Say “no, the other one”. Claude waits while you talk, then goes on.
 </td></tr></table>
 
 <table align="right"><tr><td width="370" height="306" valign="top">
-  <img src="docs/images/cursor.png" alt="Claude’s cursor, blue and softly glowing, ticks an item in a packing list, while the Mac’s own black pointer rests somewhere else."><br>
-  <b>Your pointer stays yours.</b> Claude has a cursor of its own, in the color you pick. Yours stays where you left it.
+  <img src="docs/images/tell.png" alt="A chat: “Tell me when the download finishes.” Below that, Wingsuit says: “The download has finished. Seen at 9:41 AM, after 12 minutes.” A timer called Oven has 4:32 left."><br>
+  <b>“Tell me when…”</b> Wingsuit watches for it while you do other things, and tells you. Claude can go on from there, if you ask it to.
 </td></tr></table>
 <br clear="both">
 
 <table align="left"><tr><td width="370" height="306" valign="top">
+  <img src="docs/images/cursor.png" alt="Claude’s cursor, blue and softly glowing, ticks an item in a packing list, and the label beside it says “Ticking the sunscreen”. The Mac’s own black pointer rests somewhere else."><br>
+  <b>Your pointer stays yours.</b> Claude has a cursor of its own, with a label that says what it’s doing. Yours stays where you left it.
+</td></tr></table>
+
+<table align="right"><tr><td width="370" height="306" valign="top">
+  <img src="docs/images/asks.png" alt="A question in the chat: “Claude needs your OK to continue. Send this reply to Sam: “I’d love to! What can I bring?”” Below it are the buttons Don’t Allow and Allow, and the words “You can also press Control-Space and say yes or no.”"><br>
+  <b>It asks first.</b> Before it sends, pays, installs or deletes for good, Claude asks for your OK. Just say yes or no. Esc always stops it.
+</td></tr></table>
+<br clear="both">
+
+<table align="left"><tr><td width="370" height="306" valign="top">
+  <img src="docs/images/steps.png" alt="Show me how: a blue circle around the Share button of a photo album, labelled “Click Share”. Below it, the chat says “Step 1 of 3”, with a Next Step button."><br>
+  <b>Learn by doing.</b> Claude circles where to click, and you do it. Once you’ve done a step, the next one follows by itself.
+</td></tr></table>
+
+<table align="right"><tr><td width="370" height="306" valign="top">
   <img src="docs/images/area.png" alt="A box dragged around the tallest bars of a chart. The rest of the screen is dimmed."><br>
   <b>Show it what you mean.</b> Drag a box around part of the screen, drop files on the chat, or select some text, and ask about just that.
+</td></tr></table>
+<br clear="both">
+
+<table align="left"><tr><td width="370" height="306" valign="top">
+  <img src="docs/images/fullscreen.png" alt="A game of chess fills the whole screen, whose edge glows. Claude’s cursor moves the black knight, and the label beside it says “Moving the knight”. In Wingsuit’s chat, at the bottom right, someone has said: “You’re black. Your move!”"><br>
+  <b>In full screen, too.</b> Claude works in apps that fill the screen, and in games: best in those that wait for your move.
 </td></tr></table>
 
 <table align="right"><tr><td width="370" height="306" valign="top">
@@ -90,7 +113,7 @@
 
 ## Get started
 
-<a name="what-you-need"></a>You need a Mac with Apple silicon, macOS 14 or later, and a paid Claude plan, such as Pro or Max. Wingsuit uses your plan through [Claude Code](https://code.claude.com/docs/en/overview), so there’s no API key to set up.
+<a name="what-you-need"></a>You need a Mac with Apple silicon, macOS 14 or later, and a paid Claude plan, such as Pro or Max. Wingsuit uses your plan through [Claude Code](https://code.claude.com/docs/en/overview), so there’s no API key to set up. Settings shows how much of your plan is used.
 
 1. <a name="install"></a>**Download** the [latest version](https://github.com/TTTcad/wingsuit/releases/latest): the file whose name starts with “Wingsuit”. If it’s still a zip file, double-click it to unpack it. Then move Wingsuit to your Applications folder, before you open it.
 2. **Open Wingsuit.** The first time, macOS stops it, because Apple hasn’t checked it: it isn’t notarized. Close that message, but don’t move Wingsuit to the Trash. Then go to System Settings › Privacy & Security, scroll down, click **Open Anyway**, and enter your Mac’s password.
@@ -103,13 +126,13 @@
 
 ## Good to know
 
-<a name="privacy"></a>**What goes to Claude.** Your requests, pictures of your screen while Claude helps you, what you attach, and what Claude remembers about you. They go to Anthropic under your own Claude account, as in any conversation with Claude. When you talk, macOS turns your words into text, and Apple may do that on its servers. Wingsuit itself only goes online for its updates, which come from GitHub. [More about privacy](docs/guide.md#privacy)
+<a name="privacy"></a>**What goes to Claude.** Your requests, what you attach, what Claude remembers about you, and pictures of your screen: while Claude helps you, and while Wingsuit watches for something you asked about. All of it goes to Anthropic under your own Claude account, as in any conversation with Claude. So do the words Claude searches the web for, unless you turn web searches off. When you talk, macOS turns your words into text, and Apple may do that on its servers. Wingsuit itself only goes online for its updates, which come from GitHub. [More about privacy](docs/guide.md#privacy)
 
-**When it listens.** After you press the shortcut or the microphone button, and for 3 seconds after Claude has answered something you said, so you can just go on. A small dot at the top of the screen shows it. With “Hey Wingsuit” on, the microphone stays on, but nothing goes to Claude until you say those words. [More about talking](docs/guide.md#talking-to-wingsuit)
+**When it listens.** After you press the shortcut or the microphone button, until you’ve been quiet for a few seconds. Something simple, such as “volume up”, doesn’t wait that long: it’s done about half a second after you say it. After an answer to something you said, it listens for 3 more seconds, so you can just go on. A small dot at the top of the screen shows it. With “Hey Wingsuit” on, the microphone stays on, but nothing goes to Claude until you say those words. [More about talking](docs/guide.md#talking-to-wingsuit)
 
-**What it asks before doing.** Unless you change it, Claude asks before sending something other people will see, deleting for good, paying, installing, or changing security settings. You can have it ask more often, or never. [More about asking](docs/guide.md#while-claude-works)
+**What it asks before doing.** Unless you change it, Claude asks before sending something other people will see, deleting for good, paying, installing, or changing security settings. You can have it ask more often, or never. What Wingsuit does by itself, without Claude, is never one of these. [More about asking](docs/guide.md#while-claude-works)
 
-**What it can’t do.** Claude works the way you do: it looks at your screen, clicks, types, and opens apps and web pages. It has no hidden way to your files, and can’t run commands behind your back. It never looks at or touches [apps you put off limits](docs/guide.md#off-limits-apps), and password managers are off limits from the start. It stops when your Mac locks or goes to sleep. And it can make mistakes, so keep an eye on anything that matters.
+**What it can’t do.** Claude works the way you do: it looks at your screen, clicks, types, picks from menus, and opens apps and web pages. It has no hidden way to your files, and can’t run commands behind your back. It never looks at or touches [apps you put off limits](docs/guide.md#off-limits-apps), and password managers are off limits from the start. It stops when your Mac locks or goes to sleep. And it can make mistakes, so keep an eye on anything that matters.
 
 **Who makes it.** Wingsuit is an independent project. It isn’t made by, or connected with, Anthropic or OpenAI.
 
@@ -117,10 +140,12 @@
 
 Everything else is in the [guide](docs/guide.md):
 
+- <a name="simple-things-instantly"></a>[Simple things, instantly](docs/guide.md#simple-things-instantly): what Wingsuit does by itself
 - <a name="talking-to-wingsuit"></a>[Talking to Wingsuit](docs/guide.md#talking-to-wingsuit), and “Hey Wingsuit”
 - <a name="showing-claude-what-you-mean"></a>[Showing Claude what you mean](docs/guide.md#showing-claude-what-you-mean): files, areas of the screen, selected text
-- <a name="while-claude-works"></a>[While Claude works](docs/guide.md#while-claude-works): when it asks, how to stop it, what you see
-- <a name="claude-and-its-models"></a>[Claude and its models](docs/guide.md#claude-and-its-models)
+- <a name="while-claude-works"></a>[While Claude works](docs/guide.md#while-claude-works): talking to it, when it asks, how to stop it, full screen and games
+- <a name="tell-me-when-and-timers"></a>[Tell me when… and timers](docs/guide.md#tell-me-when-and-timers)
+- <a name="claude-and-its-models"></a>[Claude and its models](docs/guide.md#claude-and-its-models), and how much of your plan is left
 - <a name="memory"></a><a name="off-limits-apps"></a><a name="history-and-saved-requests"></a>[Memory](docs/guide.md#memory), [off-limits apps](docs/guide.md#off-limits-apps), and [history and saved requests](docs/guide.md#history-and-saved-requests)
 - <a name="settings"></a>[Settings](docs/guide.md#settings), tab by tab
 - <a name="tests"></a><a name="how-it-works"></a>[Tests](docs/guide.md#tests), and [how it works](docs/guide.md#how-it-works) inside

@@ -323,6 +323,7 @@ extension SelfTest {
         let chatHasKeyboardAgain = await waitUntil(2) { panel.isKey }
         await typeKey(15, "r")    // the user types in the chat
         let typing = state.wakeWhileTyping == .passesOver
+        let hands = state.waiting.hands()
         state.draft = "Remind me to call Sam"
         received = harness.received.count
         for _ in 0..<3 { listener.rehearse(soundLevel: -62) }    // the room
@@ -335,6 +336,7 @@ extension SelfTest {
                   && harness.received.count == received && state.draft == "Remind me to call Sam",
               otherwise: "\(state.voiceState), \(state.draft); the chat has the keyboard: \(chatHasKeyboardAgain), "
                   + "typing noticed: \(typing), heard them: \(heardThem)")
+        check("nor would Claude go on by itself then with something it was waiting for", hands.sinceTypingInChat != nil && !hands.rest, otherwise: "\(hands)")
         // They talk on. Recognition starts again in the middle of it, and once they have stopped typing, hears this.
         let endedThere = !listener.isRecognizing
         listener.rehearse(soundLevel: -30)

@@ -176,8 +176,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // The apps that are open, for "Add App", are watched again if the window closed at Privacy.
         if app.settingsTabs.current == .privacy { app.offLimits.startWatchingRunningApps() }
         app.makeWayForSettings()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        window.showWhereTheUserIs()
     }
 
     private func makeWindow() -> SettingsWindow {

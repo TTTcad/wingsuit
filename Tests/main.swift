@@ -474,7 +474,7 @@ do {
     expectEqual(events(#"{"type":"system","subtype":"api_retry"}"#), [.retrying(attempt: 1, maximum: 0, reason: .offline)])
 
     expectEqual(events(#"{"type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"thinking","thinking":""},{"type":"text","text":"  Opening Safari. \n"},{"type":"tool_use","id":"toolu_1","name":"mcp__wingsuit__open_app","input":{"name":"Safari"}}]},"session_id":"abc-123"}"#),
-                [.assistantText("Opening Safari."),
+                [.assistantText("Opening Safari.", messageID: "msg_1"),
                  .toolUse(id: "toolu_1", name: "mcp__wingsuit__open_app", input: ["name": "Safari"], messageID: "msg_1")])
     expectEqual(events(#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"   "}]}}"#), [])
 
@@ -1304,8 +1304,15 @@ runRequestsTests()
 runUpdatesTests()
 runVoiceSoundsTests()
 runModelsTests()
+runUsageTests()
+runWaitingTests()
+runTalkTests()
 runLookupTests()
 runLiveTests()
+runFullscreenTests()
+runInstantTests()
+runQuickEndTests()
+runWholeTests()
 runPageTests()
 
 print("\n\(checks) checks, \(failures) failed")

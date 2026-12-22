@@ -65,8 +65,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         }
         // An idle chat in front of the window would only be in the way, as for Settings.
         app.makeWayForSettings()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        window.showWhereTheUserIs()
     }
 
     private func makeWindow() -> HistoryWindow {
@@ -331,11 +330,11 @@ struct HistoryRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 9) {
-            Image(systemName: HistoryWording.modeSymbol(entry.mode))
+            Image(systemName: entry.instant ? InstantWording.symbol : HistoryWording.modeSymbol(entry.mode))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 16, height: 17)
-                .help(HistoryWording.modeTitle(entry.mode))
+                .help(entry.instant ? InstantWording.doneInstantly : HistoryWording.modeTitle(entry.mode))
             VStack(alignment: .leading, spacing: 3) {
                 Text(ActionDescriber.preview(entry.text, limit: 160))
                     .font(.system(size: 13))
@@ -355,6 +354,32 @@ struct HistoryRow: View {
         }
         .padding(.vertical, 3)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// What the user added to a request while Claude was working on it, in order.
+struct AdditionsList: View {
+    let additions: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(HistoryWording.additionsTitle)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            ForEach(Array(additions.enumerated()), id: \.offset) { _, text in
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: "plus.bubble")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text(text)
+                        .font(.system(size: 14, weight: .medium))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -432,7 +457,7 @@ struct HistoryDetail: View {
                           : canSave ? "Keep it in your saved requests, to run with one click"
                           : "You can save it once Claude is done.")
                 Button("Copy", action: copy)
-                    .help("Copy the request, what Wingsuit did and Claude’s reply")
+                    .help(entry.instant ? "Copy the request and what Wingsuit did" : "Copy the request, what Wingsuit did and Claude’s reply")
                 Spacer(minLength: 12)
                 Button(role: .destructive, action: delete) {
                     Label("Delete", systemImage: "trash")
@@ -450,6 +475,7 @@ struct HistoryDetail: View {
                 .font(.system(size: 17, weight: .semibold))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            if !entry.additions.isEmpty { AdditionsList(additions: entry.additions) }
             FlowLayout(spacing: 6) {
                 fact(HistoryWording.modeTitle(entry.mode), symbol: HistoryWording.modeSymbol(entry.mode))
                 fact(AppState.historyDate(entry.date), symbol: "calendar")
@@ -492,11 +518,11 @@ struct HistoryDetail: View {
     }
 
     private var outcomeBadge: some View {
-        let style = OutcomeStyle(entry.outcome)
+        let style = OutcomeStyle(entry.outcome), isInstant = entry.instant && entry.outcome.isDone
         return HStack(spacing: 4) {
-            Image(systemName: style.symbol)
+            Image(systemName: isInstant ? InstantWording.symbol : style.symbol)
                 .font(.system(size: 10.5))
-            Text(entry.outcome.title)
+            Text(isInstant ? InstantWording.doneInstantly : entry.outcome.title)
                 .fontWeight(.medium)
         }
         .font(.system(size: 11.5))
@@ -527,7 +553,7 @@ struct HistoryDetail: View {
         VStack(alignment: .leading, spacing: 8) {
             heading("What Wingsuit did")
             if entry.actions.isEmpty {
-                Text(entry.outcome.isDone ? "Nothing on screen: Claude only answered." : "Nothing on screen.")
+                Text(!entry.outcome.isDone ? "Nothing on screen." : "Nothing on screen: \(entry.instant ? "Wingsuit" : "Claude") only answered.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
             } else {
@@ -585,13 +611,21 @@ struct HistoryDetail: View {
 
     private var reply: some View {
         VStack(alignment: .leading, spacing: 8) {
-            heading("Claude’s reply")
+            heading(entry.instant ? "Answer" : "Claude’s reply")
             HStack(alignment: .top, spacing: 10) {
-                LogoMark()
-                    .fill(accent.gradient)
-                    .frame(width: 14, height: 14)
-                    .padding(.top, 1.5)
-                    .accessibilityHidden(true)
+                if entry.instant {
+                    Image(systemName: InstantWording.symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accent.gradient)
+                        .frame(width: 14, height: 17)
+                        .accessibilityHidden(true)
+                } else {
+                    LogoMark()
+                        .fill(accent.gradient)
+                        .frame(width: 14, height: 14)
+                        .padding(.top, 1.5)
+                        .accessibilityHidden(true)
+                }
                 Text(entry.reply)
                     .font(.system(size: 13))
                     .lineSpacing(2)

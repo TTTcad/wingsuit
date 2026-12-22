@@ -24,13 +24,16 @@ extension AppState {
         return OwnWindows.cover(point, windows: AppLookup.current.windows(at: point), me: getpid(), passThrough: passThrough)
     }
 
-    /// The message with what Claude has not heard yet in this conversation about its memory
-    /// and the off-limits apps, and what it will then have heard.
+    /// The message with what Claude has not heard yet in this conversation about its memory,
+    /// the off-limits apps and what Wingsuit waits for, and of what was done instantly; and what it will then have heard.
     func messageWithNotes(_ message: String) -> (text: String, notes: ConversationNotes) {
         // A memory file that couldn't be opened may open now.
         memory.reloadIfUnavailable()
         var notes = conversationNotes
-        let lines = notes.lines(memory: memory.forClaude, offLimits: offLimits.names)
+        let lines = [notes.lines(memory: memory.forClaude, offLimits: offLimits.names,
+                                 waiting: WaitPrompts.tag(waiting.waits, now: Date())),
+                     instant.notes.line(now: Date())]
+            .compactMap { $0 }.joined(separator: "\n")
         return (ConversationNotes.inserting(lines, into: message), notes)
     }
 

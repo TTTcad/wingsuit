@@ -12,11 +12,16 @@ enum PanelMetrics {
 /// It never activates the app, so the application the user is working in
 /// stays in front, and it only takes the keyboard when the text field is used.
 final class FloatingPanel: NSPanel {
-    /// False while Claude is working, so its typing can never land in this bar.
+    /// False while Claude is working, so its typing can never land in this bar. True then only from when the user goes to
+    /// type in it until Claude's keys, which wait for them, have to go to the user's app (see AppState+Talking.swift).
     var allowsKeyStatus = true
     /// Called whenever the bar gets the keyboard, also when macOS hands it back
     /// after something else, such as Spotlight, has had it for a while.
     var onKeyboardReceived: () -> Void = {}
+    /// Called when the bar has lost the keyboard.
+    var onKeyboardLost: () -> Void = {}
+    /// Called when the user clicks in the text field while the bar may not have the keyboard, or has it already.
+    var onKeyboardWanted: () -> Void = {}
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: PanelMetrics.width, height: 160),
@@ -44,6 +49,11 @@ final class FloatingPanel: NSPanel {
     override func becomeKey() {
         super.becomeKey()
         onKeyboardReceived()
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        onKeyboardLost()
     }
 
     /// The text field's editor, which turns pictures and files pasted or dropped into it into attachments.
@@ -166,6 +176,9 @@ final class PanelController: NSObject {
 
     // MARK: Showing and hiding
 
+    /// Called whenever the bar has been shown or hidden.
+    var onVisibilityChanged: (Bool) -> Void = { _ in }
+
     func show(focus: Bool) {
         if !window.isVisible {
             openedOn = NSScreen.main?.displayID
@@ -173,15 +186,25 @@ final class PanelController: NSObject {
             draggedTo = nil
             layout()
         }
+        stayInSight()
         window.orderFrontRegardless()
         if focus, window.allowsKeyStatus {
             window.makeKey()
             focusComposer()
         }
+        onVisibilityChanged(true)
     }
 
     func hide() {
         window.orderOut(nil)
+        onVisibilityChanged(false)
+    }
+
+    /// Some games fill the screen with a window above the menu bar, where it would hide the chat too: then
+    /// the chat goes just above that, and back once the game is no longer in front.
+    func stayInSight() {
+        let level = NSWindow.Level(rawValue: FrontApp.level(over: displayID, usual: NSWindow.Level.floating.rawValue))
+        if window.level != level { window.level = level }
     }
 
     /// Gives the text field the keyboard, if the bar has it. The field may not
@@ -196,7 +219,7 @@ final class PanelController: NSObject {
                 if isNew { self.window.makeFirstResponder(field) }
                 // Text fields select all they hold when they get the keyboard. Here that
                 // could be a half-written request, which the next key would then replace.
-                if isNew || delay == 0, let editor = field.currentEditor() {
+                if isNew || delay == 0, !field.isComposing, let editor = field.currentEditor() {
                     let length = (field.stringValue as NSString).length
                     if editor.selectedRange == NSRange(location: 0, length: length) {
                         editor.selectedRange = NSRange(location: length, length: 0)
@@ -204,6 +227,14 @@ final class PanelController: NSObject {
                 }
             }
         }
+    }
+
+    /// What an input method is still putting together in the text field becomes text as it is, as when the Send button is
+    /// clicked: in Korean, the last syllable always is.
+    func finishComposing() {
+        guard let field = composerField, field.isComposing, let editor = field.currentEditor() as? NSTextView else { return }
+        editor.unmarkText()
+        editor.inputContext?.discardMarkedText()
     }
 
     /// Hands the keyboard back to the user's application and keeps it there.
@@ -381,8 +412,27 @@ final class ComposerTextField: NSTextField {
     override var needsPanelToBecomeKey: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        if let window, !window.isKeyWindow, window.canBecomeKey { window.makeKey() }
+        if let window, !window.isKeyWindow {
+            if window.canBecomeKey {
+                window.makeKey()
+            } else if !InputController.isClaudes(event) {
+                (window as? FloatingPanel)?.onKeyboardWanted()
+            }
+        }
         super.mouseDown(with: event)
+    }
+}
+
+extension NSTextField {
+    /// Something is being put together in it: an input method is in the middle of a character, a dead key such as ^ waits
+    /// for its letter, or macOS shows how a word could go on. None of that is text yet, but merely reading `stringValue`
+    /// would make it so.
+    var isComposing: Bool { (currentEditor() as? NSTextView)?.hasMarkedText() == true }
+
+    /// The text it holds, without that.
+    var textWithoutComposing: String {
+        guard let editor = currentEditor() as? NSTextView, editor.hasMarkedText() else { return stringValue }
+        return (editor.string as NSString).replacingCharacters(in: editor.markedRange(), with: "")
     }
 }
 
@@ -432,13 +482,19 @@ struct ComposerField: NSViewRepresentable {
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
-        if field.stringValue != text {
+        // Only other text from the app ends what is being put together in the field, and not every update of the chat, of
+        // which there are many while Claude works.
+        if field.isComposing ? text != context.coordinator.textInField : field.stringValue != text {
+            if field.isComposing { (field.currentEditor() as? NSTextView)?.inputContext?.discardMarkedText() }
+            context.coordinator.takesTextFromApp = true
             field.stringValue = text
+            context.coordinator.takesTextFromApp = false
             // Keep the insertion point at the end when text arrives from dictation.
             if let editor = field.currentEditor() {
                 editor.selectedRange = NSRange(location: (text as NSString).length, length: 0)
             }
         }
+        context.coordinator.textInField = text
         // While dictation fills the field it cannot be typed in. It is made
         // read-only rather than disabled so the words keep their full brightness.
         if field.isEditable != isEnabled {
@@ -489,7 +545,8 @@ struct ComposerField: NSViewRepresentable {
         let width = max(proposal.width ?? 300, 60)
         let lines = Self.lineHeights(fontSize: fontSize)
         var height = lines.one
-        if width.isFinite, !field.stringValue.isEmpty, let cell = field.cell {
+        // Reading what the field holds brings its cell up to date, too.
+        if width.isFinite, !(field.isComposing ? text : field.stringValue).isEmpty, let cell = field.cell {
             let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height
             height = min(max(ceil(needed), lines.one), lines.most)
         }
@@ -498,12 +555,20 @@ struct ComposerField: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: ComposerField
+        /// What the field holds as far as the app knows: without a character that is being put together.
+        var textInField: String
+        /// The app is putting other text there. That what was being put together ends with it isn't typing.
+        var takesTextFromApp = false
 
-        init(_ parent: ComposerField) { self.parent = parent }
+        init(_ parent: ComposerField) {
+            self.parent = parent
+            textInField = parent.text
+        }
 
         func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField else { return }
-            if parent.text != field.stringValue { parent.text = field.stringValue }
+            guard !takesTextFromApp, let field = notification.object as? NSTextField else { return }
+            textInField = field.textWithoutComposing
+            if parent.text != textInField { parent.text = textInField }
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {

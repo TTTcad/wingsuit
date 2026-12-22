@@ -133,9 +133,12 @@ struct PointerLoan: Equatable {
 
     /// Where the pointer goes back to: home, plus the way the user has moved the mouse meanwhile,
     /// kept on the displays. Worked out once, from where the pointer is now.
-    mutating func returnPlace(from now: CGPoint, time: Double, displays: [CGRect]) -> CGPoint {
+    /// `userMoved`: false where a game has taken over the mouse and the user hasn't moved it at all. It puts
+    /// the pointer back in the middle for every picture it draws, which is no movement of the user's.
+    mutating func returnPlace(from now: CGPoint, time: Double, displays: [CGRect], userMoved: Bool? = nil) -> CGPoint {
         if let returned { return returned }
         look(at: now, time: time)
+        if userMoved == false { moved = .zero }
         let place = Self.kept(CGPoint(x: home.x + moved.dx, y: home.y + moved.dy), on: displays)
         returned = place
         seen = place

@@ -13,6 +13,7 @@ final class RecordingPoster: NotificationPosting {
     private(set) var timesAsked = 0
     private(set) var posted: [(notice: DoneNotice, id: String)] = []
     private(set) var postedAtQuit: [(notice: DoneNotice, id: String)] = []
+    private(set) var scheduled: [TimedNotice] = []
     private(set) var withdrawn: [String] = []
     private(set) var timesWithdrawnAll = 0
 
@@ -41,6 +42,10 @@ final class RecordingPoster: NotificationPosting {
 
     func postBeforeQuitting(_ notice: DoneNotice, id: String) {
         postedAtQuit.append((notice, id))
+    }
+
+    func schedule(_ notices: [TimedNotice]) {
+        scheduled += notices
     }
 
     func withdraw(id: String) {
@@ -646,7 +651,7 @@ extension SelfTest {
               poster.posted.count == 1 && ran?.kind == .done && ran?.title == "Done" && ran?.body == "Ran it for you."
                   && ran?.subtitle.hasPrefix("Run me") == true && ran?.playsSound == true,
               otherwise: "\(poster.posted.map { $0.notice })")
-        state.notifier.clicked()
+        state.notifier.clicked("wingsuit-request-1")
         check("clicking the notification opens the chat, with the reply", panel.isVisible && !state.replyWaiting)
 
         // In Show me how: in its mode.

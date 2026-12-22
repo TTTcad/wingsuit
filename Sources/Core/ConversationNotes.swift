@@ -18,6 +18,8 @@ struct ConversationNotes: Equatable {
     /// What Claude knows, or nil if nothing yet in this conversation.
     private(set) var memory: Memory?
     private(set) var offLimits: [String]?
+    /// The tag that says what Wingsuit waits for (`WaitPrompts.tag`). Nil if Claude knows of nothing, as at first.
+    private(set) var waiting: String?
     /// What Claude changed with its own tools during the request in progress. It counts
     /// as known once the request has finished, as Claude then had the results.
     private var claudesChanges: [MemoryBook.Change] = []
@@ -26,12 +28,13 @@ struct ConversationNotes: Equatable {
     mutating func reset() {
         memory = nil
         offLimits = nil
+        waiting = nil
         claudesChanges = []
     }
 
     /// The lines for the next message, given how things are now, or nil if there is
-    /// nothing to add. Afterwards they count as said.
-    mutating func lines(memory now: Memory, offLimits names: [String]) -> String? {
+    /// nothing to add. Afterwards they count as said. `waiting`: the tag for what Wingsuit waits for, if anything.
+    mutating func lines(memory now: Memory, offLimits names: [String], waiting tag: String? = nil) -> String? {
         var lines: [String] = []
         if offLimits != names {
             // At the start of a conversation, an empty list goes without saying.
@@ -39,6 +42,10 @@ struct ConversationNotes: Equatable {
             offLimits = names
         }
         if let said = Self.memoryLines(from: memory, to: now) { lines.append(said) }
+        if waiting != tag {
+            lines.append(tag ?? WaitPrompts.nothingTag)
+            waiting = tag
+        }
         memory = now
         claudesChanges = []
         return lines.isEmpty ? nil : lines.joined(separator: "\n")

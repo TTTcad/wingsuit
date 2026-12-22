@@ -3,8 +3,9 @@ import Foundation
 /// Puts together what the user has said from the reports of speech recognition.
 ///
 /// Every report normally holds everything since the microphone was turned on.
-/// Some versions of macOS begin again from nothing after a pause, though, and
-/// the words before the pause would be lost.
+/// Recognition on this Mac begins again from nothing after a pause, though, and
+/// the words before the pause would be lost. It says so: about two seconds after
+/// the last word comes a report that is marked as the end of a phrase.
 ///
 /// A line break in a report is the user's own: recognition can write one where they say “new line”. It stays,
 /// also beside such a pause, and never stands for one.
@@ -15,6 +16,12 @@ struct SpokenText: Equatable {
     /// What was said before the pauses.
     private var settled = ""
     private var current = ""
+    /// The last report was marked as the end of a phrase.
+    private var phraseEnded = false
+    /// What is being said now may be the rest of the sentence before: see `goOn`.
+    private var mayBeRestOfSentence = false
+    /// That sentence is a single word, such as “stop” or “pause”.
+    private var isAfterSingleWord = false
     /// What goes between what was said before such a pause and after it.
     let pause: String
 
@@ -28,17 +35,24 @@ struct SpokenText: Equatable {
     var text: String { withEnds.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The same, with the line breaks at its ends, which count once something more is said.
-    var withEnds: String { Self.joined(settled, current, by: pause) }
+    var withEnds: String {
+        guard mayBeRestOfSentence, !settled.isEmpty, let rest = Self.restOfSentence(current, afterSingleWord: isAfterSingleWord)
+        else { return Self.joined(settled, current, by: pause) }
+        return Self.joined(Self.withoutEnd(settled), rest, by: pause)
+    }
 
-    mutating func update(_ report: String) {
+    /// `endsPhrase`: the report is marked as the end of a phrase.
+    mutating func update(_ report: String, endsPhrase: Bool = false) {
         guard !report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let report = report.trimmingCharacters(in: .whitespaces)
         if !settled.isEmpty, Self.words(report).starts(with: Self.words(settled).prefix(3)) {
             settled = ""    // it holds everything again
-        } else if Self.isNewStart(report, after: current) {
+        } else if phraseEnded ? !Self.isSame(report, as: current) : Self.isNewStart(report, after: current) {
             settled = withEnds
+            mayBeRestOfSentence = false
         }
         current = report
+        phraseEnded = endsPhrase
     }
 
     /// Another microphone has taken over: the reports to come hold only what is
@@ -46,6 +60,43 @@ struct SpokenText: Equatable {
     mutating func startOver() {
         settled = withEnds
         current = ""
+        phraseEnded = false
+        mayBeRestOfSentence = false
+    }
+
+    /// Another recognition takes over, as the user goes on after a short pause. The one before was told that this was all, and
+    /// put an end to the sentence; the new one begins with a capital letter. “Turn the volume up.” and “To 30” are one sentence.
+    /// `afterSingleWord`: all that was said so far is one word. As a rule, that is told from the text.
+    mutating func goOn(afterSingleWord: Bool? = nil) {
+        startOver()
+        mayBeRestOfSentence = true
+        isAfterSingleWord = afterSingleWord ?? (Self.words(settled).count == 1)
+    }
+
+    /// Words that a sentence goes on with after a pause, and hardly ever begins with there.
+    private static let goingOn: Set<String> = [
+        "and", "or", "to", "for", "in", "on", "at", "with", "without", "from", "of", "by", "about", "into", "until", "as", "then", "but",
+        "et", "ou", "puis", "à", "pour", "dans", "sur", "avec", "sans", "de", "du", "des", "en", "par", "jusqu", "mais",
+    ]
+
+    /// After a single word, such as “stop”, also those that begin what it is about: “the music”.
+    private static let goingOnAfterSingleWord: Set<String> = [
+        "the", "a", "an", "my", "this", "that", "these", "those", "it", "all", "everything",
+        "le", "la", "les", "l", "un", "une", "mon", "ma", "mes", "ce", "cet", "cette", "ces", "tout", "tous", "toute", "toutes",
+    ]
+
+    /// `text` as the rest of a sentence, if it begins like one.
+    private static func restOfSentence(_ text: String, afterSingleWord: Bool) -> String? {
+        guard let first = text.first, first.isLetter,
+              let word = words(text).first?.split(whereSeparator: { "'\u{2019}".contains($0) }).first.map(String.init),
+              goingOn.contains(word) || (afterSingleWord && goingOnAfterSingleWord.contains(word)) else { return nil }
+        return first.lowercased() + text.dropFirst()
+    }
+
+    /// `text` without the mark that ends its last sentence.
+    private static func withoutEnd(_ text: String) -> String {
+        guard let last = text.last, ".?!".contains(last), !text.hasSuffix("..") else { return text }
+        return String(text.dropLast())
     }
 
     /// What was said before a pause and after it, with `pause` in between. A line break the user said there takes its place.
@@ -54,8 +105,25 @@ struct SpokenText: Equatable {
         return before + (last.isNewline || first.isNewline ? "" : pause) + after
     }
 
-    /// Recognition often changes its mind about the last words, or about how a
-    /// sentence began. A new start is much shorter and has nothing in common with it.
+    /// Once a phrase has ended, what comes next is a new one, however short either is. Only the very last report
+    /// says the phrase once more; whether it does is told by its words, most of which are there again, in order.
+    private static func isSame(_ report: String, as phrase: String) -> Bool {
+        let old = words(phrase), new = words(report)
+        /// How many words of the phrase so far are found in the report up to each place, in order.
+        var found = Array(repeating: 0, count: new.count + 1)
+        for word in old {
+            var before = 0
+            for index in new.indices {
+                let longest = word == new[index] ? before + 1 : max(found[index], found[index + 1])
+                before = found[index + 1]
+                found[index + 1] = longest
+            }
+        }
+        return Double(found[new.count]) >= Double(old.count) * 0.6
+    }
+
+    /// For a Mac that doesn't mark the end of a phrase. Recognition often changes its mind about the last words, or
+    /// about how a sentence began. A new start is much shorter and has nothing in common with it.
     private static func isNewStart(_ report: String, after previous: String) -> Bool {
         let old = words(previous)
         let new = words(report)

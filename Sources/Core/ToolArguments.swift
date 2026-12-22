@@ -21,6 +21,9 @@ struct ToolArguments {
         return value
     }
 
+    /// Whether an argument was given at all.
+    func has(_ key: String) -> Bool { present(key) != nil }
+
     // MARK: Numbers
 
     func optionalDouble(_ key: String) throws -> Double? {

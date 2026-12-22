@@ -132,9 +132,14 @@ final class SoundRelay<Piece>: @unchecked Sendable {
     private let lock = NSLock()
     private var recent: [(piece: Piece, seconds: Double)] = []
     private var recentSeconds = 0.0
+    /// All sound is kept until it goes somewhere again: see `hold`.
+    private var holds = false
+    /// Held sound is kept for this long at most, in seconds: far longer than anybody holds it.
+    static var longestHeld: Double { 10 }
     /// About this much sound is kept, in seconds: never less, unless less has come since it was forgotten.
     let keeps: Double
     private var destination: ((Piece) -> Void)?
+    private var lastSeconds: Double?
 
     init(keeping seconds: Double) {
         keeps = seconds
@@ -145,9 +150,10 @@ final class SoundRelay<Piece>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         destination?(piece)
+        lastSeconds = seconds
         recent.append((piece, seconds))
         recentSeconds += seconds
-        while let oldest = recent.first, recentSeconds - oldest.seconds >= keeps {
+        while let oldest = recent.first, recentSeconds - oldest.seconds >= (holds ? max(keeps, Self.longestHeld) : keeps) {
             recent.removeFirst()
             recentSeconds -= oldest.seconds
         }
@@ -160,6 +166,17 @@ final class SoundRelay<Piece>: @unchecked Sendable {
         defer { lock.unlock() }
         for (piece, _) in recent { destination(piece) }
         self.destination = destination
+        holds = false
+    }
+
+    /// Sound goes nowhere from now on, and every piece that comes is kept until it goes somewhere again; of what was kept
+    /// before, only the last `seconds`. So whoever gets it next hears on from here, without a gap, and nothing twice.
+    func hold(keeping seconds: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        destination = nil
+        holds = true
+        forget(keeping: seconds)
     }
 
     /// Sound goes nowhere from now on; it is only kept.
@@ -174,11 +191,23 @@ final class SoundRelay<Piece>: @unchecked Sendable {
     func forgetRecent(keeping seconds: Double = 0) {
         lock.lock()
         defer { lock.unlock() }
+        holds = false
+        forget(keeping: seconds)
+    }
+
+    private func forget(keeping seconds: Double) {
         while let oldest = recent.first, seconds <= 0 || recentSeconds - oldest.seconds >= seconds {
             recent.removeFirst()
             recentSeconds -= oldest.seconds
         }
         if recent.isEmpty { recentSeconds = 0 }
+    }
+
+    /// How long the last piece was, in seconds. Nil until one has come.
+    var pieceSeconds: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastSeconds
     }
 
     /// How much sound is kept now, in seconds.

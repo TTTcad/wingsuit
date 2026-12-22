@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.pwr_mgt
 
 /// Why nobody can see what Claude is doing any more.
 enum Absence: Equatable {
@@ -92,6 +93,25 @@ final class PresenceWatcher {
             if now != .switchedUser { reported.remove(.switchedUser) }
         }
         return [Absence.switchedUser, .locked, .asleep, .screenOff].first(where: reported.contains) ?? now
+    }
+
+    /// The Mac is asleep. macOS has it up now and then all the same, for seconds and in the dark, for its own upkeep: apps
+    /// run then, but nobody sees or hears anything of them.
+    var isAsleep: Bool {
+        guard !SafeMode.isOn else { return reported.contains(.asleep) }
+        if Self.isUpInTheDark() { return true }
+        // Should the news that it woke up go missing, a display that is on says so.
+        return reported.contains(.asleep) && CGDisplayIsAsleep(CGMainDisplayID()) != 0
+    }
+
+    /// Whether macOS has the Mac up without graphics and sound, as it says itself. False if it doesn't say.
+    private static func isUpInTheDark() -> Bool {
+        let power = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard power != 0 else { return false }
+        defer { IOObjectRelease(power) }
+        let value = IORegistryEntryCreateCFProperty(power, "System Capabilities" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+        guard let capabilities = (value as? NSNumber)?.intValue, capabilities & Int(kIOPMSystemCapabilityCPU) != 0 else { return false }
+        return capabilities & Int(kIOPMSystemCapabilityGraphics) == 0
     }
 
     /// Asks macOS directly whether the lock screen or another user has the

@@ -29,10 +29,11 @@ extension ToolRouter {
     ///
     /// - Parameters:
     ///   - points: the spots on the screen the action works on. The cursor goes to the first.
+    ///   - inPlace: that is any place in the app, for what has none of its own: Claude's cursor doesn't go there.
     ///   - resting: the pointer stays at the first until something else is done (`PointerLending.hold`).
     ///   - rest: how long the pointer stays where the action left it before it goes back.
     ///   - action: asks its `stopped` before it does anything, and along the way.
-    func usingPointer<Result>(for tool: ToolName, _ arguments: ToolArguments, at points: [CGPoint], resting: Bool = false,
+    func usingPointer<Result>(for tool: ToolName, _ arguments: ToolArguments, at points: [CGPoint], inPlace: Bool = false, resting: Bool = false,
                               givingBackAfter rest: Double = PointerLoan.restAfterAction, stopped: @escaping () -> Bool,
                               _ action: (_ stopped: @escaping () -> Bool) async -> Result) async throws -> PointerUse<Result> {
         let deadline = Date().addingTimeInterval(input.lending.longestWait)
@@ -67,15 +68,27 @@ extension ToolRouter {
                 if stopped() { return await action(stopped) }
                 guard !input.lending.restWasDisturbed(), input.borrowPointer() else { return nil }
                 defer { if !input.lending.isHeld { input.lending.giveBack(after: rest) } }
-                if let spot = points.first {
+                if inPlace {
+                    saysWhatItDoes(tool, arguments)
+                } else if let spot = points.first {
+                    let words = ActionLabel.words(tool, arguments)
+                    onActing(words)
                     // A drag sets out from there once its button has been held for a moment.
                     let limit = tool == .drag ? InputController.restBeforePress + InputController.holdBeforeDrag : CursorGlide.slowest
-                    overlay.point(at: overlayPoint(spot), within: limit)
+                    overlay.point(at: overlayPoint(spot), within: limit, saying: words)
                 }
                 return await action(stopped)
             }
             if let result { return .used(result) }
         }
+    }
+
+    /// Says what Claude does now that needs no pointer, such as typing: in the chat's status line, and beside
+    /// Claude's cursor if it has one by now. `seconds`: how long it goes on.
+    func saysWhatItDoes(_ tool: ToolName, _ arguments: ToolArguments, lasting seconds: Double = 0) {
+        let words = ActionLabel.words(tool, arguments)
+        onActing(words)
+        overlay.cursor.say(words, lasting: seconds)
     }
 
     /// The window in front at each spot, leaving out Wingsuit's own, such as its chat and the overlay.

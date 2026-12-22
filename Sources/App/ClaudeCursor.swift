@@ -29,6 +29,18 @@ final class ClaudeCursor {
     }
     /// With Reduce Motion on, it appears at each spot rather than glide there, and doesn't press.
     var reducesMotion = false
+    /// Whether what Claude is doing is said beside it, as chosen in Settings.
+    var showsLabel = true {
+        didSet { if showsLabel != oldValue { showWords() } }
+    }
+    /// The label follows the chat size chosen in Settings.
+    var labelScale: CGFloat = 1 {
+        didSet { if labelScale != oldValue { showWords() } }
+    }
+    /// What Claude is doing, such as “Opening Settings”.
+    private(set) var words: String?
+    /// Where it was last during this request, once it has gone from there. Claude typing brings it back to that place.
+    private var lastSpot: CGPoint?
 
     /// The one clock it has: until it goes by itself, or has faded away.
     private var clock: Task<Void, Never>?
@@ -40,19 +52,66 @@ final class ClaudeCursor {
 
     /// Has its picture ready, so that the first click of a request doesn't have to wait for it.
     func prepare() {
-        let sharpest = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
-        view.picture = CursorPicture.of(accent, scale: max(sharpest, 2))
+        view.picture = CursorPicture.of(accent, scale: Self.sharpest)
+        showWords()
+    }
+
+    private static var sharpest: CGFloat { max(NSScreen.screens.map(\.backingScaleFactor).max() ?? 2, 2) }
+
+    /// A new request: it has not been anywhere yet, and has its pictures ready.
+    func begin() {
+        lastSpot = nil
+        // On its way out from the request before, it goes with the words it has.
+        if !isOnScreen { words = nil }
+        prepare()
+        LabelPicture.warmUp()
+    }
+
+    /// Puts the words into the label, or takes it away.
+    private func showWords() {
+        let picture = showsLabel ? words.flatMap { LabelPicture.of($0, accent: accent, scale: labelScale, pixels: Self.sharpest) } : nil
+        view.show(picture, atOnce: reducesMotion, timeLeft: timeToArrival)
+    }
+
+    /// What Claude does now needs no pointer, such as typing: it is said where the cursor is, or, once it has
+    /// gone, where it last was during this request. If it was nowhere yet, only the chat says it.
+    /// `lasting`: for how long that goes on, in seconds: the cursor stays until it is over.
+    func say(_ words: String, lasting seconds: Double = 0) {
+        self.words = words
+        guard showsLabel else { return }
+        if isShowing {
+            showWords()
+        } else if let lastSpot {
+            comeBack(to: lastSpot)
+        }
+        stay(CursorGlide.staysFor + max(seconds, 0))
+    }
+
+    /// Appears once more where it was, without pointing at anything new.
+    private func comeBack(to spot: CGPoint) {
+        let wasOnScreen = isOnScreen
+        isShowing = true
+        isFading = false
+        prepare()
+        if !wasOnScreen { onScreenChanged() }
+        view.move(to: spot, from: nil, seconds: 0)
+        view.appear(from: wasOnScreen ? view.opacityNow : 0)
+        arrivesAt = 0
     }
 
     // MARK: What it shows
 
     /// Goes to a spot, measured from the top-left corner of the display. Coming into view, it
-    /// appears nearby and glides the last bit. `limit`: the longest it may take, for something
-    /// that starts there.
-    func go(to spot: CGPoint, within limit: Double = CursorGlide.slowest) {
+    /// appears nearby and glides the last bit.
+    /// - Parameters:
+    ///   - limit: the longest it may take, for something that starts there.
+    ///   - words: what Claude does there. Nil: what it was doing.
+    func go(to spot: CGPoint, within limit: Double = CursorGlide.slowest, saying words: String? = nil) {
         let wasOnScreen = isOnScreen, wasShowing = isShowing
         isShowing = true
         isFading = false
+        lastSpot = spot
+        if let words { self.words = words }
         prepare()
         view.letGo()    // still pressed only if a drag was stopped
         if !wasOnScreen { onScreenChanged() }
@@ -89,8 +148,16 @@ final class ClaudeCursor {
         guard isShowing, !reducesMotion else { return }
         let way = CursorGlide.drag(glideLeft: timeToArrival, hold: hold, travel: travel)
         view.drag(to: end, way)
+        lastSpot = end
         arrivesAt = CACurrentMediaTime() + way.seconds
-        stay()
+        stay(CursorGlide.staysFor + way.seconds)
+    }
+
+    /// The button goes down and stays down for a while: so does the cursor, once it is there.
+    func holdDown(for seconds: Double) {
+        guard isShowing else { return }
+        if !reducesMotion { view.drag(to: view.tip, CursorGlide.drag(glideLeft: timeToArrival, hold: 0, travel: 0)) }
+        stay(CursorGlide.staysFor + seconds)
     }
 
     /// The button has been let go, at `spot`: where the drag was to end, or, had it been
@@ -120,11 +187,16 @@ final class ClaudeCursor {
         isShowing = false
         isFading = true
         view.disappear()
-        setClock(CursorGlide.fadeOut + 0.05) { $0.leaveAtOnce() }
+        setClock(CursorGlide.fadeOut + 0.05) { $0.goAltogether() }
     }
 
-    /// Gone this instant, as when the display it is on has gone or changed.
+    /// Gone this instant, as when the display it is on has gone or changed: where it was means nothing any more.
     func leaveAtOnce() {
+        lastSpot = nil
+        goAltogether()
+    }
+
+    private func goAltogether() {
         guard isOnScreen else { return }
         isShowing = false
         isFading = false
@@ -132,6 +204,7 @@ final class ClaudeCursor {
         clock?.cancel()
         clock = nil
         view.clear()
+        view.show(nil, atOnce: true, timeLeft: 0)
         onScreenChanged()
     }
 
@@ -152,6 +225,8 @@ final class ClaudeCursor {
 /// redrawn on the way.
 final class ClaudeCursorView: NSView {
     private let arrow = CALayer()
+    /// What Claude is doing, beside the arrow.
+    let label = CursorLabel()
     /// Where the tip of the arrow is once it is there, in points from the view's top-left corner.
     private(set) var tip = CGPoint.zero
 
@@ -165,6 +240,7 @@ final class ClaudeCursorView: NSView {
         wantsLayer = true
         arrow.opacity = 0
         arrow.contentsGravity = .resize
+        layer?.addSublayer(label.layer)
         layer?.addSublayer(arrow)
         setAccessibilityElement(false)
     }
@@ -177,6 +253,27 @@ final class ClaudeCursorView: NSView {
     override func layout() {
         super.layout()
         withoutAnimation { arrow.position = place(tip) }
+        label.viewHeight = bounds.height
+        label.layOut()
+    }
+
+    /// Where the label goes for a place of the tip.
+    private func labelFrame(at tip: CGPoint) -> CGRect {
+        LabelPlace.frame(tip: tip, size: label.picture?.size ?? .zero, display: bounds.size)
+    }
+
+    /// Shows the label with these words, or none. It lies beside the arrow wherever that is going, and gets
+    /// there with it, in `timeLeft` seconds.
+    func show(_ picture: LabelPicture?, atOnce: Bool, timeLeft: Double) {
+        label.viewHeight = bounds.height
+        label.pixels = window?.backingScaleFactor ?? 2
+        guard picture?.image !== label.picture?.image else { return }
+        let had = label.picture != nil
+        label.show(picture, atOnce: atOnce || !had)
+        guard picture != nil else { return label.clear() }
+        // Other words can be longer: it may have to go to the other side.
+        label.go(to: labelFrame(at: tip), seconds: had ? timeLeft : 0, timing: Self.slowingDown)
+        if !had, arrow.opacity > 0 { label.fade(from: 0, to: 1, seconds: CursorGlide.fadeIn) }
     }
 
     private func withoutAnimation(_ change: () -> Void) {
@@ -239,6 +336,9 @@ final class ClaudeCursorView: NSView {
             glide.timingFunction = Self.slowingDown
             self.start(glide, Keys.move)
         }
+        // Coming into view, it sets out beside the arrow, wherever that does.
+        label.go(to: labelFrame(at: spot), from: label.isShown ? nil : start.map { labelFrame(at: $0).origin },
+                 seconds: seconds, timing: Self.slowingDown)
     }
 
     static let slowingDown = CAMediaTimingFunction(controlPoints: 0.2, 0.75, 0.3, 1)
@@ -265,6 +365,7 @@ final class ClaudeCursorView: NSView {
             fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
             start(fade, Keys.fade)
         }
+        if label.picture != nil { label.fade(from: from, to: to, seconds: seconds) }
     }
 
     /// Presses and comes back up, once it has got where it is going in `wait` seconds.
@@ -298,6 +399,7 @@ final class ClaudeCursorView: NSView {
             press.duration = max(way.times[2] * way.seconds, 0.01)
             start(press, Keys.press)
         }
+        label.travel(to: labelFrame(at: end), way)
     }
 
     /// Comes back up after a drag.
@@ -319,6 +421,7 @@ final class ClaudeCursorView: NSView {
             arrow.opacity = 0
             arrow.transform = CATransform3DIdentity
         }
+        label.clear()
     }
 
     // MARK: For the self-test

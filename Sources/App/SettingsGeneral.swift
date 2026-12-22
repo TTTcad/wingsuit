@@ -28,6 +28,10 @@ struct GeneralSettingsTab: View {
                     Text("Glow while Claude works")
                     Text(app.glowStyle.detail + (reducesMotion ? " With Reduce Motion on, it stays still." : ""))
                 }
+                Toggle(isOn: Binding(get: { app.showsWhatClaudeDoes }, set: { app.setShowsWhatClaudeDoes($0) })) {
+                    Text("Show what Claude is doing beside its cursor")
+                    Text("In a few words, such as “Opening Settings”.")
+                }
                 Picker("Chat size", selection: Binding(get: { app.chatSize }, set: { app.setChatSize($0) })) {
                     ForEach(ChatSize.allCases) { size in
                         Text(size.title).tag(size)
@@ -140,6 +144,7 @@ final class AccentWheel: NSObject {
         self.choose = choose
         panel.setTarget(self)
         panel.setAction(#selector(colorChanged(_:)))
+        panel.opensWhereTheUserIs()
         panel.orderFront(nil)
     }
 

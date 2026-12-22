@@ -24,6 +24,8 @@ struct DoneNotice: Equatable {
         case done, stopped, didNotFinish, needsAnswer
         /// In "Show me how": Claude has shown a step, and the user is to do it.
         case step
+        /// Something the user asked to be told about, such as a timer; see WaitWording.swift.
+        case waited
     }
 
     var kind: Kind

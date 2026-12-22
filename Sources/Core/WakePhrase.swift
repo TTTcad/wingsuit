@@ -31,11 +31,51 @@ enum WakePhrase {
         /// The words begin what is said, so they call Wingsuit: they come first in the transcript, or first after
         /// a pause or the end of a sentence, perhaps after a word or two like “um”. See `begins(at:in:text:startsMidway:)`.
         var beginsWhatIsSaid: Bool
+        /// The greeting was “play”: see `misheardGreeting`.
+        var isMisheard = false
+        /// It was, and what has come after the name so far doesn't tell what was meant. When nothing more comes for this
+        /// long, in seconds, the user has called Wingsuit.
+        var secondsOfDoubt: Double?
+        var isDoubtful: Bool { secondsOfDoubt != nil }
+    }
+
+    /// When “play” counts as the greeting it may have been.
+    enum Misheard {
+        /// Never. Whoever talks to Wingsuit already may well ask it to play something.
+        case never
+        /// Unless what comes after the name is something to play.
+        case unlessPlayed
+        /// Whatever comes after it: the user has called Wingsuit that way.
+        case always
     }
 
     /// What comes before the name: “hey” and what recognition makes of it, also in French, Spanish,
     /// German, Dutch, the Scandinavian languages and Italian. Compared without accents: “hé” is “he”.
     static let greetings: Set<String> = ["hey", "hay", "hi", "he", "eh", "ey", "et", "ok", "okay", "oye", "hallo", "hej", "ehi"]
+    /// What recognition on this Mac makes of “hey” with some voices, often to the very end, as in “Play Wingsuit open Safari”
+    /// (recorded with made-up voices). It counts only where it begins what is said, and before the name itself, not
+    /// its plural. As it can also mean just that, what comes after the name decides, or that nothing does.
+    static let misheardGreeting = "play"
+    /// What comes after the name when something is to be played, as in “play wingsuit videos” or “play wingsuit on YouTube”.
+    static let playables: Set<String> = [
+        "video", "videos", "vid", "vids", "clip", "clips", "footage", "movie", "movies", "film", "films", "documentary", "documentaries",
+        "trailer", "trailers", "episode", "episodes", "stream", "streams", "podcast", "podcasts", "music", "song", "songs", "soundtrack",
+        "playlist", "playlists", "album", "track", "tracks", "game", "games", "simulator", "race", "races", "racing", "flying", "flight",
+        "flights", "jump", "jumps", "jumping", "by",
+    ]
+    /// The same after “on” and “for”, and perhaps “the” or “my”: “on YouTube” is where something is played, “on my desktop” isn't.
+    static let playedOn: Set<String> = [
+        "youtube", "spotify", "netflix", "hulu", "disney", "prime", "vimeo", "twitch", "tiktok", "soundcloud", "apple", "steam", "roblox", "tv",
+        "television", "ps4", "ps5", "playstation", "xbox", "switch", "nintendo", "repeat", "loop", "shuffle", "speaker", "speakers", "headphones",
+        "homepod", "stereo", "big", "phone", "ipad", "iphone",
+    ]
+    static let playedFor: Set<String> = ["me", "us", "him", "her", "them", "everyone", "everybody", "kids", "children", "fun"]
+    private static let articles: Set<String> = ["the", "my", "a", "an", "our", "your", "this", "that"]
+    /// Without another word for this long after “play Wingsuit”, in seconds, the user has called Wingsuit. In recordings, the
+    /// next word of “play wingsuit videos” came 0.43 seconds after the name at the latest...
+    static let secondsToBeSure = 0.6
+    /// ...and recognition can write only the start of a word at first, such as “foot” for “footage”, for up to 0.59 seconds.
+    static let secondsForAWord = 1.0
     /// The only greeting the name may follow as “wingsuits” or “wing suits”: after the others, as in “he wingsuits
     /// off the cliffs” or “hay wingsuits en la tienda”, that is the sport.
     static let greetingBeforePlural = "hey"
@@ -79,18 +119,22 @@ enum WakePhrase {
     /// Every time the words were said in `text`, in order, wherever they are; each says whether it begins what is said.
     /// - Parameter startsMidway: `text` starts in the middle of what was being said, as recognition that started over
     ///   does (see `WakeGate.startsMidway`): its first words begin nothing.
-    static func matches(in text: String, startsMidway: Bool = false) -> [Match] {
+    /// - Parameter misheard: when “play” counts as a greeting, too.
+    static func matches(in text: String, startsMidway: Bool = false, misheard: Misheard = .never) -> [Match] {
         let words = words(in: text)
         var found: [Match] = []
         var index = 0
         while index < words.count {
             let greeting = words[index].key
-            let length = greetings.contains(greeting) ? nameLength(in: words, at: index + 1, after: greeting) : 0
-            if length > 0 {
-                let after = index + 1 + length
+            let isMisheard = greeting == misheardGreeting && misheard != .never
+            let length = greetings.contains(greeting) || isMisheard ? nameLength(in: words, at: index + 1, after: greeting) : 0
+            let after = index + 1 + length
+            let begins = length > 0 && begins(at: index, in: words, text: text, startsMidway: startsMidway)
+            let meaning = isMisheard && length > 0 ? meaning(ofNameFollowedBy: words[after...]) : .called
+            if length > 0, !isMisheard || (begins && (meaning != .played || misheard == .always)) {
+                let doubt = meaning == .undecided ? (after < words.count ? secondsForAWord : secondsToBeSure) : nil
                 found.append(Match(range: words[index].range.lowerBound..<words[after - 1].range.upperBound,
-                                   firstWord: index, wordAfter: after,
-                                   beginsWhatIsSaid: begins(at: index, in: words, text: text, startsMidway: startsMidway)))
+                                   firstWord: index, wordAfter: after, beginsWhatIsSaid: begins, isMisheard: isMisheard, secondsOfDoubt: doubt))
                 index = after
             } else {
                 index += 1
@@ -100,8 +144,8 @@ enum WakePhrase {
     }
 
     /// The first time the words were said where they begin what is said: the user called Wingsuit there.
-    static func firstMatch(in text: String, startsMidway: Bool = false) -> Match? {
-        matches(in: text, startsMidway: startsMidway).first(where: \.beginsWhatIsSaid)
+    static func firstMatch(in text: String, startsMidway: Bool = false, misheard: Misheard = .never) -> Match? {
+        matches(in: text, startsMidway: startsMidway, misheard: misheard).first(where: \.beginsWhatIsSaid)
     }
 
     /// What was said after the user called Wingsuit in `text` (see `firstMatch`), or nil if they did not.
@@ -270,6 +314,24 @@ enum WakePhrase {
 
     // MARK: Helpers
 
+    private enum Meaning { case called, played, undecided }
+
+    /// What “play Wingsuit” means, by the words after it: is something to be played, or has “hey” been misheard?
+    private static func meaning(ofNameFollowedBy rest: ArraySlice<Word>) -> Meaning {
+        guard var word = rest.first?.key else { return .undecided }
+        var playing = playables, isLast = rest.count == 1
+        if word == "on" || word == "for" {
+            playing = word == "on" ? playedOn : playedFor
+            let further = rest.dropFirst().drop { articles.contains($0.key) }
+            guard let deciding = further.first?.key else { return .undecided }
+            word = deciding
+            isLast = further.count == 1
+        }
+        if playing.contains(word) { return .played }
+        // The last word may be only the start of one yet.
+        return isLast && playing.contains { $0.hasPrefix(word) } ? .undecided : .called
+    }
+
     /// How many words the name takes up from `index`, after `greeting`: 1 or 2, or 0 if it is not there.
     private static func nameLength(in words: [Word], at index: Int, after greeting: String) -> Int {
         guard index < words.count else { return 0 }
@@ -298,7 +360,8 @@ enum WakePhrase {
     /// What was said after the words at `match`, one of the `matches` in `text`, as `request` gives it.
     static func requestText(after match: Match, in text: String) -> String {
         var rest = String(text[match.range.upperBound...]).trimmingLeadingSeparators()
-        while let again = firstMatch(in: rest), again.firstWord == 0 {
+        // Heard as “play” once, it may well be again.
+        while let again = firstMatch(in: rest, misheard: match.isMisheard ? .unlessPlayed : .never), again.firstWord == 0 {
             rest = String(rest[again.range.upperBound...]).trimmingLeadingSeparators()
         }
         // The mark of a pause is a space in what was said. A line break is the user's own: they said “new line”.

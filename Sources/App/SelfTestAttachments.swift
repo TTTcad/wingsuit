@@ -301,17 +301,23 @@ extension SelfTest {
         check("a folder is attached by its name and place", project?.kind == .otherFile && project?.isFolder == true
               && project?.label.symbol == "folder")
 
-        // Nothing can be attached while Claude works.
+        // While Claude works, something can be attached for what the user adds to that; not while it is stopping.
         state.tray.clear()
-        let sent = state.send(TestHarness.request("Wait a moment", [["sleep": 0.6], ["say": "Done waiting"]]), mode: .act)
+        let sent = state.send(TestHarness.request("Wait a moment", [["sleep": 1.5], ["say": "Done waiting"]]), mode: .act)
         _ = await waitUntil(3) { state.phase == .working }
         put([files.notes], on: drop)
         let whileBusy = state.acceptsDrop(from: drop)
         let droppedWhileBusy = state.attachDropped(from: drop)
-        check("while Claude works, nothing can be dropped, and the chat says why",
-              sent && whileBusy == false && !droppedWhileBusy && state.tray.isEmpty
-                  && state.dropRefusal == "Claude is busy. Drop it again once it’s done.")
+        _ = await waitUntil(1) { state.tray.chips.count == 1 && !state.tray.isLoading }
+        check("while Claude works, a file can be dropped for what is added next",
+              sent && whileBusy == true && droppedWhileBusy && state.tray.chips.count == 1 && state.phase == .working,
+              otherwise: "\(String(describing: whileBusy)), \(state.tray.chips.count) chips, \(state.phase)")
+        state.stop()
+        check("while Claude is stopping, nothing can be, and the chat says why", state.phase != .stopping
+              || (state.acceptsDrop(from: drop) == false && state.dropRefusal == "Claude is just stopping. Drop it again in a moment."))
         _ = await waitUntil(10) { state.phase == .idle }
+        state.draft = ""
+        state.tray.clear()
         drop.clearContents()
         drop.setString("just words", forType: .string)
         check("words dragged over the chat are not offered as attachments", state.acceptsDrop(from: drop) == nil)

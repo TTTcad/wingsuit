@@ -432,7 +432,7 @@ final class SelectionReader {
             if let sendCopyForTesting {
                 try await sendCopyForTesting()
             } else {
-                _ = try await input.press(KeyCombo(modifiers: [.command], key: .character("c")), repeatCount: 1)
+                _ = try await input.press(KeyCombo(modifiers: [.command], key: .character("c")), repeatCount: 1, rhythm: .brief)
                 input.restoreInputSource()
             }
             outstanding += 1

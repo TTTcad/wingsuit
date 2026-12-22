@@ -43,6 +43,9 @@ extension Snapshots {
             ("27b-history-failed-dark", .darkAqua, 4),
             // Said out loud, with things attached: the facts wrap onto a second line.
             ("26f-history-spoken-with-attachments", .aqua, 7),
+            // With what the user added while Claude was working on it.
+            ("26h-history-with-additions", .aqua, 8),
+            ("27h-history-with-additions-dark", .darkAqua, 8),
         ]
         for (name, appearance, index) in shots where entries.indices.contains(index) {
             window.appearance = NSAppearance(named: appearance)
@@ -200,7 +203,7 @@ extension Snapshots {
         }
         /// The last action of a request that didn't end well is still under way when it ends.
         func entry(_ text: String, mode: String, date: Date, model: String = "Sonnet 5.6", spoken: Bool = false,
-                   attached: AttachedKinds = AttachedKinds(),
+                   attached: AttachedKinds = AttachedKinds(), additions: [String] = [],
                    actions: [(String, JSONValue)], failing: Set<Int> = [], approval: HistoryApproval? = nil,
                    outcome: RequestOutcome, reply: String) -> HistoryEntry {
             var draft = HistoryDraft(text: text, mode: mode, date: date, spoken: spoken, attachments: attached.total, attached: attached)
@@ -213,16 +216,17 @@ extension Snapshots {
                     draft.actionEnded(id: "\(index)", state: .done)
                 }
             }
+            for text in additions { draft.added(text) }
             return draft.finish(outcome: outcome, reply: reply, model: model)
         }
         return [
             entry("Tidy my Downloads folder: put screenshots in a Screenshots folder and delete old installers", mode: "act",
                   date: earlierToday(minutes: 12),
                   actions: [tool("screenshot", "{}"), tool("open_app", #"{"name":"Finder"}"#),
-                            tool("press_key", #"{"keys":"opt+cmd+l"}"#), tool("click", #"{"x":420,"y":300,"button":"right"}"#),
+                            tool("press_key", #"{"keys":"opt+cmd+l"}"#), tool("choose_menu", #"{"path":["File","New Folder"],"label":"Making a new folder"}"#),
                             tool("type_text", #"{"text":"Screenshots","press_enter":true}"#),
-                            tool("drag", #"{"from_x":300,"from_y":400,"to_x":420,"to_y":300}"#),
-                            tool("click", #"{"x":512,"y":388,"modifiers":["cmd"]}"#), tool("press_key", #"{"keys":"cmd+delete"}"#)],
+                            tool("drag", #"{"from_x":300,"from_y":400,"to_x":420,"to_y":300,"label":"Moving the pictures"}"#),
+                            tool("click", #"{"x":512,"y":388,"modifiers":["cmd"],"label":"Picking the old installers"}"#), tool("press_key", #"{"keys":"cmd+delete"}"#)],
                   outcome: .done,
                   reply: "Your Downloads folder is tidy: 14 screenshots are in the new Screenshots folder, and 3 old installers are in the Trash."),
             entry("What’s the weather this weekend?", mode: "answer", date: earlierToday(minutes: 47), actions: [], outcome: .done,
@@ -252,6 +256,11 @@ extension Snapshots {
             entry("Which of these two leases has the lower total cost?", mode: "answer", date: at(daysAgo: 20, hour: 10, minute: 15),
                   model: "Opus 5.6", spoken: true, attached: AttachedKinds(files: 2), actions: [], outcome: .done,
                   reply: "The second lease costs less overall: $1,840 a month for 12 months comes to $22,080, against $23,400 for the first, once its $300 monthly parking fee is counted."),
+            entry("Reply to Sam that I’ll be ten minutes late", mode: "act", date: at(daysAgo: 21, hour: 8, minute: 52), spoken: true,
+                  additions: ["No, the other Sam", "And say sorry"],
+                  actions: [tool("open_app", #"{"name":"Mail"}"#), tool("click", #"{"x":300,"y":200}"#),
+                            tool("type_text", #"{"text":"Sorry, running ten minutes late. See you soon."}"#)],
+                  outcome: .done, reply: "Sent to Sam Rivera: “Sorry, running ten minutes late. See you soon.”"),
         ]
     }
 }

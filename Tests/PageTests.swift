@@ -11,6 +11,7 @@ func runPageTests() {
     testPage()
     testPageLayout()
     testPageFacts()
+    testPageExamples()
 }
 
 // MARK: - GIFs
@@ -366,13 +367,22 @@ private func testPageLayout() {
     // where there is room, and one below the other on a phone, as wide as it is. In one table for all, they would be side by
     // side there too, each too small to make anything out.
     let tables = MarkdownPage.matches(#"(?s)(<table\b.*?</table>)"#, in: readme.text).filter { $0.contains("<img") }
-    expect((1...8).contains(tables.count), "\(tables.count) things it does, of eight at most")
+    expect(tables.count.isMultiple(of: 2) && (2...12).contains(tables.count), "\(tables.count) things it does: two in a row, and twelve at most")
     for (index, table) in tables.enumerated() {
         expectEqual(MarkdownPage.matches(#"(<td\b)"#, in: table).count, 1, "one picture in a table: \(table.prefix(120))")
         expectEqual(MarkdownPage.matches(#"^<table align="(\w+)">"#, in: table), [index % 2 == 0 ? "left" : "right"])
         let widths = MarkdownPage.matches(#"<td width="(\d+)""#, in: table).compactMap(Double.init)
         // And a point for its border.
         expect(widths.count == 1 && widths[0] + 1 <= room / 2, "two fit beside each other: \(widths)")
+
+        // The words under the picture, in three lines: the height each of them has is made for that, so that they stand in rows.
+        let title = MarkdownPage.matches("<b>(.*?)</b>", in: table).first ?? "", rest = MarkdownPage.matches(#"</b>\s*(.*?)\s*</td>"#, in: table).first ?? ""
+        expect(!title.isEmpty && !rest.isEmpty && MarkdownPage.matches(#"height="(306)""#, in: table).count == 1, "it says what it is: \(table.prefix(120))")
+        let words = NSMutableAttributedString(string: title + " ", attributes: [.init(kCTFontAttributeName as String): CTFontCreateWithFontDescriptor(semibold, 16, nil)])
+        words.append(NSAttributedString(string: rest, attributes: [.init(kCTFontAttributeName as String): plain]))
+        let column = CGPath(rect: CGRect(x: 0, y: 0, width: (widths.first ?? 0) - 27, height: 1000), transform: nil)
+        let lines = CTFrameGetLines(CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(words), CFRange(), column, nil)) as? [CTLine] ?? []
+        expect((1...3).contains(lines.count), "in three lines at most, not \(lines.count): \(title) \(rest)")
     }
 }
 
@@ -383,6 +393,12 @@ private func testPageFacts() {
     guard let readme = MarkdownPage("README.md"), let guide = MarkdownPage("docs/guide.md") else { return }
     func paragraph(_ start: String) -> String {
         readme.text.components(separatedBy: "\n").first { $0.replacingOccurrences(of: #"<a name="[^"]*"></a>"#, with: "", options: .regularExpression).hasPrefix(start) } ?? ""
+    }
+    /// The words under the picture of something it does, by its title.
+    func card(_ title: String) -> String {
+        let found = readme.text.components(separatedBy: "\n").first { $0.contains("<b>\(title)</b>") }
+        expect(found != nil, "it does this: \(title)")
+        return found?.components(separatedBy: "</b>").last ?? ""
     }
 
     // Get started. Wingsuit has to be in Applications before it is opened for the first time: a browser may have unpacked it
@@ -401,13 +417,107 @@ private func testPageFacts() {
     let downloaded = guide.text.range(of: "**If you downloaded Wingsuit,**"), own = guide.text.range(of: "**Only your own builds are installed.**")
     expect(downloaded != nil && own != nil && downloaded!.lowerBound < own!.lowerBound, "the guide says that updates install by themselves, before it speaks of keys")
 
-    // Good to know. Whatever Claude can do to the Mac is in it.
+    // Good to know. Whatever Claude can do to the Mac is in it: a new tool needs words here too, or a reason why not.
     let limits = paragraph("**What it can’t do.**")
-    for (tool, words) in [(ToolName.click, "clicks"), (.typeText, "types"), (.openApp, "opens apps"), (.openURL, "web pages"), (.screenshot, "looks at your screen")] {
-        expect(limits.contains(words), "Claude has a tool for it, \(tool.rawValue), so the README says so: \(words)")
+    let ways: [ToolName: String] = [
+        .screenshot: "looks at your screen", .click: "clicks", .drag: "clicks", .scroll: "clicks", .moveMouse: "clicks", .typeText: "types",
+        .pressKey: "types", .chooseMenu: "picks from menus", .openApp: "opens apps", .openURL: "web pages",
+    ]
+    let harmless: Set<ToolName> = [.wait, .doActions, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting]
+    for tool in ToolName.allCases {
+        if let words = ways[tool] {
+            expect(limits.contains(words), "Claude has a tool for it, \(tool.rawValue), so the README says so: \(words)")
+        } else {
+            expect(harmless.contains(tool), "Claude has a new tool, \(tool.rawValue): is “What it can’t do” still true, and “What goes to Claude”?")
+        }
     }
-    // The microphone comes on by itself after an answer.
+    let managers = OffLimits.passwordManagers.map(\.name)
+    expect(limits.contains("password managers are off limits from the start") && managers.contains("1Password") && managers.contains("Passwords"),
+           "and so are \(managers)")
+
+    // What leaves the Mac: also the pictures taken while something is watched for, and what is looked up on the web.
+    let goes = paragraph("**What goes to Claude.**")
+    for words in ["Your requests", "what you attach", "what Claude remembers about you", "pictures of your screen: while Claude helps you",
+                  "while Wingsuit watches for something you asked about", "So do the words Claude searches the web for", "Apple may do that on its servers"] {
+        expect(goes.contains(words), "it says: \(words)")
+    }
+    var launch = ClaudeLaunchOptions(model: "sonnet", effort: .medium, mcpConfigPath: "", systemPrompt: "")
+    let without = ClaudeLaunch.arguments(launch).contains { $0.contains(WebLookup.toolName) }
+    launch.webLookups = true
+    expect(goes.contains("unless you turn web searches off") && ClaudeLaunch.arguments(launch).contains { $0.contains(WebLookup.toolName) } && !without,
+           "and that searching the web can be turned off")
+    expect(paragraph("**Just answer.**").contains("or the web"), "Claude looks there too when it only answers")
+
+    // How long the microphone stays on: until a quiet, for less long after something simple, and again after an answer.
     let listens = paragraph("**When it listens.**"), seconds = Int(ListeningTimings.pressOnce.forFollowUp.firstWords)
-    expect(listens.contains("for \(seconds) seconds after Claude has answered"), "for how long Wingsuit listens on: \(listens)")
-    expect(guide.text.contains("it listens for \(seconds) more seconds"), "as the guide has it")
+    expect(listens.contains("until you’ve been quiet for a few seconds") && [ListeningTimings.pressOnce, .microphoneButton].allSatisfy { (2...3).contains($0.quiet) },
+           "how long a quiet ends it")
+    expect(listens.contains("it listens for \(seconds) more seconds") && guide.text.contains("it listens for \(seconds) more seconds"),
+           "for how long Wingsuit listens on, here and in the guide: \(listens)")
+    let simple = MarkdownPage.matches("Something simple, such as “([^”]+)”", in: listens).first ?? ""
+    let quiet = InstantParser.parse(simple, knowing: InstantTestMac.context()).map { InstantQuiet.seconds(for: $0, words: simple.split(separator: " ").count) }
+    // Recognizing the words takes a moment as well.
+    expect(listens.contains("it’s done about half a second after you say it") && (0.3...1).contains(quiet ?? 0),
+           "“\(simple)” doesn’t wait that long: \(quiet ?? 0) seconds")
+    expect(guide.text.contains("such as “\(simple)”, doesn’t wait that long: it’s done about half a second after you say it"), "as the guide has it")
+
+    // What Claude asks before, in the words Settings has for it, and how it can be answered.
+    let asks = paragraph("**What it asks before doing.**"), before = AskLevel.important.detail
+    expect(asks.contains("Claude asks " + before.prefix(1).lowercased() + before.dropFirst()), "when Claude asks: \(asks)")
+    let question = "Send this reply to Sam: “I’d love to! What can I bring?”"
+    expect(card("It asks first.").contains("Just say yes or no") && SaidWhileWorking.of("Yes", question: question) == .allow
+               && SaidWhileWorking.of("No", question: question) == .dontAllow, "a spoken yes or no will do")
+    // And what is done without Claude, which nobody is asked about.
+    expect(asks.contains("What Wingsuit does by itself, without Claude, is never one of these"), "none of these happens without a question")
+    for text in ["Send it", "Reply to Sam", "Delete this file", "Empty the Trash", "Buy it", "Pay the bill", "Install Zoom", "Turn off the firewall", "Restart"] {
+        expect(InstantParser.parse(text, knowing: InstantTestMac.context()) == nil, "“\(text)” is for Claude")
+    }
+
+    // What it does.
+    expect(card("Make it yours.").contains("one of \(["no", "one", "two", "three", "four", "five"][ChatSize.allCases.count]) chat sizes"), "how many sizes the chat has")
+    expect(card("Simple things, instantly.").contains("in English or French") && InstantLanguage.allCases == [.english, .french], "what Wingsuit understands itself")
+    let correction = quotes(in: card("Talk to it while it works.")).first ?? ""
+    expect(!correction.isEmpty && SaidWhileWorking.of(correction, question: nil) == .addition(correction),
+           "“\(correction)” goes to Claude while it works, and doesn’t stop it")
+    let tools = ToolCatalog.tools.filter { [ToolName.watchFor.rawValue, ToolName.setTimer.rawValue].contains($0.name) }
+    expect(card("“Tell me when…”").contains("Claude can go on from there") && tools.count == 2
+               && tools.allSatisfy { $0.inputSchema["properties"]?["then"] != nil }, "what comes after something waited for")
+    expect(card("In full screen, too.").contains("in games: best in those that wait for your move") && guide.text.contains("better at games that wait for your move"),
+           "about games, no more than the guide says")
+    expect(paragraph("You need").contains("Settings shows how much of your plan is used") && guide.text.contains("**\(PlanUsageWording.sectionTitle)**"),
+           "where to see how much of the plan is used")
+}
+
+/// Everything in quotes in a text, but for what is quoted within it.
+private func quotes(in text: String) -> [String] {
+    MarkdownPage.matches("“([^“”]+)”", in: text)
+}
+
+/// The examples on the page are done the way it says: the simple ones by Wingsuit itself, at once, and the others by Claude.
+private func testPageExamples() {
+    section("The page: what you can say")
+    guard let readme = MarkdownPage("README.md") else { return }
+    let part = readme.text.components(separatedBy: "\n## ").first { $0.hasPrefix("What you can say") } ?? ""
+    let examples = quotes(in: part.components(separatedBy: "\n").filter { $0.hasPrefix(">") }.joined(separator: "\n"))
+    // What becomes of each, in a few words. Whoever changes the examples says here what they come to.
+    let expected = [
+        ("Move the dentist to Thursday and remind me an hour before.", "Claude"),
+        ("Find a banana bread recipe and open the best one.", "Claude"),
+        ("Open Safari.", "open Safari"),
+        ("Volume 40%.", "sound to 40"),
+        ("Set a timer for 10 minutes.", "timer 600"),
+        ("Tell me when the download finishes.", "Claude"),
+        ("Show me how to turn on Dark Mode.", "Claude"),
+        ("How do I share my screen in this call?", "Claude"),
+        ("What does this error mean?", "Claude"),
+        ("Will it rain in Paris tomorrow?", "Claude"),
+    ]
+    expectEqual(examples, expected.map(\.0), "the examples on the page")
+    for (example, comesTo) in expected { expectEqual(InstantTestMac.brief(example), comesTo, "“\(example)”") }
+    expect(part.contains("Simple things happen the moment you ask"), "and it says that some are done at once")
+
+    // The ones under the picture as well.
+    let card = MarkdownPage.matches(#"(?s)<b>Simple things, instantly.</b>(.*?)</td>"#, in: readme.text).first ?? ""
+    let simple = quotes(in: card)
+    expect(simple.count >= 2 && simple.allSatisfy { InstantTestMac.brief($0) != "Claude" }, "simple things: \(simple.map { InstantTestMac.brief($0) })")
 }

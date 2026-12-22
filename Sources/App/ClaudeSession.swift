@@ -28,6 +28,10 @@ final class ClaudeSession {
     /// The answer to a control request that came after `control(_:timeout:)` had stopped
     /// waiting for it, with the request it answers.
     var onLateControlAnswer: ((JSONValue, ControlAnswer) -> Void)?
+    /// The answer to `interrupt()`, which says which messages it withdrew.
+    var onInterruptAnswered: ((ControlAnswer) -> Void)?
+    /// Whether it was sent something that Claude has not read, as far as the app can tell. Asked when it doesn't say itself.
+    var hasMessagesClaudeHasNotRead: () -> Bool = { false }
 
     private var process: Process?
     private var inputHandle: FileHandle?
@@ -44,6 +48,8 @@ final class ClaudeSession {
     private var interruptPending = false
     /// Goes up with every interrupt, so the timer of an earlier one does not act for a later one.
     private var interruptSerial = 0
+    /// The interrupt whose answer has not come yet.
+    private var interruptID: String?
     /// Lines are written here, one after another and away from the main thread,
     /// so a Claude Code that has stopped reading can never freeze the app.
     private let writer = DispatchQueue(label: "wingsuit.claude.input")
@@ -73,9 +79,10 @@ final class ClaudeSession {
         try? send(ClaudeStream.introductionRequestLine(requestID: "introduction"))
     }
 
-    /// Starts a process that only checks a step: `arguments` say what it may do.
-    func startChecker(executable: String, model: String, workingDirectory: URL) throws {
-        try launch(executable: executable, arguments: ClaudeLaunch.checkerArguments(model: model),
+    /// Starts a process that only answers questions about pictures: `arguments` say what it may do, and
+    /// `systemPrompt` what it is to look for.
+    func startChecker(executable: String, model: String, systemPrompt: String, workingDirectory: URL) throws {
+        try launch(executable: executable, arguments: ClaudeLaunch.checkerArguments(model: model, systemPrompt: systemPrompt),
                    workingDirectory: workingDirectory)
         options = nil
     }
@@ -115,7 +122,9 @@ final class ClaudeSession {
             var events: [ClaudeEvent] = []
             var answers: [ControlAnswer] = []
             for line in completed where !line.isEmpty {
-                Log.debug("claude → \(String(decoding: line.prefix(600), as: UTF8.self))")
+                // How much of the plan is used is never written down, whatever the log is for.
+                Log.debug(ClaudeStream.isAboutPlanUsage(line) ? "claude → (about the plan’s limits)"
+                          : "claude → \(String(decoding: line.prefix(600), as: UTF8.self))")
                 events += ClaudeStream.events(fromLine: line)
                 if let answer = ClaudeStream.controlAnswer(fromLine: line) { answers.append(answer) }
             }
@@ -166,6 +175,7 @@ final class ClaudeSession {
         errorsEnded = false
         exitWasRequested = false
         interruptPending = false
+        interruptID = nil
         hasAnswered = false
         lateControls = [:]
     }
@@ -272,14 +282,17 @@ final class ClaudeSession {
         for wait in controlWaits { endControlWait(wait) }
     }
 
-    /// Asks Claude Code to abandon the request in progress. If it has not
-    /// wound the request up within a few seconds, the process is stopped outright.
+    /// Asks Claude Code to abandon the request in progress, and what it was sent since and has not
+    /// given Claude yet. If it has not wound the request up within a few seconds, the process is
+    /// stopped outright.
     func interrupt() {
         guard let process, process.isRunning else { return }
         interruptPending = true
         interruptSerial += 1
         let serial = interruptSerial
-        try? send(ClaudeStream.interruptLine(requestID: UUID().uuidString))
+        let id = UUID().uuidString
+        interruptID = id
+        try? send(ClaudeStream.interruptLine(requestID: id))
         let generation = self.generation
         Task { [weak self] in
             await snooze(3)
@@ -288,6 +301,22 @@ final class ClaudeSession {
             Log.write("Claude Code did not stop when asked; ending the process")
             await self.stop()
         }
+    }
+
+    /// Nothing was going on that an interrupt could end, so nothing will say that it has.
+    func nothingToInterrupt() {
+        interruptPending = false
+    }
+
+    /// An older Claude Code goes on, after an interrupt, with what it was sent meanwhile. That would be a turn
+    /// nobody asked for any more, so it is ended instead. One from before 2.1.205 doesn't even say that it will.
+    private func interruptAnswered(_ answer: ControlAnswer) {
+        if answer.stillQueued.map({ !$0.isEmpty }) ?? hasMessagesClaudeHasNotRead() {
+            Log.write("Claude Code would go on with what it was sent before the stop; ending the process")
+            Task { await self.stop() }
+            return
+        }
+        onInterruptAnswered?(answer)
     }
 
     /// Ends the process and waits until it has gone.
@@ -353,6 +382,11 @@ final class ClaudeSession {
         guard generation == self.generation, !exitWasRequested else { return }
         hasAnswered = true
         for answer in answers {
+            if answer.requestID == interruptID {
+                interruptID = nil
+                interruptAnswered(answer)
+                continue
+            }
             if let request = lateControls.removeValue(forKey: answer.requestID) {
                 onLateControlAnswer?(request, answer)
                 continue
@@ -367,7 +401,8 @@ final class ClaudeSession {
             switch event {
             case .permissionRequest(let requestID, let toolName, let input):
                 // Answered here and now: Claude Code waits for the reply.
-                try? send(ClaudeStream.permissionResponseLine(requestID: requestID, toolName: toolName, input: input))
+                try? send(ClaudeStream.permissionResponseLine(requestID: requestID, toolName: toolName, input: input,
+                                                              webLookups: options?.webLookups == true))
             case .unsupportedRequest(let requestID):
                 try? send(ClaudeStream.unsupportedResponseLine(requestID: requestID))
             case .turnFinished:

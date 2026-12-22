@@ -44,18 +44,22 @@ struct VoiceSettingsTab: View {
     }
 
     /// All of the footnote under the shortcuts: what the shortcut does; where it says the chat
-    /// stays closed, that a question in “Just answer” opens it with the answer; and what the shortcut
-    /// for selected text does.
+    /// stays closed, that a question in “Just answer” opens it with the answer; what talking does
+    /// while Claude works; and what the shortcut for selected text does.
     private var shortcutsFootnote: String {
         let staysClosed = !app.opensBarWhileTalking && (!app.pressOnceToTalk || app.voiceProblem == nil)
         return SettingsView.talkingFootnote(pressOnce: app.pressOnceToTalk, opensChat: app.opensBarWhileTalking,
                                             shortcut: app.hotKey.title, voiceProblem: app.voiceProblem)
             + (staysClosed ? " In “Just answer”, it opens with the answer." : "")
+            + (app.voiceProblem == nil ? SettingsView.whileWorkingFootnote : "")
             + (selectionRecorder != nil ? SelectionShortcutField.footnote(app.selectionHotKey) : "")
     }
 }
 
 extension SettingsView {
+    static let whileWorkingFootnote = " While Claude works, talk the same way to change what it’s doing, as in “no, the other one”, "
+        + "or say “stop”."
+
     /// What the shortcut does, under the shortcuts. With `voiceProblem`, voice can't work
     /// right now, and a single press does what it does with "Press once to talk" off.
     static func talkingFootnote(pressOnce: Bool, opensChat: Bool, shortcut: String, voiceProblem: VoiceProblem? = nil) -> String {

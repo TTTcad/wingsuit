@@ -250,10 +250,10 @@ final class OverlayController {
         return CGPoint(x: global.x - origin.x, y: global.y - origin.y)
     }
 
-    /// Claude's cursor goes to a spot Claude is about to use; see `ClaudeCursor.go`.
-    func point(at spot: CGPoint, within limit: Double = CursorGlide.slowest) {
+    /// Claude's cursor goes to a spot Claude is about to use, and says what for; see `ClaudeCursor.go`.
+    func point(at spot: CGPoint, within limit: Double = CursorGlide.slowest, saying words: String? = nil) {
         boundsWhenPointed = Displays.bounds(displayID)
-        cursor.go(to: spot, within: limit)
+        cursor.go(to: spot, within: limit, saying: words)
     }
 
     /// Claude has clicked here, `times` in a row: its cursor presses, and a ring spreads, as the

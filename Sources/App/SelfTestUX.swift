@@ -61,7 +61,7 @@ extension SelfTest {
 
         // The buttons under a remark in the chat lead to System Settings too.
         check("in the chat, the button beside a remark about voice says “Open System Settings”",
-              Hint.Action.allCases.allSatisfy { $0.buttonTitle == "Open System Settings" },
+              Hint.Action.allCases.allSatisfy { $0.buttonTitle == ($0 == .whatsNew ? "What’s New" : "Open System Settings") },
               otherwise: Hint.Action.allCases.map(\.buttonTitle).joined(separator: ", "))
         // And the one under a shortcut another app uses opens Wingsuit's own Settings, for a new shortcut.
         check("the button under a shortcut another app uses says what it is for, not which Settings",
@@ -199,9 +199,9 @@ extension SelfTest {
         }.min()
     }
 
-    /// The Claude tab on its own, `width` wide: how far down its first switch, “Show me how: move on
-    /// by itself”, is.
-    private func showMeHowSwitch(_ state: AppState, width: CGFloat) async -> CGFloat? {
+    /// The Claude tab on its own, `width` wide: how far down its first switch, “Do simple things
+    /// instantly”, is.
+    private func firstSwitch(_ state: AppState, width: CGFloat) async -> CGFloat? {
         let tab = ClaudeSettingsTab(app: state, actions: SettingsActions())
             .formStyle(.grouped)
             .toggleStyle(.switch)
@@ -222,13 +222,15 @@ extension SelfTest {
         // One of the longer explanations, “Before anything that changes something…”: two lines as wide as
         // Settings is, three when narrower. Nothing above the picker's explanation changes with the width.
         state.setAskLevel(.changes)
-        let wide = await showMeHowSwitch(state, width: SettingsWindowController.size.width)
-        let narrow = await showMeHowSwitch(state, width: 420)
-        check("on the Claude tab, what the ask level means shows under its picker, between it and “Show me how: move on by itself”",
+        let wide = await firstSwitch(state, width: SettingsWindowController.size.width)
+        let narrow = await firstSwitch(state, width: 420)
+        check("on the Claude tab, what the ask level means shows under its picker, between it and “Do simple things instantly”",
               wide.map { wide in narrow.map { $0 > wide + 6 } ?? false } ?? false,
               otherwise: "the switch \(wide.map { "\(Int($0))" } ?? "not found") from the top, "
                   + "then \(narrow.map { "\(Int($0))" } ?? "not found") when narrower")
-        check("and the switch says what it does under it, not only on hover",
+        check("which says what it does under it, not only on hover",
+              InstantSettingsSection.title == "Do simple things instantly" && InstantSettingsSection.detail.contains("without asking Claude"))
+        check("and so does “Show me how: move on by itself”",
               ClaudeSettingsTab.movesOnDetail.hasPrefix("Wingsuit watches what you do.") && ClaudeSettingsTab.movesOnDetail.contains("Next Step"))
     }
 

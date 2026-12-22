@@ -14,6 +14,10 @@ enum DemoStory {
     static let request = "Move the dentist to Thursday and remind me an hour before"
     static let answer = "Done. The dentist is on Thursday at 9:30 now, with a reminder an hour before."
     private static let words = request.split(separator: " ").map(String.init)
+    /// What Claude calls the two things it does: in the chat, and on the label beside its cursor.
+    private static let dragging: JSONValue = ["label": "Moving the dentist"], clicking: JSONValue = ["label": "Adding a reminder"]
+    /// How many times larger than on a screen the cursor is, and that label.
+    static let cursorSize = 1.6, labelSize = 1.2
 
     // Listening, word by word, then a moment of quiet.
     private static let firstWord = 0.35, eachWord = 0.2
@@ -65,6 +69,9 @@ enum DemoStory {
         var cursor: CGPoint?
         var press = 1.0
         var shows = 1.0
+        /// What the label beside it says, and where its top left corner is.
+        var label: CursorWords?
+        var labelCorner = CGPoint.zero
         /// How long ago it clicked.
         var ring: Double?
     }
@@ -74,15 +81,18 @@ enum DemoStory {
 
     private static func onScreen(_ spot: CGPoint) -> CGPoint { CGPoint(x: weekCorner.x + spot.x, y: weekCorner.y + spot.y) }
 
+    /// Everything Claude does, as the chat lists it once it is done.
+    static let steps = [Pictures.step(.screenshot), Pictures.step(.drag, dragging), Pictures.step(.click, clicking)]
+
     static func chat(at time: Double) -> Chat {
-        let look = Pictures.step(.screenshot), drag = Pictures.step(.drag), click = Pictures.step(.click)
+        let look = steps[0], drag = steps[1], click = steps[2]
         switch time {
         case ..<sent: return .listening(min(max(Int(((time - firstWord) / eachWord).rounded(.down)) + 1, 0), words.count))
         case ..<looks: return .working([], "Thinking…")
         case ..<drags: return .working([Pictures.step(.screenshot, [:], .running)], Pictures.status(.screenshot))
-        case ..<(dropped + 0.1): return .working([look, Pictures.step(.drag, [:], .running)], Pictures.status(.drag))
+        case ..<(dropped + 0.1): return .working([look, Pictures.step(.drag, dragging, .running)], Pictures.status(.drag, dragging))
         case ..<clicks: return .working([look, drag], "Thinking…")
-        case ..<(clicked + 0.3): return .working([look, drag, Pictures.step(.click, [:], .running)], Pictures.status(.click))
+        case ..<(clicked + 0.3): return .working([look, drag, Pictures.step(.click, clicking, .running)], Pictures.status(.click, clicking))
         case ..<answers: return .working([look, drag, click], "Thinking…")
         case ..<(answers + listensOn): return .listeningOn
         default: return .done
@@ -126,15 +136,21 @@ enum DemoStory {
         let start = onScreen(CGPoint(x: old.minX + grip.x, y: old.minY + grip.y))
         let button = onScreen(WeekWindow.reminderSwitch)
         if time >= drags, time < answers + leaving {
+            let label = CursorWords(text: time < clicks ? Pictures.words(.drag, dragging) : Pictures.words(.click, clicking), size: labelSize)
+            // The label goes where the cursor goes, in the same time.
+            func go(from: CGPoint, to: CGPoint, _ share: Double) {
+                moment.cursor = between(from, to, share)
+                moment.labelCorner = between(label.corner(beside: from, cursor: cursorSize, on: screen), label.corner(beside: to, cursor: cursorSize, on: screen), share)
+            }
             if time < taken {
-                let entry = CursorGlide.entry(for: start, on: screen)
-                moment.cursor = between(entry, start, (time - drags) / glide)
+                go(from: CursorGlide.entry(for: start, on: screen), to: start, (time - drags) / glide)
                 moment.shows = min((time - drags) / (CursorGlide.fadeIn * 1.6), 1)
             } else {
                 let place = WeekWindow.dentist(moved: moment.week.moved)
                 let held = onScreen(CGPoint(x: place.minX + grip.x, y: place.minY + grip.y))
-                moment.cursor = time < clicks ? held : between(held, button, (time - clicks) / glide)
+                go(from: held, to: time < clicks ? held : button, (time - clicks) / glide)
             }
+            moment.label = label
             if time >= answers { moment.shows = max(1 - (time - answers) / leaving, 0) }
         }
         if moment.week.isHeld { moment.press = CursorGlide.pressedScale }
@@ -242,14 +258,14 @@ private final class DemoStage {
         }
         if let cursor = moment.cursor {
             if let ring = moment.ring { stage.draw(Pictures.ring(studio, size, at: cursor, after: ring), in: whole) }
-            stage.cursor(at: cursor, press: moment.press, opacity: moment.shows, size: 1.6)
+            if let label = moment.label { stage.words(label, at: moment.labelCorner, opacity: moment.shows) }
+            stage.cursor(at: cursor, press: moment.press, opacity: moment.shows, size: DemoStory.cursorSize)
         }
         return stage
     }
 
     private static func put(_ moment: DemoStory.Moment, in chat: PicturedChat) {
-        let answered: [TranscriptItem.Kind] = [.user(DemoStory.request), Pictures.step(.screenshot), Pictures.step(.drag), Pictures.step(.click),
-                                               .assistant(DemoStory.answer)]
+        let answered = [.user(DemoStory.request)] + DemoStory.steps + [.assistant(DemoStory.answer)]
         chat.app.setVoiceSourceForPreview(moment.chat == .listeningOn ? .followUp : .pressOnce)
         switch moment.chat {
         case .listening(let count):

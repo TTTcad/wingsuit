@@ -27,7 +27,7 @@ enum HistoryDialogs {
                     alert.messageText = title
                     alert.informativeText = message
                     alert.addButton(withTitle: "OK")
-                    alert.runModal()
+                    alert.askWhereTheUserIs()
                 }
             },
             copy: { text in
@@ -79,7 +79,7 @@ enum HistoryDialogs {
         // Asked again, with what was typed still there, until there are words to save.
         while true {
             let (alert, form, confirm) = makeSavedRequestAlert(draft, problem: problem)
-            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            guard alert.askWhereTheUserIs() == .alertFirstButtonReturn else { return nil }
 
             draft = form.result(from: draft)
             if SavedRequest.cleanText(draft.text).isEmpty {
@@ -121,7 +121,7 @@ enum HistoryDialogs {
     // MARK: History
 
     static func askToTurnOffHistory(_ count: Int) -> HistoryTurnOffChoice {
-        switch makeTurnOffHistoryAlert(count).runModal() {
+        switch makeTurnOffHistoryAlert(count).askWhereTheUserIs() {
         case .alertFirstButtonReturn: return .keepHistory
         case .alertSecondButtonReturn: return .deleteHistory
         default: return .cancel
@@ -145,7 +145,7 @@ enum HistoryDialogs {
     }
 
     static func confirmClearHistory(_ count: Int, alsoCopies: Bool = false) -> Bool {
-        makeClearHistoryAlert(count, alsoCopies: alsoCopies).runModal() == .alertFirstButtonReturn
+        makeClearHistoryAlert(count, alsoCopies: alsoCopies).askWhereTheUserIs() == .alertFirstButtonReturn
     }
 
     /// The question before the history is cleared. `alsoCopies`: copies of earlier history files are kept

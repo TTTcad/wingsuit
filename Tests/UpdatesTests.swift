@@ -274,6 +274,12 @@ private func testStatusWording() {
     expectEqual(text(.readyToInstall(new)), "Wingsuit 1.2.0 is ready to install.")
     expectEqual(text(.installing(new)), "Installing Wingsuit 1.2.0…")
     expectEqual(text(.updated(new)), "Wingsuit was updated to 1.2.0.")
+    // What's New, for the version running.
+    expectEqual(UpdateRules.releasePage(repository: "TTTcad/wingsuit", version: new)?.absoluteString, "https://github.com/TTTcad/wingsuit/releases/tag/v1.2.0")
+    for status in [UpdateStatus.notChecked, .upToDate, .updated(new)] { expect(status.isAboutThisVersion, "\(status)") }
+    for status in [UpdateStatus.checking, .available(new), .downloading(new), .waitingToInstall(new), .readyToInstall(new), .installing(new), .problem(.offline)] {
+        expect(!status.isAboutThisVersion, "\(status) is about another version, or none")
+    }
     expectEqual(text(.problem(.offline)),
                 "Couldn’t check for updates: your Mac seems to be offline. Wingsuit will try again later.",
                 "a problem that may go away by itself is tried again")

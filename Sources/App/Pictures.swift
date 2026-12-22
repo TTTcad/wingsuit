@@ -17,8 +17,9 @@ import SwiftUI
 enum Pictures {
     /// The pictures, by the names of their files.
     private static let all: [(name: String, draw: @MainActor (Studio) -> Void)] = [
-        ("icon", drawIcon), ("hero", drawHero), ("demo", drawDemo), ("voice", drawVoice), ("steps", drawSteps), ("asks", drawQuestion),
-        ("cursor", drawCursor), ("area", drawArea), ("memory", drawMemory), ("saved", drawSaved), ("yours", drawLooks),
+        ("icon", drawIcon), ("hero", drawHero), ("demo", drawDemo), ("voice", drawVoice), ("instant", drawInstant), ("talk", drawTalking),
+        ("tell", drawTelling), ("cursor", drawCursor), ("asks", drawQuestion), ("steps", drawSteps), ("area", drawArea), ("fullscreen", drawFullScreen),
+        ("memory", drawMemory), ("saved", drawSaved), ("yours", drawLooks),
     ]
 
     /// The shortcut in them, whatever this Mac's own is: the first one Wingsuit tries. Most people get that one, as macOS
@@ -230,6 +231,22 @@ private extension CGImage {
     }
 }
 
+/// What the label beside Claude's cursor says in a picture, and how many times larger than on a screen.
+struct CursorWords: Equatable {
+    var text: String
+    var size: Double
+
+    /// Its top left corner, for a place of the cursor's tip: where the app puts it, but as many times as far away as the
+    /// cursor is larger.
+    @MainActor
+    func corner(beside tip: CGPoint, cursor enlarged: Double, on screen: CGSize) -> CGPoint {
+        let times = CGFloat(enlarged), own = LabelPicture.of(text, accent: .standard, scale: CGFloat(size), pixels: 2)?.size ?? .zero
+        let place = LabelPlace.frame(tip: CGPoint(x: tip.x / times, y: tip.y / times), size: CGSize(width: own.width / times, height: own.height / times),
+                                     display: CGSize(width: screen.width / times, height: screen.height / times))
+        return CGPoint(x: place.minX * times, y: place.minY * times)
+    }
+}
+
 /// A picture in the making: a made-up screen, measured in points from its top left.
 @MainActor
 final class Stage {
@@ -281,6 +298,17 @@ final class Stage {
         context.saveGState()
         context.setAlpha(opacity)
         context.draw(image, in: place(frame))
+        context.restoreGState()
+    }
+
+    /// Another stage of the same size, to the right of a line from `top` to `bottom`: how far along the upper and the lower edge.
+    func draw(_ other: Stage, rightOf top: CGFloat, _ bottom: CGFloat) {
+        guard let image = other.image, !other.lacksSomething else { return lacksSomething = true }
+        context.saveGState()
+        context.addLines(between: [CGPoint(x: size.width * bottom, y: 0), CGPoint(x: size.width * top, y: size.height),
+                                   CGPoint(x: size.width, y: size.height), CGPoint(x: size.width, y: 0)])
+        context.clip()
+        context.draw(image, in: CGRect(origin: .zero, size: size))
         context.restoreGState()
     }
 
@@ -368,10 +396,20 @@ final class Stage {
     // MARK: What Wingsuit draws on the screen
 
     /// Claude's cursor with its tip at a place, as big as `press` says while it presses. Pictures are looked at smaller than
-    /// a screen, so it is drawn larger there: that many times its real `size`.
-    func cursor(at tip: CGPoint, press: Double = 1, opacity: Double = 1, size enlarged: Double) {
+    /// a screen, so it is drawn larger there: that many times its real `size`. Beside it goes the label, if there is one.
+    func cursor(at tip: CGPoint, press: Double = 1, opacity: Double = 1, size enlarged: Double, label: CursorWords? = nil) {
+        // Under the cursor, as in the app.
+        if let label { words(label, at: label.corner(beside: tip, cursor: enlarged, on: size), opacity: opacity) }
         guard let picture = CursorPicture.of(.standard, scale: 2 * CGFloat(enlarged)) else { return lacksSomething = true }
         pointer(picture.image, picture.size, picture.hotSpot, at: tip, times: press * enlarged, opacity: opacity)
+    }
+
+    /// The label beside Claude's cursor, with its top left at a place.
+    func words(_ label: CursorWords, at corner: CGPoint, opacity: Double = 1) {
+        guard let picture = LabelPicture.of(label.text, accent: .standard, scale: CGFloat(label.size), pixels: scale) else { return lacksSomething = true }
+        // On whole pixels, one of the picture's for each of the stage's: so its words are as sharp as they can be.
+        draw(picture.image, in: CGRect(x: (corner.x * scale).rounded() / scale, y: (corner.y * scale).rounded() / scale,
+                                       width: CGFloat(picture.image.width) / scale, height: CGFloat(picture.image.height) / scale), opacity: opacity)
     }
 
     /// The user's own pointer.

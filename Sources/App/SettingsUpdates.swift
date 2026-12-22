@@ -22,7 +22,8 @@ struct UpdatesSettingsSection: View {
                 UpdateStatusLine(status: updater.status, running: updater.runningText, automatic: updater.isAutomatic,
                                  accent: app.accent, offersInstallNow: updater.canInstallNow,
                                  checksClaudeCode: setup.cliUpdatesItself,
-                                 installNow: { updater.installNow() }, checkNow: { app.checkForUpdates() })
+                                 installNow: { updater.installNow() }, checkNow: { app.checkForUpdates() },
+                                 whatsNew: updater.whatsNewPage == nil ? nil : { updater.showWhatsNew() })
                 if setup.hasCLI {
                     ClaudeCodeUpdateLine(version: setup.cliVersion, install: setup.cliInstall, isLooking: setup.isUpdatingCLI)
                 }
@@ -42,6 +43,8 @@ struct UpdateStatusLine: View {
     var checksClaudeCode = false
     let installNow: () -> Void
     let checkNow: () -> Void
+    /// Shows what is new in the version running, where there is a page for that.
+    var whatsNew: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -54,6 +57,11 @@ struct UpdateStatusLine: View {
                     .help(status.isProblem
                           ? "Download and check the new version again, and install it if it’s all right. Wingsuit quits and opens again by itself."
                           : "Install the new version now. Wingsuit quits and opens again by itself.")
+            }
+            if let whatsNew, status.isAboutThisVersion {
+                Button(Wording.whatsNew, action: whatsNew)
+                    .controlSize(.small)
+                    .help("See what’s new in Wingsuit \(running), on the web.")
             }
             Button("Check Now", action: checkNow)
                 .controlSize(.small)

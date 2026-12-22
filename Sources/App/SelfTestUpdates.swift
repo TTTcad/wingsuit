@@ -17,6 +17,7 @@ extension SelfTest {
         await testDamagedDownload()
         await testFailedInstall(file)
         testUpdatedVersionStarting()
+        await testTellingOfUpdate()
         // The test's own folder only: never the real downloads.
         if AppPaths.testRoot != nil { try? FileManager.default.removeItem(at: UpdatePaths.root) }
     }
@@ -330,6 +331,49 @@ extension SelfTest {
                   && suite.string(forKey: "updateBeingInstalled") == nil && suite.string(forKey: "updateBeingInstalledMark") == nil)
         if let mark { try? FileManager.default.removeItem(at: mark) }
         check("a mark can only be named by a UUID", UpdatePaths.mark(named: "../../x") == nil && UpdatePaths.mark(named: nil) == nil)
+    }
+
+    /// In a notification, and in the chat the first time it opens, each with what is new a click away.
+    private func testTellingOfUpdate() async {
+        guard let settings = updateSettings("told"), let harness = await sharedHarness() else {
+            check("the app can be told that it was updated", false)
+            return
+        }
+        defer { settings.discard() }
+        let version = AppState.version
+        let page = "https://github.com/TTTcad/wingsuit/releases/tag/v\(version)"
+        var pages: [String] = []
+        settings.suite.set(version, forKey: "updateBeingInstalled")
+        settings.suite.set(Date(), forKey: "updateBeingInstalledAt")
+        let updated = AppState(defaults: settings.suite), poster = RecordingPoster()
+        updated.notifier.poster = poster
+        updated.updater.openPage = { pages.append($0.absoluteString) }
+        await updated.announceUpdate()
+        check("a notification tells of the update, and that a click shows what is new", poster.posted.map(\.id) == [DoneNotifier.updatedID]
+              && poster.posted.first?.notice.body == "You’re now using Wingsuit \(version). Click to see what’s new." && updated.updater.hasChatNote,
+              otherwise: "\(poster.posted.map(\.notice.body))")
+        updated.updateNoticeClicked()
+        check("which it does, and then the chat needn't say it any more", pages == [page] && !updated.updater.hasChatNote, otherwise: "\(pages)")
+
+        let state = harness.state, before = state.updater.openPage
+        state.updater.openPage = { pages.append($0.absoluteString) }
+        state.hidePanel()
+        state.updater.setUpdatedForPreview(AppVersion(version)!)
+        state.showPanel(focus: false)
+        check("opened for the first time, the chat says so, with What’s New beside it",
+              state.hint == Hint(text: "Wingsuit was updated to \(version).", action: .whatsNew, isNews: true) && !state.updater.hasChatNote,
+              otherwise: state.hint?.text ?? "no remark")
+        state.followHint()
+        check("which shows it, and is gone then", pages == [page, page] && state.hint == nil, otherwise: "\(pages)")
+        state.setHint(Hint(text: "News", action: .whatsNew, isNews: true), seconds: 0.2)
+        await snooze(0.5)
+        let newsStays = state.hint != nil
+        state.setHint(Hint(text: "Trouble", action: .openVoiceSettings), seconds: 0.2)
+        await snooze(0.5)
+        check("news goes away by itself, and what is to be put right doesn't", !newsStays && state.hint?.text == "Trouble")
+        state.setHint(nil)
+        state.updater.openPage = before
+        state.updater.setStatusForPreview(.notChecked, automatic: state.updater.isAutomatic)
     }
 }
 

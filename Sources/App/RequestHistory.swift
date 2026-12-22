@@ -103,6 +103,13 @@ final class RequestHistory: ObservableObject {
         draftContinues = true
     }
 
+    /// The user added something to the request in progress. `attached`: what kinds of things went with that, and how many.
+    /// Its row in the chat can't be saved as a request: it is only part of one.
+    func requestAddedTo(_ text: String, rowID: UUID, attached: AttachedKinds = AttachedKinds()) {
+        draft?.added(text, attached: attached)
+        remember(rowID, RowFacts(mode: .act, canBeSaved: false))
+    }
+
     /// Claude Code said which model it is using for the request in progress.
     func modelReported(_ model: String) {
         if !model.isEmpty { draftModel = model }
@@ -150,6 +157,22 @@ final class RequestHistory: ObservableObject {
         save()
         Log.write("Kept a request in the history (\(entry.actions.count) actions, \(log.entries.count) kept)")
         return entry
+    }
+
+    // MARK: What was done instantly
+
+    /// A request that is done right away, without Claude: its row in the chat can be saved as any other.
+    func instantRequestBegan(rowID: UUID, mode: AssistMode) {
+        remember(rowID, RowFacts(mode: mode, canBeSaved: true))
+    }
+
+    /// It is done. The request to Claude in progress, or the last one, stays the one its next steps go on.
+    func recordInstant(_ text: String, mode: AssistMode, spoken: Bool, reply: String, actions: [HistoryAction], outcome: RequestOutcome, date: Date = Date()) {
+        guard isOn else { return }
+        loadIfNeeded()
+        log.record(HistoryEntry(date: date, text: text, mode: mode.rawValue, outcome: outcome, reply: reply, actions: actions, spoken: spoken, instant: true))
+        save()
+        Log.write("Kept something done instantly in the history (\(log.entries.count) kept)")
     }
 
     // MARK: Rows of the chat

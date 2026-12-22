@@ -614,6 +614,9 @@ struct RequestWords: Equatable, Sendable {
     var keysOnlyFor: SelectionSource?
     /// Made up for one of the buttons offered for selected text.
     var quickAction: QuickAction?
+    /// A tag for Claude that comes before the words, which the user never sees: why something they asked for
+    /// earlier comes only now (`WaitPrompts.goingOnNote`).
+    var context: String?
 
     /// The user's own words.
     init(_ text: String) {

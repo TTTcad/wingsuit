@@ -94,6 +94,13 @@ extension ToolRouter {
         return nil
     }
 
+    /// The app whose menus a name given to choose_menu stands for, if it is off limits: also when Claude
+    /// knows it by a name that isn't one of its own.
+    private func offLimitsApp(withMenusOf name: String) -> AppIdentity? {
+        guard let app = menuHooks.app(name), let bundleID = app.bundleID, OffLimits.contains(offLimitsApps(), bundleID) else { return nil }
+        return AppIdentity(bundleID: bundleID, name: app.name)
+    }
+
     /// What to tell Claude if the action would reach an off-limits app, or nil if it would not.
     /// `points` are on the screen; keys and apps to open are looked at by `tool`. The log
     /// says only that something was not done, never which app the user keeps to themselves.
@@ -107,6 +114,17 @@ extension ToolRouter {
             if let app = offLimitsAppForKeys() {
                 Log.write("Not done: \(tool.rawValue) while an off-limits app has the keyboard")
                 return OffLimits.keysRefusal(app.name)
+            }
+        case .chooseMenu:
+            let app: AppIdentity?
+            if let named = try MenuPath.namedApp(arguments) {
+                app = offLimitsApp(named: named) ?? offLimitsApp(withMenusOf: named)
+            } else {
+                app = offLimitsAppForKeys()
+            }
+            if let app {
+                Log.write("Not done: choosing from the menus of an off-limits app")
+                return OffLimits.refusal(app.name)
             }
         case .openApp:
             if let app = offLimitsApp(named: try arguments.string("name")) {
@@ -181,8 +199,9 @@ extension ToolRouter {
     /// Opening an app is looked at on its own; the others do nothing to what is in front.
     static func mayBringAppsForward(_ tool: ToolName) -> Bool {
         switch tool {
-        case .click, .drag, .scroll, .typeText, .pressKey, .moveMouse, .openURL, .doActions: return true
-        case .openApp, .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget: return false
+        case .click, .drag, .scroll, .typeText, .pressKey, .chooseMenu, .moveMouse, .openURL, .doActions: return true
+        case .openApp, .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
+             .watchFor, .setTimer, .stopWaiting: return false
         }
     }
 

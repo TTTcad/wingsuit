@@ -175,7 +175,7 @@ struct DropHighlight: View {
                     Text(refused ? "Can’t attach this now" : "Drop to attach")
                         .chatFont(15, weight: .semibold)
                         .foregroundStyle(Ink.primary)
-                    Text(refused ? app.dropRefusal : "Claude gets it with your next request.")
+                    Text(refused ? app.dropRefusal : app.isBusy ? "Claude gets it with what you add next." : "Claude gets it with your next request.")
                         .chatFont(12)
                         .foregroundStyle(Ink.secondary)
                         .multilineTextAlignment(.center)

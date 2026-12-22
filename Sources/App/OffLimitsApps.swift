@@ -321,6 +321,7 @@ private enum LiveApps {
         if let window = NSApp.windows.first(where: { $0 is SettingsWindow && $0.isVisible }) {
             panel.beginSheetModal(for: window, completionHandler: finish)
         } else {
+            panel.opensWhereTheUserIs()
             finish(panel.runModal())
         }
     }

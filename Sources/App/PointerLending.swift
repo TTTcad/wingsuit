@@ -54,6 +54,9 @@ final class PointerLending {
     let cloak: PointerCloak
     /// Called once a pointer kept somewhere to rest no longer is.
     var onHoldEnded: () -> Void = {}
+    /// Whether the user has moved the mouse since the pointer was borrowed, where a game may have put it
+    /// elsewhere itself. Nil: wherever it has gone is the user's doing. See `PointerLoan.returnPlace`.
+    var userMoved: () -> Bool? = { nil }
 
     private var stage = Stage.home
     private var loan: PointerLoan?
@@ -184,7 +187,7 @@ final class PointerLending {
     }
 
     /// The action goes on: the pointer stays hidden a little longer. For an event of Claude's that
-    /// leaves the pointer where it is, such as a turn of the wheel.
+    /// leaves the pointer where it is, such as a turn of the wheel, or while a button is held down.
     func goOn() {
         if stage == .out { cloak.hide() }
     }
@@ -227,9 +230,10 @@ final class PointerLending {
         case .held:
             look()
             // Held up on its way, Claude's move may not have got there yet: that is not the user's doing.
-            if let now = location(), loan?.isWaitingForEvent != true, rest.pointer.hasLeft(at: now) { isDisturbed = true }
+            if let now = location(), loan?.isWaitingForEvent != true, rest.pointer.hasLeft(at: now), userMoved() != false { isDisturbed = true }
         case .home:
-            if let now = location(), lastReturn.map({ PointerLoan.distance($0.seen, now) > PointerLoan.tolerance }) ?? true { isDisturbed = true }
+            if let now = location(), lastReturn.map({ PointerLoan.distance($0.seen, now) > PointerLoan.tolerance }) ?? true,
+               userMoved() != false { isDisturbed = true }
         case .out, .lingering, .waiting, .landing:
             break    // on its way: told once it is back
         }
@@ -290,7 +294,7 @@ final class PointerLending {
                   PointerLoan.distance(pressedAt, now) <= 2 * PointerLoan.tolerance else { return finish(at: nil) }
         }
 
-        guard let now = location(), let place = loan?.returnPlace(from: now, time: Self.now(), displays: displays()) else {
+        guard let now = location(), let place = loan?.returnPlace(from: now, time: Self.now(), displays: displays(), userMoved: userMoved()) else {
             return finish(at: nil)
         }
         if PointerLoan.distance(now, place) > PointerLoan.tolerance { warp(place) }
@@ -341,7 +345,7 @@ final class PointerLending {
         guard isOut else { return cloak.show() }
         var place: CGPoint?
         if loan?.wasPut == true, !mouse.holdsButton, let now = location() {
-            place = loan?.returnPlace(from: now, time: Self.now(), displays: displays())
+            place = loan?.returnPlace(from: now, time: Self.now(), displays: displays(), userMoved: userMoved())
             if let place, PointerLoan.distance(now, place) > PointerLoan.tolerance { warp(place) }
         }
         finish(at: place)

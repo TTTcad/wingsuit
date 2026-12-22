@@ -54,6 +54,12 @@ final class MenuController: NSObject, NSMenuDelegate {
                 if phase != .idle { return .working }
                 return replied ? .replied : .resting
             }
+            // With nothing else going on: whether something is waited for, or has come of it.
+            .combineLatest(app.waiting.$waits, app.waiting.$hasNews)
+            .map { activity, waits, hasNews -> Activity in
+                guard activity == .resting else { return activity }
+                return hasNews ? .news : waits.isEmpty ? .resting : .waiting
+            }
             .removeDuplicates()
             .sink { [weak self] activity in self?.show(activity) }
             .store(in: &watchers)
@@ -62,6 +68,8 @@ final class MenuController: NSObject, NSMenuDelegate {
     /// What the menu bar icon can say.
     enum Activity: CaseIterable {
         case resting, working, listening, needsAnswer, replied
+        /// Something is waited for. Then something came of it, which the user hasn't seen in the chat yet.
+        case waiting, news
 
         var description: String {
             switch self {
@@ -70,21 +78,29 @@ final class MenuController: NSObject, NSMenuDelegate {
             case .working: return "Wingsuit: Claude is working"
             case .listening: return "Wingsuit is listening"
             case .needsAnswer: return "Wingsuit: Claude needs your OK"
+            case .waiting: return "Wingsuit is waiting for something you asked about"
+            case .news: return "Wingsuit has news for you"
             }
+        }
+
+        /// What the icon says when the pointer rests on it. While Claude works, the shortcut still talks to it, if it can.
+        func tip(shortcutWorks: Bool) -> String {
+            self == .working && shortcutWorks ? description + ". Use the shortcut to tell it more." : description
         }
     }
 
     private func show(_ activity: Activity) {
         guard let button = statusItem?.button else { return }
         button.image = Self.statusImage(activity)
-        button.toolTip = activity.description
+        button.toolTip = activity.tip(shortcutWorks: app.hotKeyWorks && !app.hotKeyIsSetAside)
         button.setAccessibilityLabel(activity.description)
     }
 
     /// The logo as a menu bar icon, with a dot while something is going on.
     /// macOS tints it to match the menu bar.
     static func statusImage(_ activity: Activity = .resting) -> NSImage {
-        let symbols: [Activity: String] = [.listening: "mic.fill", .needsAnswer: "hand.raised.fill", .replied: "text.bubble.fill"]
+        let symbols: [Activity: String] = [.listening: "mic.fill", .needsAnswer: "hand.raised.fill", .replied: "text.bubble.fill",
+                                           .news: "bell.fill"]
         if let symbol = symbols[activity] {
             if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: activity.description) {
                 image.isTemplate = true
@@ -103,6 +119,14 @@ final class MenuController: NSObject, NSMenuDelegate {
                 context.fillEllipse(in: dot.insetBy(dx: -1.5, dy: -1.5))
                 context.setBlendMode(.normal)
                 context.fillEllipse(in: dot)
+            } else if activity == .waiting {
+                // Quieter than while Claude works: a small ring instead of the dot.
+                let ring = CGRect(x: rect.maxX - 6, y: rect.maxY - 6, width: 5, height: 5)
+                context.setBlendMode(.clear)
+                context.fillEllipse(in: ring.insetBy(dx: -1.75, dy: -1.75))
+                context.setBlendMode(.normal)
+                context.setLineWidth(1.25)
+                context.strokeEllipse(in: ring.insetBy(dx: 0.625, dy: 0.625))
             }
             return true
         }
@@ -154,7 +178,8 @@ final class MenuController: NSObject, NSMenuDelegate {
             var withShortcut = show
             app.setup.refreshPermissions()
             if app.pressOnceTalks {
-                withShortcut = ActionMenuItem("Talk to Wingsuit", enabled: !busy && app.voiceState == .off) { [app] in
+                // Also while Claude works: what is said then goes to it as part of that.
+                withShortcut = ActionMenuItem("Talk to Wingsuit", enabled: app.phase != .stopping && app.voiceState == .off) { [app] in
                     app.talkFromMenu()
                 }
                 menu.addItem(withShortcut)
@@ -170,6 +195,8 @@ final class MenuController: NSObject, NSMenuDelegate {
             app.startNewConversation()
         })
         menu.addItem(.separator())
+        // What Wingsuit waits for, if anything, then a separator.
+        Self.addWaitingItems(to: menu, waiting: app.waiting)
         // Requests from before: Saved Requests ▸ and History…, then a separator.
         Self.addHistoryItems(to: menu, app: app, openSettings: { [weak self] in self?.openSettings() })
 
@@ -180,6 +207,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         fillModelMenu(modelMenu)
         model.submenu = modelMenu
         menu.addItem(model)
+        if let usage = Self.planUsageItem(app: app, openSettings: { [weak self] in self?.openSettings() }) { menu.addItem(usage) }
         menu.addItem(ActionMenuItem("Settings…", key: ",") { [weak self] in self?.openSettings() })
         menu.addItem(ActionMenuItem("Check for Updates…") { [app] in app.checkForUpdatesFromMenu() })
         menu.addItem(ActionMenuItem("Setup Checklist…", enabled: !busy) { [app] in app.showSetup() })
@@ -275,7 +303,7 @@ final class MenuController: NSObject, NSMenuDelegate {
             alert.informativeText = "Depending on your Claude plan, \(title) can use paid usage credits instead of what your plan includes. Claude Code doesn't ask before it does."
             alert.addButton(withTitle: "Use \(title)")
             alert.addButton(withTitle: "Cancel")
-            guard withDialog({ alert.runModal() }) == .alertFirstButtonReturn else { return }
+            guard withDialog({ alert.askWhereTheUserIs() }) == .alertFirstButtonReturn else { return }
             app.acceptExtraCost(of: id)
         }
         app.setModel(id)
@@ -305,7 +333,7 @@ final class MenuController: NSObject, NSMenuDelegate {
             alert.accessoryView = field
             alert.window.initialFirstResponder = field
 
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard alert.askWhereTheUserIs() == .alertFirstButtonReturn else { return }
 
             typed = field.stringValue
             let id = ModelCatalog.normalizedID(typed)
@@ -343,7 +371,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         alert.informativeText = "You can switch Wingsuit \(wanted ? "on" : "off") yourself in System Settings › General › Login Items."
         alert.addButton(withTitle: Wording.openSystemSettings)
         alert.addButton(withTitle: "Cancel")
-        if withDialog({ alert.runModal() }) == .alertFirstButtonReturn {
+        if withDialog({ alert.askWhereTheUserIs() }) == .alertFirstButtonReturn {
             SMAppService.openSystemSettingsLoginItems()
         }
     }

@@ -9,6 +9,10 @@ enum LaunchMode: Equatable {
     case selfTest(resultsPath: String)
     /// Draws the interface in each of its states into image files.
     case snapshot(directory: String)
+    #if DEBUG
+    /// Draws the pictures of the README, or only those named.
+    case pictures(directory: String, only: Set<String>?)
+    #endif
 
     static func parse(_ arguments: [String]) -> LaunchMode {
         func value(after flag: String) -> String? {
@@ -17,6 +21,11 @@ enum LaunchMode: Equatable {
         }
         if let path = value(after: "--self-test") { return .selfTest(resultsPath: path) }
         if let directory = value(after: "--snapshot") { return .snapshot(directory: directory) }
+        #if DEBUG
+        if let directory = value(after: "--pictures") {
+            return .pictures(directory: directory, only: value(after: "--only").map { Set($0.split(separator: ",").map(String.init)) })
+        }
+        #endif
         return .normal(relaunch: arguments.contains(AppRelauncher.relaunchFlag))
     }
 }
@@ -83,6 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .snapshot(let directory):
             Snapshots.render(into: directory)
             NSApp.terminate(nil)
+        #if DEBUG
+        case .pictures(let directory, let only):
+            exit(Pictures.render(into: directory, only: only) ? 0 : 1)
+        #endif
         }
     }
 

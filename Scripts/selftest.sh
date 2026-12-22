@@ -14,7 +14,7 @@ binary="$PWD/build/Wingsuit.app/Contents/MacOS/Wingsuit"
 results="$(mktemp -d)"
 parts=("$@")
 if [[ ${#parts} -eq 0 ]]; then
-  parts=("basics,keyboard,input,bridge" "panel,voice,listening,wake,chat,attachments,chatfixes,memory,history,requests,voicefix,models" "circles,steps,presence" "flows" "failures" "account,menus,settings,tabs,ux,quitting,updates" "endurance" "rehearsal" "clicks,acting,lookup" "cursor" "claude" "together")
+  parts=("basics,keyboard,input,bridge" "panel,voice,listening,wake,chat,attachments,chatfixes,memory,history,requests,voicefix,models" "circles,steps,presence" "flows" "failures" "account,menus,settings,tabs,ux,quitting,updates" "endurance" "rehearsal" "clicks,acting,lookup" "cursor,page" "claude" "together")
 fi
 for part in "${parts[@]}"; do
   "$binary" --self-test "$results/$part.json" --only "$part" ${=EXTRA:-} >"$results/$part.log" 2>&1 &

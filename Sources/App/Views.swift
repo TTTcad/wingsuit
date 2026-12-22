@@ -127,10 +127,11 @@ struct ShortcutKeys: View {
 struct ActivityDots: View {
     @Environment(\.accent) private var accent
     @Environment(\.chatScale) private var scale
+    @Environment(\.heldTime) private var heldTime
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
+            let time = (heldTime ?? context.date).timeIntervalSinceReferenceDate
             HStack(spacing: 4 * scale) {
                 ForEach(0..<3, id: \.self) { index in
                     let level = Self.level(at: time, index: index)

@@ -21,7 +21,7 @@ struct ClickRipple: Identifiable, Equatable {
 
     let id = UUID()
     var point: CGPoint
-    let startedAt = Date()
+    var startedAt = Date()
 }
 
 /// Where a circle and its label go, shared by the drawing code and by the
@@ -446,10 +446,11 @@ enum GlowImage {
 private struct RippleView: View {
     let ripple: ClickRipple
     @Environment(\.accent) private var accent
+    @Environment(\.heldTime) private var heldTime
 
     var body: some View {
         TimelineView(.animation) { context in
-            let elapsed = context.date.timeIntervalSince(ripple.startedAt)
+            let elapsed = (heldTime ?? context.date).timeIntervalSince(ripple.startedAt)
             let progress = min(max(elapsed / ClickRipple.duration, 0), 1)
             let eased = 1 - (1 - progress) * (1 - progress)
             Circle()
@@ -465,6 +466,7 @@ private struct HighlightView: View {
     let item: HighlightItem
     let bounds: CGSize
     @Environment(\.accent) private var accent
+    @Environment(\.heldTime) private var heldTime
 
     private var diameter: CGFloat { HighlightGeometry.ringRadius(for: item, in: bounds) * 2 }
 
@@ -472,7 +474,7 @@ private struct HighlightView: View {
         ZStack(alignment: .topLeading) {
             // A ring that keeps spreading outward, to catch the eye.
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                let time = context.date.timeIntervalSinceReferenceDate
+                let time = (heldTime ?? context.date).timeIntervalSinceReferenceDate
                 let progress = (time / 1.3).truncatingRemainder(dividingBy: 1)
                 let eased = 1 - (1 - progress) * (1 - progress)
                 Circle()

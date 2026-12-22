@@ -241,7 +241,7 @@ final class ClaudeCursorView: NSView {
         }
     }
 
-    private static let slowingDown = CAMediaTimingFunction(controlPoints: 0.2, 0.75, 0.3, 1)
+    static let slowingDown = CAMediaTimingFunction(controlPoints: 0.2, 0.75, 0.3, 1)
 
     /// Comes into view.
     func appear(from opacity: Float) {

@@ -902,10 +902,96 @@ extension SelfTest {
         Thread.sleep(forTimeInterval: PointerCloak.lease + 0.3)
         check("what hiding it needs is taken back once it has shown for a while, and not before", early == 0 && settled.withValue { $0 } == 1,
               otherwise: "\(early) times, then \(settled.withValue { $0 })")
+        testMenusShowThePointer()
         let without = PointerCloak(calls: nil)
         without.hide()
         without.show()
         check("on a Mac with no way to hide it, it just isn't", !without.isHidden && without.record.hidden == 0)
+    }
+
+    /// An app that opens a menu makes macOS show a pointer that is hidden. As seen on macOS 27, the hiding is forgotten then;
+    /// here also the other way, that it still counts. Whatever comes in whatever order, in the end the pointer shows.
+    private func testMenusShowThePointer() {
+        /// macOS's part.
+        final class Screen: @unchecked Sendable {
+            let forgets: Bool
+            var hides = 0
+            var isShownByMenu = false
+            var shows: Bool { hides == 0 || isShownByMenu }
+            init(forgets: Bool) { self.forgets = forgets }
+            func menuOpens() {
+                if forgets { hides = 0 } else { isShownByMenu = hides > 0 }
+            }
+            var calls: PointerCloak.Calls {
+                .init(hide: { self.hides += 1; self.isShownByMenu = false; return true }, show: { self.hides = max(self.hides - 1, 0) }, shows: { self.shows })
+            }
+        }
+        for forgets in [true, false] {
+            let screen = Screen(forgets: forgets), cloak = PointerCloak(calls: screen.calls)
+            cloak.hide()
+            screen.menuOpens()
+            let showed = screen.shows
+            cloak.stayHidden()
+            let hidden = !screen.shows
+            cloak.show()
+            check("a menu that opens shows the hidden pointer: it is hidden again, and shown in the end\(forgets ? "" : ", also if macOS still counts the first time")",
+                  showed && hidden && screen.shows && screen.hides == 0 && !cloak.isHidden, otherwise: "\(showed), \(hidden), \(screen.shows), \(screen.hides)")
+            cloak.stayHidden()
+            check("and nothing hides it once it has been given back", screen.shows && screen.hides == 0)
+
+            // Every order of six of these, as when Stop comes at any moment.
+            var wrong: [String] = []
+            for order in 0..<4_096 {
+                let screen = Screen(forgets: forgets), cloak = PointerCloak(calls: screen.calls)
+                var steps = "", left = order
+                for _ in 0..<6 {
+                    switch left % 4 {
+                    case 0: cloak.hide(); steps += "hide "
+                    case 1: cloak.stayHidden(); steps += "stay "
+                    case 2: screen.menuOpens(); steps += "menu "
+                    default: cloak.show(); steps += "show "
+                    }
+                    left /= 4
+                }
+                cloak.show()
+                if !screen.shows || screen.hides != 0 { wrong.append(steps) }
+            }
+            check("whatever comes in whatever order, in the end the pointer shows\(forgets ? "" : ", also if macOS still counts the first time")",
+                  wrong.isEmpty, otherwise: "\(wrong.count) orders, such as \(wrong.first ?? "")")
+        }
+
+        let gone = Screen(forgets: false)
+        do {
+            let cloak = PointerCloak(calls: gone.calls)
+            cloak.hide()
+            gone.menuOpens()
+            cloak.stayHidden()
+        }
+        check("should what hides it go away meanwhile, the pointer shows", gone.shows && gone.hides == 0, otherwise: "\(gone.hides)")
+
+        // An app that keeps showing it has its way.
+        let stubborn = Screen(forgets: true), cloak = PointerCloak(calls: stubborn.calls)
+        cloak.hide()
+        var times = 0
+        for _ in 0..<50 {
+            stubborn.menuOpens()
+            cloak.stayHidden()
+            if !stubborn.shows { times += 1 }
+        }
+        cloak.show()
+        check("an app that keeps showing the pointer has its way after a few times", times == PointerCloak.mostHides - 1 && stubborn.shows, otherwise: "\(times) times")
+
+        // Hiding it once more is no word that the action goes on: the clock still shows it.
+        let screen = Screen(forgets: true), hanging = PointerCloak(calls: screen.calls)
+        hanging.hide()
+        let began = ProcessInfo.processInfo.systemUptime
+        screen.menuOpens()
+        while ProcessInfo.processInfo.systemUptime - began < PointerCloak.lease + 0.4 {
+            hanging.stayHidden()
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        check("the clock shows it again within about a second all the same", !hanging.isHidden && screen.shows && screen.hides == 0 && hanging.record.byTheClock == 1,
+              otherwise: "\(hanging.record), \(screen.hides)")
     }
 
     // MARK: Claude's cursor

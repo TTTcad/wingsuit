@@ -6,6 +6,9 @@ import AppKit
 /// server that Apple has not made public, "SetsCursorInBackground". It is looked up as Wingsuit
 /// runs: on a Mac without it the pointer is not hidden, and everything else works the same.
 ///
+/// An app that opens a menu makes macOS show the pointer, and forget that it was hidden: then it is
+/// hidden once more.
+///
 /// A pointer left hidden would be a disaster. So one small type has the only say, and hiding and
 /// showing always balance. Whoever hides it must keep saying so: a clock on a thread of its own
 /// shows it again a second after the last word, even if the rest of the app hangs. Quitting shows
@@ -19,13 +22,19 @@ final class PointerCloak: @unchecked Sendable {
         var show: () -> Void
         /// The pointer has been showing for a while: takes back whatever hiding it needed.
         var settle: () -> Void = {}
+        /// Whether the pointer shows on the screen right now, whoever hid it or showed it. False where there is no telling.
+        var shows: () -> Bool = { false }
     }
 
     /// The longest the pointer stays hidden without another word, in seconds.
     static let lease = 1.0
+    /// How often it is hidden in one go, at most: should an app keep showing it, that app has its way.
+    static let mostHides = 4
 
     private struct State {
         var isHidden = false
+        /// How often it has been hidden in this go. macOS counts, and it takes as many shows as hides.
+        var hides = 0
         /// When it is shown again if nobody says otherwise.
         var until = 0.0
         /// Goes up each time it is hidden, so a clock left from an earlier time leaves it alone.
@@ -45,7 +54,7 @@ final class PointerCloak: @unchecked Sendable {
     }
 
     deinit {
-        if state.withValue({ $0.isHidden }) { calls?.show() }
+        state.withValue { _ = showNow(&$0) }
     }
 
     private static func now() -> Double { ProcessInfo.processInfo.systemUptime }
@@ -57,11 +66,21 @@ final class PointerCloak: @unchecked Sendable {
             state.until = Self.now() + Self.lease
             guard !state.isHidden, calls.hide() else { return nil }
             state.isHidden = true
+            state.hides = 1
             state.serial += 1
             state.timesHidden += 1
             return state.serial
         }
         if let started { watch(started, after: Self.lease) }
+    }
+
+    /// Hides it once more if macOS has shown it meanwhile. Only while it is hidden anyway, and for no longer than that.
+    func stayHidden() {
+        guard let calls else { return }
+        state.withValue { state in
+            guard state.isHidden, state.hides < Self.mostHides, calls.shows(), calls.hide() else { return }
+            state.hides += 1
+        }
     }
 
     /// Shows it again. Does nothing unless it is hidden, so it can be asked for at any time.
@@ -74,7 +93,9 @@ final class PointerCloak: @unchecked Sendable {
         guard state.isHidden else { return nil }
         state.isHidden = false
         state.timesShown += 1
-        calls?.show()
+        // One too many, as after a menu, does no harm. One too few would leave it hidden.
+        for _ in 0..<max(state.hides, 1) { calls?.show() }
+        state.hides = 0
         return state.serial
     }
 
@@ -127,6 +148,7 @@ extension PointerCloak.Calls {
     static let system: PointerCloak.Calls? = {
         typealias Connection = @convention(c) () -> Int32
         typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+        typealias Shows = @convention(c) () -> Int32
         let anywhere = UnsafeMutableRawPointer(bitPattern: -2)    // RTLD_DEFAULT
         func find(_ names: [String]) -> UnsafeMutableRawPointer? {
             names.lazy.compactMap { dlsym(anywhere, $0) }.first
@@ -135,6 +157,7 @@ extension PointerCloak.Calls {
               let setProperty = find(["CGSSetConnectionProperty", "SLSSetConnectionProperty"]).map({ unsafeBitCast($0, to: SetProperty.self) }) else {
             return nil
         }
+        let shows = find(["CGCursorIsVisible"]).map { unsafeBitCast($0, to: Shows.self) }
         /// Said before every call: without it, macOS takes no notice of an app in the background.
         func allowInBackground(_ allow: Bool) -> Bool {
             let id = connection()
@@ -150,6 +173,7 @@ extension PointerCloak.Calls {
             },
             // Kept up, Wingsuit's own windows could give the pointer their shape, such as the text
             // field's, while it is over another app's.
-            settle: { _ = allowInBackground(false) })
+            settle: { _ = allowInBackground(false) },
+            shows: { shows.map { $0() != 0 } ?? false })
     }()
 }

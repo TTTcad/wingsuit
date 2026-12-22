@@ -173,6 +173,7 @@ final class PointerLending {
     private func look() {
         mouse.look()
         if let now = location() { loan?.look(at: now, time: Self.now()) }
+        if stage == .out || stage == .held || stage == .lingering { cloak.stayHidden() }
     }
 
     /// An event of Claude's is about to put the pointer at `point`.

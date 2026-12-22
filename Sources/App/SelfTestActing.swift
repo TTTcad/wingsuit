@@ -346,11 +346,13 @@ extension SelfTest {
         let barCenter = rig.place(800, 500)
         rig.bar = CGRect(x: barCenter.x - 40, y: barCenter.y - 40, width: 80, height: 80)
         rig.input.pointerForTesting = rig.place(100, 100)
-        rig.focus = KeyboardFocus(app: 100, clicks: 7)
+        // As the app itself counts the user's clicks.
+        let formerFocus = rig.router.keyboardFocus
+        rig.router.keyboardFocus = { KeyboardFocus(app: 100, clicks: rig.input.mouse.presses.countOffChat) }
         defer {
             rig.bar = .null
             rig.input.pointerForTesting = nil
-            rig.focus = KeyboardFocus(app: 100, clicks: 7)
+            rig.router.keyboardFocus = formerFocus
             rig.onEvent = { _ in }
         }
         let steps: JSONValue = [["action": "click", "x": 300, "y": 200], ["action": "wait", "seconds": 1.2], ["action": "type_text", "text": "b"]]
@@ -361,7 +363,7 @@ extension SelfTest {
             Task { @MainActor in
                 await snooze(0.5)
                 rig.input.pointerForTesting = rig.place(600, 150)
-                rig.focus.clicks += 1
+                rig.input.mouse.pressed(.elsewhere(window: nil))
                 await snooze(0.35)
                 rig.input.pointerForTesting = barCenter
             }
@@ -372,13 +374,12 @@ extension SelfTest {
               otherwise: "\(rig.keysTyped()); \(reply.text)")
 
         // A click on the bar itself does no harm.
-        rig.focus = KeyboardFocus(app: 100, clicks: 7)
         rig.onEvent = { event in
             guard event.type == .leftMouseUp else { return }
             Task { @MainActor in
                 await snooze(0.5)
                 rig.input.pointerForTesting = barCenter
-                rig.focus.clicks += 1
+                rig.input.mouse.pressed(.chat)
             }
         }
         reply = await rig.list(steps)

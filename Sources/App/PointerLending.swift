@@ -12,15 +12,21 @@ import AppKit
 final class PointerLending {
     /// The longest Claude waits for the user to let go of a mouse button, in seconds.
     var longestWait = 5.0
-    /// The longest the pointer is kept somewhere to rest, for something that shows only while it is there.
-    var longestHold = 10.0
-    /// Between two looks while waiting.
+    /// The longest the pointer is kept somewhere to rest, for something that shows only while it is
+    /// there. No longer than that takes: a click the user makes meanwhile without moving the mouse
+    /// lands there, too.
+    var longestHold = 5.0
+    /// Between two looks while Claude has it, or waits for it.
     private static let lookInterval = 0.005
-    /// Once it is back, when it is looked at again, each time so much later: an event of Claude's
-    /// that was still on its way can carry it off once more.
+    /// Once it has been put back, when it is looked at again, each time so much later: an event of
+    /// Claude's that was still on its way can carry it off once more. It shows after the first look.
     private static let looksAfterwards = [0.01, 0.025]
     /// How often it is put back then, at most.
     private static let mostRepeats = 4
+    /// Even after that, one that was held up for longer is made good for this long, in seconds, and
+    /// how often it is looked for. Nothing waits for that.
+    private static let lateEventsCome = 0.5
+    private static let lateLookInterval = 0.01
 
     private enum Stage {
         /// It is the user's.
@@ -29,25 +35,20 @@ final class PointerLending {
         case out
         /// Claude has moved it somewhere, and it rests there (`hold`).
         case held
-        /// It is on its way back.
-        case returning
-    }
-
-    /// What the mouse buttons are doing.
-    struct Buttons {
-        /// Whether any is down, one of Claude's included.
-        var anyIsDown: () -> Bool
-        /// Whether the user is holding one down.
-        var userHoldsOne: () -> Bool
-        /// Whether the user pressed one so little ago that it may be the first of a double-click.
-        var userJustPressedOne: () -> Bool
+        /// The action is over, and it stays where that left it for a moment more.
+        case lingering
+        /// The user has pressed a button meanwhile: it goes back once they let go.
+        case waiting
+        /// It has been put back, and is looked at again to see that it stays there.
+        case landing
     }
 
     /// Where the pointer is now, in global points; nil if macOS doesn't say.
     private let location: () -> CGPoint?
     /// Puts it somewhere without an event.
     private let warp: (CGPoint) -> Void
-    private let buttons: Buttons
+    /// What the user does with the buttons and the wheel meanwhile.
+    private let mouse: UsersMouse
     /// Where the displays are, in global points.
     private let displays: () -> [CGRect]
     let cloak: PointerCloak
@@ -58,28 +59,45 @@ final class PointerLending {
     private var loan: PointerLoan?
     /// Goes up with every stage, so that one that has been overtaken leaves things alone.
     private var serial = 0
+    /// Looks at the pointer all along while it is away.
+    private var looking: Task<Void, Never>?
+    /// The loan before, for a moment: an event of it may have been held up, and get through only now.
+    private var former: PointerLoan?
     /// Where it was put back last, and where macOS had it then, which may round the place. As
     /// long as nobody has moved it from there, it goes back to that very place after the next
     /// action too, and doesn't creep away over many of them.
     private var lastReturn: (place: CGPoint, seen: CGPoint)?
 
-    init(location: @escaping () -> CGPoint?, warp: @escaping (CGPoint) -> Void, buttons: Buttons,
+    /// The pointer put somewhere to rest, by the action or the list that is going on.
+    private struct Rest {
+        let pointer: PointerRest
+        /// How often the user had pressed a button, and scrolled, by then.
+        let presses: Int
+        let scrolls: Int
+        /// The user has used the mouse since.
+        var isDisturbed = false
+    }
+    private var rest: Rest?
+
+    init(location: @escaping () -> CGPoint?, warp: @escaping (CGPoint) -> Void, mouse: UsersMouse,
          displays: @escaping () -> [CGRect], cloak: PointerCloak) {
         self.location = location
         self.warp = warp
-        self.buttons = buttons
+        self.mouse = mouse
         self.displays = displays
         self.cloak = cloak
     }
+
+    private static func now() -> Double { ProcessInfo.processInfo.systemUptime }
 
     /// Whether Claude has the pointer, or it isn't quite back yet.
     var isOut: Bool { stage != .home }
     /// Whether it rests where Claude moved it.
     var isHeld: Bool { stage == .held }
-    /// Whether it can be borrowed right now. One that rests somewhere can: the next action goes on from there.
-    var isFree: Bool { (stage == .home || stage == .held) && !userIsClicking }
-    /// Whether the user is in the middle of a click, a double-click or a drag of their own.
-    private var userIsClicking: Bool { buttons.userHoldsOne() || buttons.userJustPressedOne() }
+    /// Whether it can be borrowed right now: not in the middle of a click, a double-click or a drag
+    /// of the user's own. Nothing else holds the next action up: it goes on from where the one
+    /// before left the pointer, if that hasn't gone home yet, and doesn't wait for it to land there.
+    var isFree: Bool { stage != .out && stage != .waiting && !mouse.isClicking }
 
     // MARK: Borrowing
 
@@ -90,12 +108,12 @@ final class PointerLending {
         case notFree
     }
 
-    /// Waits until the pointer can be borrowed: it is back from the action before, and the user
-    /// isn't clicking or dragging. Not any longer than `deadline`, or once `shouldAbort` says so.
+    /// Waits until the pointer can be borrowed: the action before is over, and the user isn't
+    /// clicking or dragging. Not any longer than `deadline`, or once `shouldAbort` says so.
     func waitUntilFree(by deadline: Date, shouldAbort: () -> Bool) async -> Waited {
         var userPressed = false
         while !isFree {
-            if userIsClicking { userPressed = true }
+            if mouse.isClicking || stage == .waiting { userPressed = true }
             if shouldAbort() || Task.isCancelled || Date() >= deadline { return .notFree }
             await snooze(Self.lookInterval)
         }
@@ -106,38 +124,86 @@ final class PointerLending {
     /// Then whoever has it says `giveBack` once their action is over, whatever came of it.
     func borrow() -> Bool {
         guard isFree else { return false }
-        // From where it rests, the next action goes on: its home is still where the user had it.
-        if stage != .held {
-            loan = location().map { now in
-                if let lastReturn, PointerLoan.distance(lastReturn.seen, now) < 0.01 { return PointerLoan(home: lastReturn.place) }
-                return PointerLoan(home: now)
-            }
+        switch stage {
+        case .home: loan = newLoan(after: former)
+        case .landing: loan = newLoan(after: loan)
+        // Where the action before left it, the next one goes on: its home is still where the user had it.
+        case .out, .held, .lingering, .waiting: break
         }
+        former = nil
+        rest = nil
         enter(.out)
         cloak.hide()
+        keepLooking()
         return true
+    }
+
+    /// `before`: the last loan, if that is over only since a moment ago.
+    private func newLoan(after before: PointerLoan?) -> PointerLoan? {
+        guard let now = location() else { return nil }
+        let time = Self.now()
+        var before = before
+        let home: CGPoint
+        if let place = before?.placeBeforeLateEvent(now: now, time: time) {
+            home = place    // carried off by an event of the action before, just now: the user doesn't have it there
+        } else if let place = before?.returned, PointerLoan.distance(place, now) <= PointerLoan.tolerance {
+            home = place
+        } else if let lastReturn, PointerLoan.distance(lastReturn.seen, now) < 0.01 {
+            home = lastReturn.place
+        } else {
+            home = now
+        }
+        return PointerLoan(home: home, now: now, time: time, after: before)
+    }
+
+    /// Looks at the pointer and the buttons every few milliseconds until it is back. So each event of
+    /// Claude's is seen to get through, and whatever the user moves the mouse before the next one is
+    /// taken in before that takes it back.
+    private func keepLooking() {
+        guard looking == nil else { return }
+        looking = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                self.look()
+                await snooze(self.stage == .held ? PointerRest.lookInterval : Self.lookInterval)
+            }
+        }
+    }
+
+    private func look() {
+        mouse.look()
+        if let now = location() { loan?.look(at: now, time: Self.now()) }
     }
 
     /// An event of Claude's is about to put the pointer at `point`.
     func willPut(at point: CGPoint) {
         guard stage == .out else { return }
-        if let now = location() { loan?.willPut(at: point, from: now) }
-        cloak.hide()    // the action goes on: it stays hidden a little longer
+        if let now = location() { loan?.willPut(at: point, from: now, time: Self.now()) }
+        goOn()
     }
+
+    /// The action goes on: the pointer stays hidden a little longer. For an event of Claude's that
+    /// leaves the pointer where it is, such as a turn of the wheel.
+    func goOn() {
+        if stage == .out { cloak.hide() }
+    }
+
+    // MARK: Resting somewhere
 
     /// Keeps the pointer where Claude has just moved it, for a menu or a tip that shows only while
     /// it rests there. The next action goes on from there; `endHold` gives it back. So does the
-    /// user, the moment they move the mouse or press a button: their hand always wins. `stopped`
-    /// and `longestHold` end it as well.
+    /// user, the moment they move the mouse, press a button or scroll: their hand always wins.
+    /// `stopped` and `longestHold` end it as well. `stopped` is asked for as long as it rests, long
+    /// after the action that moved it there may be over.
     func hold(at point: CGPoint, stopped: @escaping () -> Bool) {
         guard stage == .out else { return }
         enter(.held)
+        rest = Rest(pointer: PointerRest(at: point), presses: mouse.presses.count, scrolls: mouse.scrolls)
         let current = serial
-        let rest = PointerRest(at: point)
-        let deadline = Date().addingTimeInterval(longestHold)
+        let end = Self.now() + longestHold
         Task { @MainActor [weak self] in
             while let self, self.isStill(.held, current) {
-                guard let now = self.location(), !rest.hasLeft(at: now), !self.userIsClicking, !stopped(), Date() < deadline else {
+                guard self.location() != nil, !self.restWasDisturbed(), !stopped(), Self.now() < end else {
                     self.giveBack(after: 0)
                     return
                 }
@@ -147,19 +213,44 @@ final class PointerLending {
         }
     }
 
-    /// Gives back a pointer that rests somewhere. Does nothing otherwise.
+    /// Whether the user has used the mouse since Claude put the pointer somewhere to rest: moved it,
+    /// pressed a button or scrolled. What showed while it rested there, such as a menu, may have
+    /// closed then. Also after the pointer has gone back by itself: whatever showed doesn't hear of
+    /// that, but it does once the user moves it from there. False if the action or the list that is
+    /// going on hasn't had the pointer rest anywhere.
+    func restWasDisturbed() -> Bool {
+        guard let rest else { return false }
+        if rest.isDisturbed { return true }
+        var isDisturbed = mouse.presses.count != rest.presses || mouse.scrolls != rest.scrolls || mouse.holdsButton
+        switch stage {
+        case .held:
+            look()
+            // Held up on its way, Claude's move may not have got there yet: that is not the user's doing.
+            if let now = location(), loan?.isWaitingForEvent != true, rest.pointer.hasLeft(at: now) { isDisturbed = true }
+        case .home:
+            if let now = location(), lastReturn.map({ PointerLoan.distance($0.seen, now) > PointerLoan.tolerance }) ?? true { isDisturbed = true }
+        case .out, .lingering, .waiting, .landing:
+            break    // on its way: told once it is back
+        }
+        self.rest?.isDisturbed = isDisturbed
+        return isDisturbed
+    }
+
+    /// Gives back a pointer that rests somewhere: the action or the list that put it there is over,
+    /// or goes on with something that doesn't need it there. Does nothing otherwise.
     func endHold() {
         if stage == .held { giveBack(after: 0) }
+        rest = nil
     }
 
     // MARK: Giving back
 
-    /// The action is over: after `rest` seconds, the pointer goes back. That isn't waited for
-    /// here; the next action does (`waitUntilFree`). Does nothing if it is back, or on its way.
+    /// The action is over: after `rest` seconds, the pointer goes back. Nobody waits for that, not
+    /// even the next action. Does nothing if it is back, or on its way.
     func giveBack(after rest: Double = PointerLoan.restAfterAction) {
         guard stage == .out || stage == .held else { return }
         let wasHeld = stage == .held
-        enter(.returning)
+        enter(.lingering)
         if wasHeld { onHoldEnded() }
         // Never moved after all, as when the action was stopped before it began.
         guard loan?.wasPut == true else { return finish(at: nil) }
@@ -170,69 +261,102 @@ final class PointerLending {
         }
     }
 
-    private func bringBack(_ current: Int) async {
-        // Claude's last event takes a moment to get through. Then its button is up, and the
-        // pointer where the event put it.
+    private func bringBack(_ lingering: Int) async {
+        // Claude's last event takes a moment to get through. Then its button has been down, and is up
+        // again, and the pointer is where the event put it.
         for _ in 0..<20 {
-            guard isStill(.returning, current) else { return }
-            guard let now = location() else { return finish(at: nil) }
-            if !buttons.anyIsDown(), loan?.isWaitingForEvent(at: now) != true { break }
+            guard isStill(.lingering, lingering) else { return }
+            look()
+            if mouse.holdsButton || (!mouse.claudesPressIsUnderWay && loan?.isWaitingForEvent != true) { break }
             await snooze(Self.lookInterval)
         }
-        guard isStill(.returning, current) else { return }
+        guard isStill(.lingering, lingering) else { return }
 
         // The user has pressed a button of their own meanwhile. The pointer is never pulled from
         // under their hand: it shows again, and goes back once they have let go. If they have
         // dragged something by then, it stays where they dragged it.
-        if buttons.userHoldsOne() {
+        if mouse.holdsButton {
+            enter(.waiting)
+            let waiting = serial
             cloak.show()
             let pressedAt = location()
             let deadline = Date().addingTimeInterval(longestWait)
-            while buttons.userHoldsOne(), Date() < deadline {
+            while mouse.holdsButton, Date() < deadline {
                 await snooze(Self.lookInterval)
-                guard isStill(.returning, current) else { return }
+                guard isStill(.waiting, waiting) else { return }
             }
-            guard !buttons.userHoldsOne(), let pressedAt, let now = location(),
+            guard !mouse.holdsButton, let pressedAt, let now = location(),
                   PointerLoan.distance(pressedAt, now) <= 2 * PointerLoan.tolerance else { return finish(at: nil) }
         }
 
-        guard let now = location(), let place = loan?.returnPlace(from: now, displays: displays()) else { return finish(at: nil) }
+        guard let now = location(), let place = loan?.returnPlace(from: now, time: Self.now(), displays: displays()) else {
+            return finish(at: nil)
+        }
         if PointerLoan.distance(now, place) > PointerLoan.tolerance { warp(place) }
+        enter(.landing)
+        let landing = serial
         var repeats = 0
-        var look = 0
-        while look < Self.looksAfterwards.count {
-            await snooze(Self.looksAfterwards[look])
-            guard isStill(.returning, current) else { return }
-            if repeats < Self.mostRepeats, let now = location(), loan?.wasCarriedOff(to: now) == true {
-                warp(place)
+        var looks = 0
+        while looks < Self.looksAfterwards.count {
+            await snooze(Self.looksAfterwards[looks])
+            guard isStill(.landing, landing) else { return }
+            if repeats < Self.mostRepeats, makeGoodLateEvent(of: &loan) {
                 repeats += 1
-                look = 0
+                looks = 0
             } else {
                 cloak.show()
-                look += 1
+                looks += 1
             }
         }
         finish(at: place)
+    }
+
+    /// Should an event of a loan that is over have been held up, and have carried the pointer off once
+    /// more, puts it back. True if one has, even if the pointer can't be put back just now.
+    private func makeGoodLateEvent(of loan: inout PointerLoan?) -> Bool {
+        guard let now = location(), let place = loan?.placeBeforeLateEvent(now: now, time: Self.now()) else { return false }
+        // Never from under a button that is down. If it is Claude's, held up as well, it is up in a moment.
+        if !mouse.look() { warp(PointerLoan.kept(place, on: displays())) }
+        return true
+    }
+
+    /// Goes on looking for an event of Claude's that was held up for longer, now that the pointer is
+    /// the user's again. Nothing waits for this, and the next action ends it.
+    private func watchForLateEvents() {
+        let current = serial
+        let end = Self.now() + Self.lateEventsCome
+        Task { @MainActor [weak self] in
+            while Self.now() < end {
+                await snooze(Self.lateLookInterval)
+                guard let self, self.isStill(.home, current) else { return }
+                _ = self.makeGoodLateEvent(of: &self.former)
+            }
+            if let self, self.isStill(.home, current) { self.former = nil }
+        }
     }
 
     /// Gives it back this instant, whatever is going on. For when the app quits.
     func giveBackNow() {
         guard isOut else { return cloak.show() }
         var place: CGPoint?
-        if loan?.wasPut == true, let now = location() {
-            place = loan?.returnPlace(from: now, displays: displays())
+        if loan?.wasPut == true, !mouse.holdsButton, let now = location() {
+            place = loan?.returnPlace(from: now, time: Self.now(), displays: displays())
             if let place, PointerLoan.distance(now, place) > PointerLoan.tolerance { warp(place) }
         }
         finish(at: place)
     }
 
-    /// The pointer is the user's again.
+    /// The pointer is the user's again. `place`: where it was put back, unless they have it somewhere of their own.
     private func finish(at place: CGPoint?) {
         enter(.home)
+        looking?.cancel()
+        looking = nil
+        former = place == nil ? nil : loan
         loan = nil
         lastReturn = nil
         if let place, let now = location(), PointerLoan.distance(place, now) <= PointerLoan.tolerance { lastReturn = (place, now) }
         cloak.show()
+        if former != nil { watchForLateEvents() }
     }
 
     private func enter(_ next: Stage) {

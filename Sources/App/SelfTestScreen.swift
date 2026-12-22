@@ -264,6 +264,7 @@ extension SelfTest {
         var keys: [CGEvent] = []
         var change: (after: Int, what: () -> Void)?
         let recorder = input.recorder
+        let formerFocus = router.keyboardFocus
         router.keyboardFocus = { focus }
         input.recorder = { event in
             guard event.type == .keyDown else { return }
@@ -275,7 +276,7 @@ extension SelfTest {
         }
         defer {
             input.recorder = recorder
-            router.keyboardFocus = { KeyboardFocus.current() }
+            router.keyboardFocus = formerFocus
         }
         func type(_ text: String, enter: Bool = false, after count: Int, _ what: @escaping () -> Void) async -> ToolReply {
             focus = KeyboardFocus(app: 100, clicks: 7)
@@ -290,12 +291,15 @@ extension SelfTest {
                 && reply.text.hasPrefix("Typing ended after 25 of 440 characters: another app came to the front"), otherwise: "\(keys.count) keys; \(reply.text)")
         reply = await type(text, after: 30) { focus.clicks += 1 }
         check("nor into another field the user clicks", keys.count == 30 && reply.text.hasPrefix("Typing ended after 30 of 440"), otherwise: reply.text)
-        let wasUnderBar = router.isUnderBar
-        let pointer = input.pointerLocation()
-        router.isUnderBar = { hypot($0.x - pointer.x, $0.y - pointer.y) < 400 }
-        reply = await type(text, after: 30) { focus.clicks += 1 }
-        router.isUnderBar = wasUnderBar
+        // As the app itself counts the user's clicks.
+        router.keyboardFocus = formerFocus
+        reply = await type(text, after: 30) { input.mouse.pressed(.chat) }
         check("a click on the bar does not disturb it", keys.count == 440 && reply.text.hasPrefix("Typed the text."), otherwise: "\(keys.count) keys; \(reply.text)")
+        for (place, target) in [("in another app", MousePresses.Target.elsewhere(window: 7)), ("on another of Wingsuit's windows", .wingsuit)] {
+            reply = await type(text, after: 30) { input.mouse.pressed(target) }
+            check("a click \(place) ends it", keys.count == 30 && reply.text.hasPrefix("Typing ended after 30 of 440"), otherwise: "\(keys.count) keys; \(reply.text)")
+        }
+        router.keyboardFocus = { focus }
         reply = await type("ls", enter: true, after: 2) { focus.app = 200 }
         check("Return is not pressed in another app either", keys.count == 2 && reply.text.hasPrefix("The text was typed, but Return was not pressed"),
               otherwise: "\(keys.count) keys; \(reply.text)")

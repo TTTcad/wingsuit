@@ -14,17 +14,14 @@ struct InputError: Error, CustomStringConvertible {
 struct KeyboardFocus: Equatable {
     /// The process id of the app in front.
     var app: pid_t?
-    /// How often a mouse button has gone down since the Mac was started.
+    /// How often the user has pressed a mouse button by their own hand, other than on the chat, which
+    /// never takes the keyboard while Claude works (`MousePresses.countOffChat`). Claude's own clicks
+    /// never count. macOS has a count of its own, but that takes them for the user's, half a second late.
     var clicks: UInt32
 
     @MainActor
-    static func current() -> KeyboardFocus {
-        guard !SafeMode.isOn else { return KeyboardFocus(app: nil, clicks: 0) }
-        let buttons: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        return KeyboardFocus(
-            app: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-            clicks: buttons.reduce(0) { $0 &+ CGEventSource.counterForEventType(.hidSystemState, eventType: $1) }
-        )
+    static func current(clicks: UInt32) -> KeyboardFocus {
+        KeyboardFocus(app: SafeMode.isOn ? nil : NSWorkspace.shared.frontmostApplication?.processIdentifier, clicks: clicks)
     }
 }
 
@@ -45,20 +42,17 @@ final class InputController {
     }()
     private let inputSources = InputSourceGuard()
 
+    /// What the user does with the mouse while Claude works.
+    private(set) lazy var mouse = UsersMouse(aButtonIsDown: { [weak self] in
+        guard SafeMode.isOn else { return Self.aButtonIsDown }
+        return self.map { $0.userHoldsButtonForTesting || $0.buttonDown != nil } ?? false
+    })
+
     /// The user's pointer, which every click, drag, scroll and pointer move borrows: `ToolRouter.usingPointer`.
-    private(set) lazy var lending: PointerLending = {
-        let isSafe = SafeMode.isOn
-        let buttons = isSafe
-            ? PointerLending.Buttons(anyIsDown: { [weak self] in self?.userHoldsButtonForTesting == true },
-                                     userHoldsOne: { [weak self] in self?.userHoldsButtonForTesting == true },
-                                     userJustPressedOne: { [weak self] in self?.userJustPressedForTesting == true })
-            : PointerLending.Buttons(anyIsDown: { Self.aButtonIsDown },
-                                     userHoldsOne: { [weak self] in Self.aButtonIsDown && self?.sinceUsersPress != nil },
-                                     userJustPressedOne: { [weak self] in (self?.sinceUsersPress ?? .infinity) < Self.usersDoubleClick })
-        return PointerLending(location: { [weak self] in self?.pointerIfKnown() }, warp: { [weak self] in self?.warpPointer(to: $0) },
-                              buttons: buttons, displays: { Displays.all().map(Displays.bounds) },
-                              cloak: PointerCloak(calls: isSafe ? .pretend : .system))
-    }()
+    private(set) lazy var lending = PointerLending(
+        location: { [weak self] in self?.pointerIfKnown() }, warp: { [weak self] in self?.warpPointer(to: $0) },
+        mouse: mouse, displays: { Displays.all().map(Displays.bounds) },
+        cloak: PointerCloak(calls: SafeMode.isOn ? .pretend : .system))
 
     /// In the self-test's safe mode nothing is sent. A test can look at what would have been.
     var recorder: ((CGEvent) -> Void)?
@@ -66,10 +60,9 @@ final class InputController {
     /// first borrows the pointer, it stands in for the real one, which safe mode never moves: it
     /// follows Claude's moves, and goes back, as that would.
     var pointerForTesting: CGPoint?
-    /// In safe mode, whether the user is pressing a mouse button, and whether they have only just
-    /// done so. The real ones are never looked at.
+    /// In safe mode, whether the user is holding a mouse button down. The real ones are never looked
+    /// at. What they press is handed to `mouse`, as macOS would.
     var userHoldsButtonForTesting = false
-    var userJustPressedForTesting = false
     /// In safe mode, each place the pointer was put back to without an event, in order.
     private(set) var warpsForTesting: [CGPoint] = []
 
@@ -81,8 +74,6 @@ final class InputController {
     private var keysDown: [UInt16] = []
     private var buttonDown: MouseButton?
     private var buttonPlace = CGPoint.zero
-    /// When Claude last pressed a button, by the time since the Mac was started.
-    private var lastPressAt = -Double.infinity
 
     /// Lets go of everything, and gives the user their pointer back. For when the app quits in the
     /// middle of a click, a drag or a shortcut: the Mac would think that the key is still down.
@@ -103,7 +94,11 @@ final class InputController {
     private func post(_ event: CGEvent?) {
         guard let event else { return }
         keepTrack(of: event)
-        if Self.movesPointer.contains(event.type) { lending.willPut(at: event.location) }
+        if Self.movesPointer.contains(event.type) {
+            lending.willPut(at: event.location)
+        } else if event.type == .scrollWheel {
+            lending.goOn()
+        }
         event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
         if SafeMode.isOn {
             if pointerForTesting != nil, Self.movesPointer.contains(event.type) { pointerForTesting = event.location }
@@ -114,6 +109,7 @@ final class InputController {
     }
 
     private func keepTrack(of event: CGEvent) {
+        let hadOneDown = buttonDown != nil
         switch event.type {
         case .leftMouseDown: buttonDown = .left
         case .rightMouseDown: buttonDown = .right
@@ -122,10 +118,10 @@ final class InputController {
         default: break
         }
         if buttonDown != nil, Self.movesPointer.contains(event.type) { buttonPlace = event.location }
-        if Self.presses.contains(event.type) { lastPressAt = ProcessInfo.processInfo.systemUptime }
+        // So that a button that is down is known for Claude's, and not taken for the user's.
+        if !hadOneDown, buttonDown != nil { mouse.claudePressed() }
+        if hadOneDown, buttonDown == nil { mouse.claudeLetGo() }
     }
-
-    private static let presses: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
 
     private static func events(for button: MouseButton) -> (down: CGEventType, up: CGEventType, button: CGMouseButton) {
         switch button {
@@ -192,23 +188,11 @@ final class InputController {
         CGAssociateMouseAndMouseCursorPosition(1)
     }
 
-    /// Whether any mouse button is down, whoever pressed it.
+    /// Whether any mouse button is down, whoever pressed it: `MousePresses` tells whose it is.
     private static var aButtonIsDown: Bool {
         (0..<8).contains { number in
             CGMouseButton(rawValue: number).map { CGEventSource.buttonState(.hidSystemState, button: $0) } ?? false
         }
-    }
-
-    /// The second click of a double-click of the user's comes within about this many seconds of the first.
-    static let usersDoubleClick = 0.25
-
-    /// How many seconds ago the user pressed a mouse button, unless Claude has pressed one since.
-    /// macOS counts Claude's own presses too: only one that came clearly after the last of those
-    /// is the user's.
-    private var sinceUsersPress: Double? {
-        let sincePress = Self.presses.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
-        let sinceClaudes = ProcessInfo.processInfo.systemUptime - lastPressAt
-        return sincePress < sinceClaudes - 0.03 ? sincePress : nil
     }
 
     /// How long the pointer rests on its target before a button goes down or the

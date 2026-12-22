@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 // Claude's own cursor, and the user's pointer, which Claude borrows for each action and gives
 // back. All in safe mode: a stand-in takes the place of the real pointer, which is never moved
@@ -21,6 +22,22 @@ private func near(_ a: CGPoint?, _ b: CGPoint, within reach: CGFloat = 0.6) -> B
     guard let a else { return false }
     return hypot(a.x - b.x, a.y - b.y) <= reach
 }
+
+/// Apps and windows the test pretends are there.
+@MainActor
+private func pretend(appAt app: @escaping (CGPoint) -> AppIdentity? = { _ in nil }, windows: @escaping () -> [WindowFacts] = { [] }) -> AppLookup {
+    AppLookup(appAtPoint: app, frontmostApp: { nil }, namesOf: { _ in [] }, appForURL: { _ in nil }, isInstalled: { _ in false },
+              name: { _ in nil }, icon: { _ in nil }, runningApps: { [] }, anyRunning: { _ in false }, chooseApp: { done in done(nil) },
+              windowsInFront: windows)
+}
+
+private func window(_ number: UInt32, _ frame: CGRect) -> WindowFacts {
+    WindowFacts(windowID: number, bundleID: nil, appName: "", processID: 4100, frame: frame, layer: 0)
+}
+
+/// The window the user works in, a small one around the pointer, and the one behind it that Claude works in.
+private let usersWindow: UInt32 = 9
+private let claudesWindow: UInt32 = 7
 
 /// A router of its own, with a stand-in for the user's pointer, and everything it would send written down.
 @MainActor
@@ -69,7 +86,6 @@ private final class CursorRig {
         focus = KeyboardFocus(app: 100, clicks: 7)
         answer = { _ in .allowed }
         input.userHoldsButtonForTesting = false
-        input.userJustPressedForTesting = false
         for _ in 0..<300 where lending.isOut { await snooze(0.01) }
         input.pointerForTesting = home
         router.beginTurn(mode: mode, ask: ask)
@@ -93,6 +109,22 @@ private final class CursorRig {
     func nudge(_ dx: CGFloat, _ dy: CGFloat) {
         guard let pointer else { return }
         input.pointerForTesting = CGPoint(x: pointer.x + dx, y: pointer.y + dy)
+    }
+
+    /// The windows on the screen, front to back.
+    var windows: [WindowFacts] {
+        [window(usersWindow, CGRect(x: home.x - 60, y: home.y - 20, width: 120, height: 60)),
+         window(claudesWindow, CGRect(x: 0, y: 0, width: 4000, height: 3000))]
+    }
+
+    /// The user presses a mouse button and keeps it down: macOS says that one is, and passes the press on.
+    func userPresses(on target: MousePresses.Target = .elsewhere(window: usersWindow)) {
+        input.userHoldsButtonForTesting = true
+        input.mouse.pressed(target)
+    }
+
+    func userLetsGo() {
+        input.userHoldsButtonForTesting = false
     }
 
     /// Where a spot of the latest screenshot is on the screen.
@@ -133,9 +165,14 @@ extension SelfTest {
         }
         await testPointerComesBack(rig)
         await testPointerMovedByTheUser(rig)
+        await testLateEvents(rig)
         await testUserIsPressing(rig)
+        await testUserUsedTheSameWindow(rig)
         await testStoppedAtEachPoint(rig)
         await testPointerThatRests(rig)
+        await testUserTakesARestingPointer(rig)
+        await testHoverUnderTheChat(rig)
+        await testKeysAfterClaudesClick(rig)
         await testQuittingWithThePointer(rig)
         testClockShowsThePointer()
         testCursorPicture()
@@ -192,27 +229,51 @@ extension SelfTest {
         check("and the button goes down straight away, as before", pressed < 0.08, String(format: "after %.3f s", pressed))
         _ = await isBack(rig)
 
-        // It stays a moment for the app that was clicked, longer for one that is to open a menu.
-        for (button, rest) in [("left", PointerLoan.restAfterAction), ("right", PointerLoan.restAfterMenuClick)] {
+        // It stays a moment for the app that was clicked, longer for one that is to open a menu, and
+        // longer after scrolling: a turn of the wheel goes to whatever is under the pointer as it gets through.
+        let rests: [(name: String, tool: String, arguments: JSONValue, last: CGEventType, rest: Double)] = [
+            ("a click", "click", ["x": 300, "y": 200], .leftMouseUp, PointerLoan.restAfterAction),
+            ("a right-click", "click", ["x": 300, "y": 200, "button": "right"], .rightMouseUp, PointerLoan.restAfterMenuClick),
+            ("scrolling", "scroll", ["x": 300, "y": 200, "direction": "down", "amount": 3], .scrollWheel, PointerLoan.restAfterScroll),
+        ]
+        for action in rests {
             await rig.fresh()
-            var letGoAt: Double?
+            var lastAt = 0.0
             var backAt: Double?
             rig.onEvent = { event in
-                guard event.type == .leftMouseUp || event.type == .rightMouseUp else { return }
-                letGoAt = ProcessInfo.processInfo.systemUptime
+                guard event.type == action.last else { return }
+                let isFirst = lastAt == 0
+                lastAt = ProcessInfo.processInfo.systemUptime
+                guard isFirst else { return }
                 Task { @MainActor in
                     while rig.pointer != rig.home, rig.lending.isOut { await snooze(0.002) }
                     backAt = ProcessInfo.processInfo.systemUptime
                 }
             }
-            _ = await rig.call("click", ["x": 300, "y": 200, "button": .string(button)])
+            _ = await rig.call(action.tool, action.arguments)
             _ = await waitUntil(1) { backAt != nil }
-            let away = (backAt ?? 99) - (letGoAt ?? 0)
-            check("after a \(button) click it rests there for about \(Int(rest * 1000)) ms, for the app that handles the click",
-                  away >= rest - 0.005 && away < rest + 0.25, String(format: "%.0f ms", away * 1000))
+            let away = (backAt ?? 99) - lastAt
+            check("after \(action.name) it rests there for about \(Int(action.rest * 1000)) ms", away >= action.rest - 0.005 && away < action.rest + 0.25,
+                  String(format: "%.0f ms", away * 1000))
         }
 
-        // One after another: each waits for the one before, and home stays home.
+        // The next action doesn't wait for that: it takes the pointer on from where it is.
+        await rig.fresh()
+        let warpsBefore = rig.input.warpsForTesting.count, hiddenBefore = rig.lending.cloak.record.hidden
+        let borrowed = rig.input.borrowPointer()
+        rig.input.move(to: rig.place(300, 200))
+        rig.lending.giveBack(after: 0.3)
+        await snooze(0.05)
+        let again = rig.lending.isFree && rig.input.borrowPointer()
+        rig.input.move(to: rig.place(700, 500))
+        rig.lending.giveBack()
+        _ = await isBack(rig)
+        check("an action that follows soon takes it on from there, and it goes home once, after that",
+              borrowed && again && rig.pointer == rig.home && rig.input.warpsForTesting.dropFirst(warpsBefore) == [rig.home]
+                  && rig.lending.cloak.record.hidden == hiddenBefore + 1 && rig.showsPointer,
+              otherwise: "\(borrowed), \(again), \(rig.pointer.map { "\($0)" } ?? "?"), put back \(rig.input.warpsForTesting.count - warpsBefore) times")
+
+        // One after another: home stays home.
         await rig.fresh()
         let reply = await rig.list(.array((0..<6).map { ["action": "click", "x": .int(200 + $0 * 60), "y": 200] }))
         _ = await isBack(rig)
@@ -282,40 +343,115 @@ extension SelfTest {
               otherwise: "\(rig.pointer.map { "\($0)" } ?? "?")")
     }
 
+    // MARK: Events of Claude's that are held up
+
+    private func testLateEvents(_ rig: CursorRig) async {
+        /// Claude clicks, and the pointer goes back. Gives the call, which goes on until the screen has settled.
+        func clickAndBack() async -> Task<CursorReply, Never> {
+            await rig.fresh()
+            let clicking = Task { @MainActor in await rig.call("click", ["x": 300, "y": 200]) }
+            _ = await waitUntil(1) { rig.count(.leftMouseUp) == 1 && !rig.lending.isOut }
+            return clicking
+        }
+        var wrong: [String] = []
+        for (late, dx, dy) in [(0.12, 0.0, 0.0), (0.25, 0, 0), (0.2, 40, -30)] {
+            let clicking = await clickAndBack()
+            await snooze(late - 0.05)
+            rig.nudge(dx, dy)
+            await snooze(0.05)
+            let theirs = CGPoint(x: rig.home.x + dx, y: rig.home.y + dy)
+            rig.input.pointerForTesting = rig.place(300, 200)    // the click gets through only now
+            let isBack = await waitUntil(0.1) { near(rig.pointer, theirs, within: 0.01) }
+            if !isBack || !rig.showsPointer { wrong.append("\(late) s, moved by \(dx), \(dy): \(rig.pointer.map { "\($0)" } ?? "?")") }
+            _ = await clicking.value
+        }
+        check("an event of Claude's that was held up carries the pointer off once it is back: it is put right, where the user has it by then",
+              wrong.isEmpty, otherwise: wrong.joined(separator: " | "))
+
+        // A hand that goes to the very same spot is left alone: it slows down before it is there.
+        var clicking = await clickAndBack()
+        let spot = rig.place(300, 200)
+        for far in [160.0, 90, 50, 28, 15, 13, 11, 9, 7, 5, 4, 3, 2, 1, 0] {
+            rig.input.pointerForTesting = CGPoint(x: spot.x + far, y: spot.y + far / 2)
+            await snooze(0.012)
+        }
+        await snooze(0.1)
+        check("but not when the user goes to the spot Claude clicked themselves", near(rig.pointer, spot, within: 0.01),
+              otherwise: "\(rig.pointer.map { "\($0)" } ?? "?")")
+        _ = await clicking.value
+
+        // The next action comes just as that happens: it doesn't take Claude's own spot for the user's.
+        clicking = await clickAndBack()
+        await snooze(0.1)
+        rig.input.pointerForTesting = rig.place(300, 200)
+        let borrowed = rig.input.borrowPointer()
+        rig.input.move(to: rig.place(700, 500))
+        rig.lending.giveBack()
+        _ = await isBack(rig)
+        check("and the next action knows where the user had it", borrowed && rig.pointer == rig.home && rig.showsPointer,
+              otherwise: "\(borrowed), \(rig.pointer.map { "\($0)" } ?? "?")")
+        _ = await clicking.value
+    }
+
     // MARK: The user is pressing a button
 
     private func testUserIsPressing(_ rig: CursorRig) async {
         let usualWait = rig.lending.longestWait
+        AppLookup.override = pretend(windows: { rig.windows })
         defer {
             rig.lending.longestWait = usualWait
             AppLookup.override = nil
         }
         // A short press: Claude's click waits for it.
         await rig.fresh()
-        rig.input.userHoldsButtonForTesting = true
+        rig.userPresses()
         let clicking = Task { @MainActor in await rig.call("click", ["x": 300, "y": 200]) }
         await snooze(0.35)
         let untouched = rig.events.isEmpty && rig.pointer == rig.home && !rig.lending.cloak.isHidden && !rig.cursor.isOnScreen
-        rig.input.userHoldsButtonForTesting = false
+        rig.userLetsGo()
         var reply = await clicking.value
         check("while the user holds a mouse button down, nothing is clicked, and the pointer is left alone", untouched)
         check("once they let go, it is", !reply.isError && rig.count(.leftMouseDown) == 1 && reply.text.hasPrefix("Clicked."), otherwise: reply.text)
 
-        // So does it between the two clicks of a double-click of theirs.
+        // However soon after a click of Claude's own they press it. macOS 27 says when the last press was,
+        // and how many there were, only every half second: that must never be what this goes by.
+        var taken: [String] = []
+        for step in 0..<10 {
+            await rig.fresh()
+            _ = rig.input.borrowPointer()
+            await rig.input.click(at: rig.place(300, 200), button: .left, count: 1, flags: [])
+            rig.lending.giveBack()
+            _ = await isBack(rig)
+            await snooze(Double(step) * 0.055)
+            rig.userPresses()
+            await snooze(0.02)
+            if rig.lending.isFree || rig.input.borrowPointer() {
+                taken.append("\(Int(Double(step) * 55)) ms")
+                rig.lending.giveBack()
+            }
+            rig.userLetsGo()
+        }
+        check("Claude never takes the pointer in the middle of a drag, whenever that began after a click of Claude's", taken.isEmpty,
+              otherwise: taken.joined(separator: ", "))
+
+        // Nor between the two clicks of a double-click of theirs.
         await rig.fresh()
-        rig.input.userJustPressedForTesting = true
-        let between = Task { @MainActor in await rig.call("click", ["x": 300, "y": 200]) }
-        await snooze(0.2)
-        let leftAlone = rig.events.isEmpty && rig.pointer == rig.home && !rig.lending.cloak.isHidden
-        rig.input.userJustPressedForTesting = false
-        reply = await between.value
-        check("nor does Claude come between the two clicks of a double-click of the user's", leftAlone && reply.text.hasPrefix("Clicked."), otherwise: reply.text)
+        rig.userPresses()
+        await snooze(0.05)
+        rig.userLetsGo()
+        let between = !rig.lending.isFree
+        let afterwards = await waitUntil(MousePresses.doubleClick) { rig.lending.isFree }
+        check("nor does Claude come between the two clicks of a double-click of the user's", between && afterwards)
+        rig.userPresses(on: .chat)
+        await snooze(0.05)
+        rig.userLetsGo()
+        check("but a click on Allow holds nothing up", rig.lending.isFree)
 
         // A long one: Claude is told, with a picture, and nothing is done.
         rig.lending.longestWait = 0.4
         for (name, asList) in [("an action", false), ("a list", true)] {
             await rig.fresh()
-            rig.input.userHoldsButtonForTesting = true
+            rig.userPresses()
             reply = asList ? await rig.list([["action": "click", "x": 300, "y": 200], ["action": "type_text", "text": "x"]], useID: name)
                 : await rig.call("drag", ["from_x": 200, "from_y": 200, "to_x": 600, "to_y": 400], useID: name)
             let lead = asList ? "Did 0 of 2. Then: " : ""
@@ -327,7 +463,7 @@ extension SelfTest {
 
         // Stop ends the waiting at once.
         await rig.fresh()
-        rig.input.userHoldsButtonForTesting = true
+        rig.userPresses()
         let waiting = Task { @MainActor in await rig.call("click", ["x": 300, "y": 200]) }
         await snooze(0.2)
         let stoppedAt = Date()
@@ -336,43 +472,23 @@ extension SelfTest {
         check("Stop doesn't wait for them", reply.isError && reply.text.contains("was stopped") && rig.events.isEmpty
                 && Date().timeIntervalSince(stoppedAt) < 0.5 && rig.pointer == rig.home && rig.showsPointer, otherwise: reply.text)
 
-        // What they dragged was right where Claude meant to click.
-        var frame = CGRect(x: 0, y: 0, width: 4000, height: 3000)
-        AppLookup.override = AppLookup(
-            appAtPoint: { _ in nil }, frontmostApp: { nil }, namesOf: { _ in [] }, appForURL: { _ in nil }, isInstalled: { _ in false },
-            name: { _ in nil }, icon: { _ in nil }, runningApps: { [] }, anyRunning: { _ in false }, chooseApp: { done in done(nil) },
-            windowsInFront: { [WindowFacts(windowID: 7, bundleID: nil, appName: "", processID: 4100, frame: frame, layer: 0)] })
-        for moves in [true, false] {
-            await rig.fresh()
-            rig.input.userHoldsButtonForTesting = true
-            let held = Task { @MainActor in await rig.call("click", ["x": 300, "y": 200], useID: "moved \(moves)") }
-            await snooze(0.2)
-            if moves { frame.origin.x += 40 }
-            rig.input.userHoldsButtonForTesting = false
-            reply = await held.value
-            if moves {
-                check("a window the user has just dragged isn't clicked where it was: Claude looks again first",
-                      rig.events.isEmpty && !reply.isError && reply.hasPicture && reply.text.hasPrefix(ToolRouter.movedByUserMessage)
-                          && rig.router.didEndEarly("moved true"), otherwise: reply.text)
-            } else {
-                check("one that stayed where it was is", reply.text.hasPrefix("Clicked.") && rig.count(.leftMouseDown) == 1, otherwise: reply.text)
-            }
-        }
-        AppLookup.override = nil
-
-        // They press a button in the moment that Claude has the pointer.
-        for drags in [false, true] {
+        // They press a button in the moment that Claude has the pointer: just as Claude's own comes up,
+        // which is known only because macOS passes the press on, or a moment later.
+        for (when, drags) in [(0.0, false), (0.0, true), (0.03, false)] {
             await rig.fresh()
             var whileHeld: (shows: Bool, place: CGPoint?)?
+            let warps = rig.input.warpsForTesting.count
             rig.onEvent = { event in
                 guard event.type == .leftMouseUp else { return }
-                rig.input.userHoldsButtonForTesting = true
+                if when == 0 { rig.userPresses(on: .elsewhere(window: claudesWindow)) }
                 Task { @MainActor in
+                    await snooze(when)
+                    rig.input.userHoldsButtonForTesting = true
                     await snooze(0.5)
-                    whileHeld = (!rig.lending.cloak.isHidden, rig.pointer)
+                    whileHeld = (!rig.lending.cloak.isHidden && rig.input.warpsForTesting.count == warps, rig.pointer)
                     if drags { rig.nudge(120, 40) }
                     await snooze(0.05)
-                    rig.input.userHoldsButtonForTesting = false
+                    rig.userLetsGo()
                 }
             }
             _ = await rig.call("click", ["x": 300, "y": 200])
@@ -380,10 +496,58 @@ extension SelfTest {
             let spot = rig.place(300, 200)
             let wanted = drags ? CGPoint(x: spot.x + 120, y: spot.y + 40) : rig.home
             check(drags ? "dragged with it, the pointer stays where they dragged it"
-                        : "a button pressed while Claude has the pointer: it shows again, isn't pulled away, and goes back once they let go",
+                        : "a button pressed \(when == 0 ? "just as Claude lets go" : "while Claude has the pointer"): it shows again, isn't pulled away, and goes back once they let go",
                   whileHeld?.shows == true && near(whileHeld?.place, spot) && near(rig.pointer, wanted) && rig.showsPointer,
                   otherwise: "while held \(String(describing: whileHeld)), now at \(rig.pointer.map { "\($0)" } ?? "?")")
         }
+    }
+
+    /// The user clicks or drags something just as Claude is about to act. In another window, that changes
+    /// nothing. Where Claude aims, it may have changed what is there.
+    private func testUserUsedTheSameWindow(_ rig: CursorRig) async {
+        defer { AppLookup.override = nil }
+        let claudes = MousePresses.Target.elsewhere(window: claudesWindow), users = MousePresses.Target.elsewhere(window: usersWindow)
+        /// Holds a button down that was pressed there while Claude is to click. `then` is what they do before they let go.
+        func clickWhile(_ target: MousePresses.Target?, _ id: String, then: () -> Void = {}) async -> CursorReply {
+            await rig.fresh()
+            if let target { rig.userPresses(on: target) } else { rig.input.userHoldsButtonForTesting = true }
+            let clicking = Task { @MainActor in await rig.call("click", ["x": 300, "y": 200], useID: id) }
+            await snooze(0.2)
+            then()
+            rig.userLetsGo()
+            return await clicking.value
+        }
+        func isDone(_ reply: CursorReply) -> Bool { reply.text.hasPrefix("Clicked.") && rig.count(.leftMouseDown) == 1 }
+        func looksAgain(_ reply: CursorReply, _ id: String) -> Bool {
+            rig.events.isEmpty && !reply.isError && reply.hasPicture && reply.text.hasPrefix(ToolRouter.movedByUserMessage) && rig.router.didEndEarly(id)
+        }
+
+        AppLookup.override = pretend(windows: { rig.windows })
+        var reply = await clickWhile(users, "another window")
+        check("a click of the user's in another window changes nothing for Claude", isDone(reply), otherwise: reply.text)
+        reply = await clickWhile(claudes, "same window")
+        check("one in the window Claude aims at does: they may have chosen something else there, so Claude looks again first",
+              looksAgain(reply, "same window"), otherwise: reply.text)
+        reply = await clickWhile(users, "dropped there") { rig.input.pointerForTesting = rig.place(400, 260) }
+        check("so does something they drag there from another window", looksAgain(reply, "dropped there"), otherwise: reply.text)
+        reply = await clickWhile(.chat, "on the chat")
+        check("one on the chat doesn't, nor one on Settings", isDone(reply), otherwise: reply.text)
+        reply = await clickWhile(nil, "unknown")
+        check("a press that nobody saw could have been anywhere", looksAgain(reply, "unknown"), otherwise: reply.text)
+
+        // A click that was over before Claude's turn, but only just.
+        await rig.fresh()
+        rig.userPresses(on: claudes)
+        await snooze(0.05)
+        rig.userLetsGo()
+        reply = await rig.call("click", ["x": 300, "y": 200], useID: "just before")
+        check("a click there the moment before counts as well", looksAgain(reply, "just before"), otherwise: reply.text)
+
+        // What they dragged was right where Claude meant to click.
+        var frame = CGRect(x: 0, y: 0, width: 4000, height: 3000)
+        AppLookup.override = pretend(windows: { [rig.windows[0], window(claudesWindow, frame)] })
+        reply = await clickWhile(users, "moved") { frame.origin.x += 40 }
+        check("a window the user has just dragged isn't clicked where it was", looksAgain(reply, "moved"), otherwise: reply.text)
     }
 
     // MARK: Stopped at each point
@@ -433,8 +597,9 @@ extension SelfTest {
         rig.onLook = {}
         _ = await isBack(rig)
         check("moved somewhere, the pointer stays there until its picture is taken, for a menu or a tip to show",
-              !reply.isError && !atLooks.isEmpty && atLooks.allSatisfy { near($0, spot) } && rig.pointer == rig.home,
-              otherwise: "at the looks: \(atLooks.map { $0.map { "\($0)" } ?? "?" })")
+              !reply.isError && !atLooks.isEmpty && atLooks.allSatisfy { near($0, spot) } && rig.pointer == rig.home
+                  && !reply.text.contains(ToolRouter.hoverDisturbedNote),
+              otherwise: "at the looks: \(atLooks.map { $0.map { "\($0)" } ?? "?" }); \(reply.text)")
 
         // In a list it stays through what comes next, until something else needs the pointer.
         await rig.fresh()
@@ -455,43 +620,51 @@ extension SelfTest {
                   && rig.pointer == rig.home && rig.input.warpsForTesting.count == warps + 1 && rig.showsPointer,
               otherwise: "\(rig.kinds().map(\.rawValue)), put back \(rig.input.warpsForTesting.count - warps) times; \(reply.text)")
 
+        // From one menu into the next.
         await rig.fresh()
-        reply = await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "type_text", "text": "a"]])
-        let typedAt = rig.pointer
+        reply = await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "move_mouse", "x": 560, "y": 330], ["action": "click", "x": 620, "y": 340]])
         _ = await isBack(rig)
-        check("the end of the list gives it back", reply.text.hasPrefix("Did all 2 actions") && rig.pointer == rig.home && rig.showsPointer
-                && (near(typedAt, spot) || typedAt == rig.home), otherwise: "\(rig.pointer.map { "\($0)" } ?? "?"); \(reply.text)")
+        check("so does a list that points at one thing after another", reply.text.hasPrefix("Did all 3 actions") && rig.count(.leftMouseDown) == 1
+                && rig.pointer == rig.home && rig.showsPointer, otherwise: reply.text)
 
-        // The user moves the mouse: it is theirs at once, whatever the list still does.
         await rig.fresh()
-        let resting = Task { @MainActor in
-            await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "wait", "seconds": 1.2], ["action": "click", "x": 540, "y": 360]])
+        reply = await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "press_key", "keys": "down"]])
+        _ = await isBack(rig)
+        check("the end of the list gives it back", reply.text.hasPrefix("Did all 2 actions") && rig.pointer == rig.home && rig.showsPointer,
+              otherwise: "\(rig.pointer.map { "\($0)" } ?? "?"); \(reply.text)")
+
+        // What is typed doesn't need it there, and may take a while.
+        await rig.fresh()
+        let typing = Task { @MainActor in
+            await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "type_text", "text": .string(String(repeating: "word ", count: 40))]])
         }
-        _ = await waitUntil(2) { rig.lending.isHeld }
-        await snooze(0.3)
-        rig.nudge(30, 0)
-        let moved = Date()
-        let theirs = CGPoint(x: rig.home.x + 30, y: rig.home.y)
-        _ = await waitUntil(1) { near(rig.pointer, theirs, within: 0.01) && !rig.lending.cloak.isHidden }
-        let took = Date().timeIntervalSince(moved)
-        check("the moment the user moves the mouse, the pointer is back with them", near(rig.pointer, theirs, within: 0.01) && took < 0.3,
-              String(format: "%.0f ms", took * 1000))
-        reply = await resting.value
-        _ = await isBack(rig)
-        check("and the rest of the list borrows it once more", reply.text.hasPrefix("Did all 3 actions") && rig.count(.leftMouseDown) == 1
-                && near(rig.pointer, theirs, within: 0.01) && rig.showsPointer, otherwise: reply.text)
+        _ = await waitUntil(3) { rig.count(.keyDown) > 0 }
+        let givenBack = await waitUntil(0.1) { !rig.lending.isOut }
+        let stillTyping = rig.count(.keyDown) < 200 && rig.pointer == rig.home
+        reply = await typing.value
+        check("nor is it kept through typing", givenBack && stillTyping && reply.text.hasPrefix("Did all 2 actions"), otherwise: "\(rig.count(.keyDown)) keys; \(reply.text)")
 
-        // Never for longer than it should.
-        await rig.fresh()
+        // Never for longer than it should. The list goes on, as nobody has touched the mouse.
         rig.lending.longestHold = 0.6
-        let long = Task { @MainActor in
-            await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "wait", "seconds": 2]])
+        for touched in [false, true] {
+            await rig.fresh()
+            let long = Task { @MainActor in
+                await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "wait", "seconds": 2], ["action": "click", "x": 540, "y": 360]])
+            }
+            _ = await waitUntil(2) { rig.lending.isHeld }
+            let gaveUp = await waitUntil(0.5) { !rig.lending.isOut }
+            let stillRunning = rig.pointer == rig.home && rig.showsPointer && rig.cursor.isShowing
+            if touched { rig.nudge(30, 0) }
+            reply = await long.value
+            _ = await isBack(rig)
+            if touched {
+                check("unless the user moves the mouse then: what showed may close once they do", gaveUp && stillRunning && rig.count(.leftMouseDown) == 0
+                        && reply.text.contains(ToolRouter.hoverDisturbedMessage), otherwise: reply.text)
+            } else {
+                check("after a while it goes back by itself, and the list goes on", gaveUp && stillRunning && reply.text.hasPrefix("Did all 3 actions")
+                        && rig.count(.leftMouseDown) == 1 && rig.pointer == rig.home, otherwise: "gave up \(gaveUp), \(stillRunning); \(reply.text)")
+            }
         }
-        _ = await waitUntil(2) { rig.lending.isHeld }
-        let gaveUp = await waitUntil(0.5) { !rig.lending.isOut }
-        let stillRunning = rig.pointer == rig.home && rig.showsPointer && rig.cursor.isShowing
-        _ = await long.value
-        check("after a while it goes back by itself, though the list goes on", gaveUp && stillRunning)
         rig.lending.longestHold = usualHold
 
         // Stop while it rests.
@@ -508,13 +681,10 @@ extension SelfTest {
         // An off-limits app comes under the spot at the last moment: the pointer never goes there.
         var looks = 0
         let vault = AppIdentity(bundleID: "test.wingsuit.cursorvault", name: "Zyx Vault")
-        AppLookup.override = AppLookup(
-            appAtPoint: { _ in
-                looks += 1
-                return looks > 1 ? vault : nil
-            },
-            frontmostApp: { nil }, namesOf: { _ in [] }, appForURL: { _ in nil }, isInstalled: { _ in false }, name: { _ in nil },
-            icon: { _ in nil }, runningApps: { [] }, anyRunning: { _ in false }, chooseApp: { done in done(nil) })
+        AppLookup.override = pretend(appAt: { _ in
+            looks += 1
+            return looks > 1 ? vault : nil
+        })
         await rig.fresh()
         rig.router.offLimitsApps = { [vault.bundleID] }
         looks = 0
@@ -523,17 +693,166 @@ extension SelfTest {
         AppLookup.override = nil
         check("refused at the last moment, the pointer is never moved", reply.isError && reply.text == OffLimits.refusal(vault.name)
                 && rig.events.isEmpty && rig.pointer == rig.home && rig.showsPointer && !rig.lending.isOut, otherwise: "\(looks) looks; \(reply.text)")
+        check("and Claude's cursor doesn't stay there for longer than anywhere else", rig.cursor.timeLeft <= CursorGlide.staysFor,
+              otherwise: String(format: "%.1f s more", rig.cursor.timeLeft))
+    }
 
-        // With the pointer back home, a click of the user's own is judged by where they made it, not by where Claude clicked.
+    /// The user uses the mouse while the pointer rests somewhere for Claude. It is theirs at once, and what
+    /// showed there may close: nothing of a list that needed it is clicked blindly.
+    private func testUserTakesARestingPointer(_ rig: CursorRig) async {
+        let hands: [(name: String, does: () -> Void, moves: CGFloat)] = [
+            ("moves the mouse", { rig.nudge(30, 0) }, 30),
+            ("scrolls", { rig.input.mouse.scrolled() }, 0),
+            ("clicks without moving it", {
+                rig.userPresses(on: .elsewhere(window: claudesWindow))
+                Task { @MainActor in
+                    await snooze(0.08)
+                    rig.userLetsGo()
+                }
+            }, 0),
+        ]
+        for hand in hands {
+            await rig.fresh()
+            let theirs = CGPoint(x: rig.home.x + hand.moves, y: rig.home.y)
+            let resting = Task { @MainActor in
+                await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "wait", "seconds": 1.2], ["action": "click", "x": 540, "y": 360],
+                                ["action": "type_text", "text": "x"]], useID: hand.name)
+            }
+            _ = await waitUntil(2) { rig.lending.isHeld }
+            await snooze(0.3)
+            let used = Date()
+            hand.does()
+            let back = await waitUntil(1) { near(rig.pointer, theirs, within: 0.01) && !rig.lending.cloak.isHidden }
+            let took = Date().timeIntervalSince(used)
+            check("the moment the user \(hand.name), the pointer is back with them", back && took < 0.4, String(format: "%.0f ms", took * 1000))
+            let reply = await resting.value
+            _ = await isBack(rig)
+            check("and Claude doesn't click what may have closed: it sees the screen again first",
+                  rig.count(.leftMouseDown) == 0 && rig.count(.keyDown) == 0 && !reply.isError && reply.hasPicture
+                      && reply.text.hasPrefix("Did 2 of 4: 1. Moved the pointer. 2. Waited. Then: \(ToolRouter.hoverDisturbedMessage) The screen now")
+                      && rig.router.didEndEarly(hand.name) && near(rig.pointer, theirs, within: 0.01) && rig.showsPointer,
+                  otherwise: "\(rig.kinds().map(\.rawValue)); \(reply.text)")
+        }
+
+        // By itself, there is nothing to click after it, but Claude hears why nothing may show.
+        for asList in [false, true] {
+            await rig.fresh()
+            let moving = Task { @MainActor in
+                asList ? await rig.list([["action": "wait", "seconds": 0.2], ["action": "move_mouse", "x": 500, "y": 300]])
+                    : await rig.call("move_mouse", ["x": 500, "y": 300])
+            }
+            _ = await waitUntil(2) { rig.lending.isHeld }
+            await snooze(0.1)
+            rig.nudge(0, 25)
+            let reply = await moving.value
+            check(asList ? "so it does at the end of a list" : "moved there by itself, Claude hears that the user took the mouse",
+                  !reply.isError && reply.hasPicture && reply.text.contains("Moved the pointer. \(ToolRouter.hoverDisturbedNote) The screen now"), otherwise: reply.text)
+            _ = await isBack(rig)
+        }
+
+        // Claude's own scrolling, and the rest of a flick the user made before, are no hand on the mouse.
+        let scrolls = rig.input.mouse.scrolls
+        func turn(_ change: (CGEvent) -> Void) {
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: -3, wheel2: 0, wheel3: 0) else { return }
+            change(event)
+            NSEvent(cgEvent: event).map { rig.input.mouse.saw($0, isInWingsuit: false) }
+        }
+        turn { $0.setIntegerValueField(.eventSourceUserData, value: InputController.syntheticEventMarker) }
+        turn { $0.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2) }
+        let unnoticed = rig.input.mouse.scrolls == scrolls
+        turn { _ in }
+        check("only what the user scrolls themselves counts", unnoticed && rig.input.mouse.scrolls == scrolls + 1,
+              otherwise: "\(rig.input.mouse.scrolls - scrolls) of 1")
+    }
+
+    /// Pointed at something under the chat, the chat lets the pointer through only while that action goes on,
+    /// not for as long as the pointer rests there: a click on Stop must always be one.
+    private func testHoverUnderTheChat(_ rig: CursorRig) async {
+        await rig.fresh()
+        let spot = rig.place(500, 300)
+        rig.bar = CGRect(x: spot.x - 40, y: spot.y - 40, width: 80, height: 80)
+        var letsThrough = false
+        rig.router.setBarPassesClicksThrough = { letsThrough = $0 }
+        defer {
+            rig.bar = .null
+            rig.router.setBarPassesClicksThrough = { _ in }
+        }
+        /// Whether the chat takes clicks all along for a while: a hold asks every 25 ms.
+        func takesClicks() async -> Bool {
+            for _ in 0..<12 {
+                if letsThrough { return false }
+                await snooze(0.015)
+            }
+            return !letsThrough
+        }
+        let running = Task { @MainActor in
+            await rig.list([["action": "move_mouse", "x": 500, "y": 300], ["action": "wait", "seconds": 2], ["action": "press_key", "keys": "down"]])
+        }
+        let through = await waitUntil(2) { rig.lending.isHeld && letsThrough }
+        _ = await waitUntil(2) { !letsThrough }    // the menu has had its time to show, and the list waits
+        let whileResting = await takesClicks()
+        let rested = rig.lending.isHeld
+        rig.nudge(40, 0)
+        let onceTaken = await takesClicks()
+        let reply = await running.value
+        let afterwards = await takesClicks()
+        check("a pointer that rests under the chat reaches what is there only until the list goes on", through && whileResting && rested,
+              otherwise: "let through \(through), took clicks \(whileResting), rested \(rested); \(reply.text)")
+        check("and the chat takes clicks once the user has the mouse, and after the list", onceTaken && afterwards, otherwise: "\(onceTaken), \(afterwards)")
+        var whileAsked = false
+        rig.answer = { _ in
+            whileAsked = await takesClicks()
+            return .allowed
+        }
+        _ = await rig.call("request_approval", ["action": "Send it"])
+        check("it takes them while Allow and Don't Allow are up, too", whileAsked)
+    }
+
+    /// Where the keys go after a click of Claude's own. macOS hands that click to Wingsuit's own listeners as well,
+    /// and counts it with the user's, up to half a second late: it must never be taken for one of theirs.
+    private func testKeysAfterClaudesClick(_ rig: CursorRig) async {
+        let formerFocus = rig.router.keyboardFocus
+        // As the app itself counts the user's clicks.
+        rig.router.keyboardFocus = { KeyboardFocus(app: 100, clicks: rig.input.mouse.presses.countOffChat) }
+        defer { rig.router.keyboardFocus = formerFocus }
+        let steps: JSONValue = [["action": "click", "x": 300, "y": 200], ["action": "type_text", "text": "Dear Dana, thank you for your letter.", "press_enter": true]]
+        var wrong: [String] = []
+        for late in [0.0, 0.02, 0.12, 0.25, 0.4, 0.5] {
+            await rig.fresh()
+            rig.onEvent = { event in
+                guard event.type == .leftMouseDown, let copy = event.copy(), let seen = NSEvent(cgEvent: copy) else { return }
+                Task { @MainActor in
+                    await snooze(late)
+                    rig.input.mouse.saw(seen, isInWingsuit: false)
+                }
+            }
+            let reply = await rig.list(steps)
+            if !reply.text.hasPrefix("Did all 2 actions") { wrong.append("\(late) s: \(reply.text.prefix(120))") }
+        }
+        check("a list that clicks a field and types into it is done whole, however late Claude's own click is heard of", wrong.isEmpty,
+              otherwise: wrong.joined(separator: " | "))
+
+        await rig.fresh()
+        rig.onEvent = { event in
+            if event.type == .keyDown, rig.count(.keyDown) == 4 { rig.input.mouse.pressed(.elsewhere(window: nil)) }
+        }
+        var reply = await rig.list(steps)
+        check("a click of the user's own ends it at once", rig.count(.keyDown) == 4 && reply.text.contains("Typing ended after 4 of"),
+              otherwise: "\(rig.count(.keyDown)) keys; \(reply.text)")
+
+        // Judged by what they clicked, not by where Claude clicked or where the pointer is by then.
         await rig.fresh()
         let underBar = rig.place(300, 200)
         rig.bar = CGRect(x: underBar.x - 40, y: underBar.y - 40, width: 80, height: 80)
         rig.onEvent = { event in
-            if event.type == .keyDown, rig.count(.keyDown) == 4 { rig.focus.clicks += 1 }
+            guard event.type == .keyDown, rig.count(.keyDown) == 4 else { return }
+            rig.input.mouse.pressed(.elsewhere(window: nil))
+            rig.input.pointerForTesting = underBar
         }
-        reply = await rig.list([["action": "click", "x": 300, "y": 200], ["action": "type_text", "text": "a long letter"]])
-        check("after a click of Claude's under the bar, keys don't go on once the user clicks somewhere else",
-              rig.count(.keyDown) == 4 && reply.text.contains("Typing ended after 4 of 13 characters"), otherwise: "\(rig.count(.keyDown)) keys; \(reply.text)")
+        reply = await rig.list(steps)
+        check("also when Claude's own click was under the chat, and their pointer is there by now",
+              rig.count(.keyDown) == 4 && reply.text.contains("Typing ended after 4 of"), otherwise: "\(rig.count(.keyDown)) keys; \(reply.text)")
+        rig.bar = .null
     }
 
     // MARK: Quitting, and a hang
@@ -642,17 +961,24 @@ extension SelfTest {
         check("Claude's cursor isn't there until Claude points at something", !cursor.isOnScreen && cursor.view.shownOpacity == 0)
 
         rig.overlay.model.ripples = []
-        var whenPressed: (toArrive: Double, ripples: Int, moves: Bool, showing: Bool)?
+        var whenPressed: (toArrive: Double, moves: Bool, showing: Bool)?
         rig.onEvent = { event in
             guard event.type == .leftMouseDown, whenPressed == nil else { return }
-            whenPressed = (cursor.timeToArrival, rig.overlay.model.ripples.count, cursor.view.runningAnimations.contains("move"), cursor.isShowing)
+            whenPressed = (cursor.timeToArrival, cursor.view.runningAnimations.contains("move"), cursor.isShowing)
+        }
+        // Looked at as it comes: it is gone again before the click has been reported.
+        var firstRing: (pressed: Bool, toArrive: Double)?
+        let watching = rig.overlay.model.$ripples.sink { rings in
+            if firstRing == nil, !rings.isEmpty { firstRing = (whenPressed != nil, cursor.timeToArrival) }
         }
         _ = await rig.call("click", ["x": 300, "y": 200])
+        _ = await waitUntil(0.3) { firstRing != nil }
+        watching.cancel()
         check("it sets out as Claude clicks, and the click doesn't wait for it to get there",
-              whenPressed?.showing == true && whenPressed?.moves == true && (whenPressed?.toArrive ?? 0) > 0 && whenPressed?.ripples == 0,
+              whenPressed?.showing == true && whenPressed?.moves == true && (whenPressed?.toArrive ?? 0) > 0,
               otherwise: "\(String(describing: whenPressed))")
-        let rippled = await waitUntil(0.3) { !rig.overlay.model.ripples.isEmpty }
-        check("the ring spreads once it is there", rippled && cursor.timeToArrival == 0)
+        check("the ring spreads after the click, once the cursor is there, and not before",
+              firstRing?.pressed == true && (firstRing?.toArrive ?? 99) < 0.005, otherwise: "\(String(describing: firstRing))")
         check("it shows in a window that clicks go through", rig.overlay.isShownClickThrough && cursor.view.hitTest(NSPoint(x: 5, y: 5)) == nil)
 
         // The tip of the arrow is right at the spot, also in the corners, worked out through the window itself.
@@ -688,10 +1014,7 @@ extension SelfTest {
 
         // A drag that is taken back.
         let vault = AppIdentity(bundleID: "test.wingsuit.cursorvault", name: "Zyx Vault")
-        AppLookup.override = AppLookup(
-            appAtPoint: { _ in rig.count(.leftMouseDragged) >= 3 ? vault : nil },
-            frontmostApp: { nil }, namesOf: { _ in [] }, appForURL: { _ in nil }, isInstalled: { _ in false }, name: { _ in nil },
-            icon: { _ in nil }, runningApps: { [] }, anyRunning: { _ in false }, chooseApp: { done in done(nil) })
+        AppLookup.override = pretend(appAt: { _ in rig.count(.leftMouseDragged) >= 3 ? vault : nil })
         rig.router.offLimitsApps = { [vault.bundleID] }
         let reply = await rig.call("drag", ["from_x": 200, "from_y": 200, "to_x": 900, "to_y": 600])
         rig.router.offLimitsApps = { [] }
@@ -779,9 +1102,10 @@ extension SelfTest {
         rig.overlay.screenParametersChanged()
         check("and when its display is unplugged", showed && !cursor.isOnScreen && rig.overlay.displayID == CGMainDisplayID())
 
-        // Not used for a while.
+        // Not used for a while. Counted from the click itself: the report of it comes a good while later.
         showed = await show()
-        await snooze(CursorGlide.staysFor - 1)
+        let clickedAt = rig.events.last { $0.event.type == .leftMouseDown }?.at ?? 0
+        await snooze(clickedAt + CursorGlide.staysFor - 1 - ProcessInfo.processInfo.systemUptime)
         let stays = cursor.isShowing
         let left = await waitUntil(1.5) { !cursor.isOnScreen }
         check("it goes by itself once Claude hasn't pointed at anything for about \(Int(CursorGlide.staysFor)) seconds", showed && stays && left,

@@ -44,7 +44,7 @@ final class ToolRouter {
     /// Lets clicks reach whatever lies under the floating bar.
     var setBarPassesClicksThrough: (Bool) -> Void = { _ in }
     /// Where typed text goes at this moment.
-    var keyboardFocus: () -> KeyboardFocus = { KeyboardFocus.current() }
+    var keyboardFocus: () -> KeyboardFocus = { KeyboardFocus.current(clicks: 0) }
     /// Makes sure keys go to the user's app, and not to one of Wingsuit's own windows,
     /// such as Settings, opened while Claude works. False if that could not be done.
     var handKeyboardBack: () async -> Bool = {
@@ -135,6 +135,8 @@ final class ToolRouter {
         self.input = input
         self.overlay = overlay
         userInputCount = { [weak self] in self?.userInput.count ?? 0 }
+        keyboardFocus = { [weak input] in KeyboardFocus.current(clicks: input?.mouse.presses.countOffChat ?? 0) }
+        input.mouse.windowInFront = { [weak self] point in self?.windowsInFront(at: [point]).first??.number }
         // However long the pointer rested somewhere, the cursor stays for a while after that.
         input.lending.onHoldEnded = { [weak overlay] in overlay?.cursor.stay() }
     }
@@ -144,7 +146,10 @@ final class ToolRouter {
     /// `display` is the one the floating bar is on: the one the user is looking at.
     func beginTurn(mode: AssistMode, ask: AskLevel = .standard, display: CGDirectDisplayID = CGMainDisplayID()) {
         self.mode = mode
-        if mode.mayOperate { overlay.cursor.prepare() }    // ready before the first click needs it
+        if mode.mayOperate {
+            overlay.cursor.prepare()    // ready before the first click needs it
+            input.mouse.start()
+        }
         askLevel = ask
         askLevelSent = ask
         approvalCoversNextAction = false
@@ -251,6 +256,7 @@ final class ToolRouter {
         keysOnlyFor = nil
         afterLastAction = nil
         userInput.stop()
+        input.mouse.stop()
         letThroughBar(false)
         putPointersAway()
         input.restoreInputSource()
@@ -533,8 +539,8 @@ final class ToolRouter {
         // Keys go wherever the keyboard is when they are pressed. Should the user go to
         // another app, or click somewhere, while deciding, they would land somewhere else.
         let keyboardMoved = watchingKeys ? watchingFocus(or: { false }) : nil
-        // Looked at all along, not only once the user has answered: a click somewhere
-        // else counts, even though the pointer is back on the chat to click Allow.
+        // Looked at all along, not only once the user has answered: another app may have
+        // come to the front meanwhile, and gone again. The click on Allow doesn't count.
         let focusWatch: Task<Bool, Never>? = keyboardMoved.map { moved in
             Task { @MainActor in
                 while !Task.isCancelled {
@@ -606,19 +612,14 @@ final class ToolRouter {
 
     /// True as well once the keyboard may no longer belong to the app that had
     /// it at the start: the user has gone to another app, or clicked somewhere.
+    /// Not on the floating bar: that never takes the keyboard while Claude is
+    /// working, so a click on it does no harm, and doesn't count (`KeyboardFocus`).
     /// `start`: where things stood at the start, when not now.
     func watchingFocus(from start: KeyboardFocus? = nil, or stopped: @escaping () -> Bool) -> () -> Bool {
-        var before = start ?? keyboardFocus()
+        let before = start ?? keyboardFocus()
         return { [weak self] in
             guard let self, !stopped() else { return true }
-            let now = self.keyboardFocus()
-            if now == before { return false }
-            // The floating bar never takes the keyboard while Claude is working, so a click on it does no harm.
-            if now.app == before.app, self.isUnderBar(self.input.pointerLocation()) {
-                before = now
-                return false
-            }
-            return true
+            return self.keyboardFocus() != before
         }
     }
 
@@ -632,11 +633,18 @@ final class ToolRouter {
     /// `restingAt`: where the action leaves the pointer to rest, for a menu or a tip under the
     /// bar to show (move_mouse), and goes on waiting. Once the user takes the mouse meanwhile,
     /// to press Stop perhaps, the bar takes clicks again at once, for the rest of the action.
+    ///
+    /// Once the action is over, the bar takes clicks again whatever becomes of the `stopped` that
+    /// the action was given: that one no longer changes anything about the bar then.
     func reachingUnderBar<Result>(_ points: [CGPoint], restingAt rest: CGPoint? = nil, stopped: @escaping () -> Bool,
                                   _ action: (_ stopped: @escaping () -> Bool) async -> Result) async -> Result {
         let underBar = points.contains(where: isUnderBar)
+        var isOver = false
         letThroughBar(underBar)
-        defer { letThroughBar(false) }
+        defer {
+            isOver = true
+            letThroughBar(false)
+        }
         // The pointer no longer takes its time on the way, so the window server
         // gets a moment to let clicks through before the first one comes.
         if underBar { await snooze(0.04) }
@@ -656,7 +664,7 @@ final class ToolRouter {
         }
         defer { watch?.cancel() }
         return await action { [weak self] in
-            if let self, resting?.left != true { self.letThroughBar(points.contains(where: self.isUnderBar)) }
+            if let self, !isOver, resting?.left != true { self.letThroughBar(points.contains(where: self.isUnderBar)) }
             return stopped()
         }
     }
@@ -737,6 +745,7 @@ final class ToolRouter {
     func afterAction(_ summary: String, settle: SettleRule, stopped: @escaping () -> Bool) async -> MCPToolResult {
         do {
             let shot = try await settledPicture(settle, stopped: stopped)
+            let summary = summary + noteOnDisturbedHover()
             return try screenshotResult("\(summary) The screen now", shot)
         } catch let failure as ToolFailure {
             if stopped() { return .failure("\(summary) \(Self.stoppedMessage)") }
@@ -1027,7 +1036,8 @@ extension ToolRouter {
             default: horizontal = -amount    // left
             }
             let offLimitsWatch = OffLimitsWatch(points: [point])
-            let use: PointerUse<Void> = try await usingPointer(for: tool, arguments, at: [point], stopped: stopped) { stopped in
+            let use: PointerUse<Void> = try await usingPointer(for: tool, arguments, at: [point],
+                                                               givingBackAfter: PointerLoan.restAfterScroll, stopped: stopped) { stopped in
                 await input.scroll(at: point, vertical: vertical, horizontal: horizontal,
                                    shouldAbort: watchingOffLimits(offLimitsWatch, or: stopped))
             }
@@ -1039,6 +1049,8 @@ extension ToolRouter {
             let text = try textToType(arguments)
             let pressEnter = try arguments.optionalBool("press_enter") ?? false
             if let refusal = try offLimitsRefusal(tool, arguments, points: []) { return await then(.notDone(refusal), stopped) }
+            // What is typed goes where the keyboard is, whatever the pointer rests on, and can take a while.
+            input.lending.endHold()
             let offLimitsWatch = OffLimitsWatch()
             let interrupted = watchingOffLimitsForKeys(offLimitsWatch, or: watch ?? watchingFocus(or: stopped))
             let typed = await input.type(text, shouldAbort: interrupted)
@@ -1083,7 +1095,9 @@ extension ToolRouter {
             let point = try screenPoint(arguments, x: "x", y: "y")
             let offLimitsWatch = OffLimitsWatch(points: [point])
             // The pointer stays there for the picture, and in a list until something else needs it:
-            // whoever carries out the action or the list ends that (`PointerLending.endHold`).
+            // whoever carries out the action or the list ends that (`PointerLending.endHold`). It rests
+            // there after this action is over, so it goes by the request's own `stopped`, not the action's.
+            let requestStopped = stopped
             let use = try await usingPointer(for: tool, arguments, at: [point], resting: true, stopped: stopped) { stopped in
                 // Looked at once more just before the move: what is under the point can change.
                 let refused = watchingOffLimits(offLimitsWatch, or: stopped)
@@ -1093,7 +1107,9 @@ extension ToolRouter {
                     return await then(.notDone(refusal ?? "The pointer was not moved. \(Self.stoppedMessage)"), stopped)
                 }
                 input.move(to: point)
-                input.lending.hold(at: point, stopped: stopped)
+                input.lending.hold(at: point, stopped: requestStopped)
+                // Claude's cursor shows where for as long as the pointer rests there, and a while longer.
+                overlay.cursor.stay(CursorGlide.staysFor + input.lending.longestHold)
                 return await then(.done("Moved the pointer.", settle: .hover), stopped)
             }
             switch use {

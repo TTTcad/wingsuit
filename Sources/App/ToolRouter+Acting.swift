@@ -42,9 +42,8 @@ final class PointerRest {
 /// Looks again and again at where the keys of a list of actions would go, and holds on to
 /// the first sign that it is no longer where the list means them to go.
 ///
-/// Looked at only as the next keys go, a click somewhere else in the same app, made during a
-/// wait, would be judged by where the pointer is then: on the floating bar, about to press Stop,
-/// it would pass for a click on the bar. Looked at all along, it is judged where it was made.
+/// Looked at only as the next keys go, another app that came to the front during a wait, and has
+/// gone again since, would not be noticed.
 @MainActor
 final class KeysWatch {
     static let lookInterval = 0.05

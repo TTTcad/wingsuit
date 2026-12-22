@@ -34,8 +34,9 @@ final class ClaudeCursor {
     private var clock: Task<Void, Never>?
     /// Goes up whenever the clock is set anew, so one that has been overtaken does nothing.
     private var serial = 0
-    /// When it gets to where it is going, on Core Animation's clock.
+    /// When it gets to where it is going, and when it goes unless it is used again, on Core Animation's clock.
     private var arrivesAt = 0.0
+    private var goesAt = 0.0
 
     /// Has its picture ready, so that the first click of a request doesn't have to wait for it.
     func prepare() {
@@ -46,11 +47,9 @@ final class ClaudeCursor {
     // MARK: What it shows
 
     /// Goes to a spot, measured from the top-left corner of the display. Coming into view, it
-    /// appears nearby and glides the last bit.
-    /// - Parameters:
-    ///   - limit: the longest it may take, for something that starts there.
-    ///   - staying: how long it stays unless it is used again.
-    func go(to spot: CGPoint, within limit: Double = CursorGlide.slowest, staying: Double = CursorGlide.staysFor) {
+    /// appears nearby and glides the last bit. `limit`: the longest it may take, for something
+    /// that starts there.
+    func go(to spot: CGPoint, within limit: Double = CursorGlide.slowest) {
         let wasOnScreen = isOnScreen, wasShowing = isShowing
         isShowing = true
         isFading = false
@@ -71,7 +70,7 @@ final class ClaudeCursor {
             if !wasShowing { view.appear(from: wasOnScreen ? view.opacityNow : 0) }
             arrivesAt = CACurrentMediaTime() + seconds
         }
-        stay(staying)
+        stay()
     }
 
     /// How long until it is where it is going, in seconds.
@@ -108,8 +107,12 @@ final class ClaudeCursor {
     /// It has just been used: it stays for a while, unless it is told to go.
     func stay(_ seconds: Double = CursorGlide.staysFor) {
         guard isShowing else { return }
+        goesAt = CACurrentMediaTime() + seconds
         setClock(seconds) { $0.leave() }
     }
+
+    /// How much longer it stays unless it is used again, in seconds. For the self-test.
+    var timeLeft: Double { isShowing ? max(goesAt - CACurrentMediaTime(), 0) : 0 }
 
     /// Fades away. Does nothing if it isn't there.
     func leave() {

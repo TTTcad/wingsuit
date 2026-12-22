@@ -92,11 +92,13 @@ extension ToolRouter {
         // While set, true once keys would no longer go where the list means them to: since the
         // list began, or since an action of its own last put the keyboard somewhere, another app
         // has come to the front, or the user has clicked somewhere. Waits and scrolls included:
-        // it is looked at all along, so a click is judged where it was made (KeysWatch).
+        // it is looked at all along (KeysWatch).
         var keysGoTo: KeysWatch?
         defer { keysGoTo?.stop() }
         // Moved somewhere by the list (move_mouse), the pointer rests there through the actions after it,
-        // for what shows only while it does, until one of them needs it, or the list is over.
+        // for what shows only while it does, until one of them needs it or types, or the list is over.
+        // Should the user use the mouse meanwhile, the list ends at the next action that needs the
+        // pointer (`usingPointer`): what showed may have closed, and it would click whatever is there now.
         defer { self.input.lending.endHold() }
         if keysFirst {
             guard await handKeyboardBack() else {

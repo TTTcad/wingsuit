@@ -1515,23 +1515,16 @@ extension SelfTest {
 
         // A click while deciding: the one on Allow is no reason not to type, one somewhere else is,
         // even when the pointer is back on the chat by the time Allow is clicked.
-        var userClicks: UInt32 = 0
-        var pointerOnChat = false
-        let formerUnderBar = state.router.isUnderBar
-        state.router.keyboardFocus = { KeyboardFocus(app: nil, clicks: userClicks) }
-        state.router.isUnderBar = { _ in pointerOnChat }
+        let mouse = state.router.input.mouse
         for clickedElsewhere in [false, true] {
             keys = 0
-            pointerOnChat = false
             sent = state.send(TestHarness.request("Type", [
                 ["tool": "type_text", "args": ["text": "hello"], "echo": true],
             ]), mode: .act)
             _ = await waitUntil(8) { state.approval != nil && state.approvalCanBeAllowed }
-            if clickedElsewhere { userClicks += 1 }    // in another text field, say
-            await snooze(0.4)
-            pointerOnChat = true
-            await snooze(0.3)
-            userClicks += 1    // on Allow
+            if clickedElsewhere { mouse.pressed(.elsewhere(window: nil)) }    // in another text field, say
+            await snooze(0.7)
+            mouse.pressed(.chat)    // on Allow
             state.answerApproval(true, event: nil)
             done = await waitUntil(8) { state.phase == .idle }
             let result = harness.lastAssistantText ?? ""
@@ -1543,8 +1536,6 @@ extension SelfTest {
                       sent && done && keys > 0 && result.hasPrefix("RESULT Typed"), result)
             }
         }
-        state.router.keyboardFocus = formerFocus
-        state.router.isUnderBar = formerUnderBar
 
         // Changed while Claude works: Wingsuit's own part applies at once, and Settings says what applies when.
         state.setAskLevel(.important)

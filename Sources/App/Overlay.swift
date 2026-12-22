@@ -251,9 +251,9 @@ final class OverlayController {
     }
 
     /// Claude's cursor goes to a spot Claude is about to use; see `ClaudeCursor.go`.
-    func point(at spot: CGPoint, within limit: Double = CursorGlide.slowest, staying: Double = CursorGlide.staysFor) {
+    func point(at spot: CGPoint, within limit: Double = CursorGlide.slowest) {
         boundsWhenPointed = Displays.bounds(displayID)
-        cursor.go(to: spot, within: limit, staying: staying)
+        cursor.go(to: spot, within: limit)
     }
 
     /// Claude has clicked here, `times` in a row: its cursor presses, and a ring spreads, as the

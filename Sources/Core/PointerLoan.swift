@@ -182,4 +182,14 @@ struct PointerLoan: Equatable {
         }
         return places.min { distance($0, point) < distance($1, point) } ?? point
     }
+
+    /// The whole point nearest to `place`, on the same display. Put somewhere without an event, the pointer
+    /// lands on whole points only, and macOS just drops the rest: as it is, it would come back up to 1.4
+    /// points further up and to the left than the user had it. (Moved by hand, it is anywhere in between.)
+    static func wholePoint(nearest place: CGPoint, on displays: [CGRect]) -> CGPoint {
+        let nearest = CGPoint(x: place.x.rounded(), y: place.y.rounded())
+        guard let display = displays.first(where: { $0.contains(place) }) else { return nearest }
+        // The far edges belong to the next display.
+        return CGPoint(x: min(nearest.x, display.maxX - 1), y: min(nearest.y, display.maxY - 1))
+    }
 }

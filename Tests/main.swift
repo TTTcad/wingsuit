@@ -1305,6 +1305,7 @@ runUpdatesTests()
 runVoiceSoundsTests()
 runModelsTests()
 runLookupTests()
+runLiveTests()
 
 print("\n\(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

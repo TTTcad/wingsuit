@@ -183,7 +183,7 @@ final class InputController {
             pointerForTesting = point
             return
         }
-        CGWarpMouseCursorPosition(point)
+        CGWarpMouseCursorPosition(PointerLoan.wholePoint(nearest: point, on: Displays.all().map(Displays.bounds)))
         // Or else macOS holds the mouse still for a quarter of a second after it.
         CGAssociateMouseAndMouseCursorPosition(1)
     }

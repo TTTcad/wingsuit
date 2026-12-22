@@ -781,6 +781,16 @@ private func testGoingOnInAnAppThatIsBehind() {
         leave(&goes[2], field("Invoice x and more"))
         expectEqual(goes[2].goesOn.filter { $0.number == 1 }.map(\.text), ["Invoice x and more"], "caret \(tellsCaret)")
     }
+    // Return has emptied the field by the second look: the text is what the first one showed.
+    for more in [" to", " and more"] {
+        var (first, second) = (plainly("team notes"), TypingBurst())
+        leave(&first, field("team notes"))
+        second.mayGoOn(from: first, number: 1)
+        press(more, &second)
+        second.take(field("team notes" + more, caret: "team notes" + more), typedThen: second.typed, keysThen: second.keys, isAfterwards: true)
+        second.take(field("", caret: ""), typedThen: second.typed, keysThen: second.keys, isAfterwards: true)
+        expectEqual(second.goesOn.map(\.text), ["team notes" + more])
+    }
     let corrected = outcome("see teh", " team", late: 0, atLast: 0) { $0.replacingOccurrences(of: "teh ", with: "the ") }
     expectEqual(corrected.1, ["see the team"], "a word corrected only as the user goes on")
     // Where the first go began isn't known, as the app was busy: then what it holds isn't joined to a text without its beginning.

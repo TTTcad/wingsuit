@@ -287,7 +287,6 @@ struct TypingBurst: Sendable {
     private var left: String?
     /// How many of the letters have come to what an earlier go left there. Without a caret, that shows only by comparing the two.
     private var added = 0
-    private var isAllAdded: Bool { added > 0 && letters.dropFirst(added).allSatisfy(\.isBlank) }
     /// What it held just before Return was pressed last, and how many letters there were after it.
     private var atBreak: (value: String, letters: Int)?
     /// Return was pressed, and may only have settled what an input method was putting together. With what the field held
@@ -527,6 +526,8 @@ struct TypingBurst: Sendable {
     /// field, or given the keyboard to another. `hasMore`: the user has typed something else since, which can be in it, too.
     mutating func take(_ answer: TaughtField?, typedThen: String, keysThen: Int, isAfterwards: Bool = false, hasMore: Bool = false) {
         guard let answer else { return }
+        /// It shows all of the letters behind what an earlier go left there.
+        var showsAll = false
         if let former, answer.isText, former.field ?? answer.id == answer.id, field == nil || !hasChanged && !letters.contains(where: \.wasSeen) {
             switch former.since(in: answer, typed: typed) {
             // It is from before the app carried out what led on from there, and tells nothing of what is typed now.
@@ -540,6 +541,7 @@ struct TypingBurst: Sendable {
                     letters[index].wasSeen = true
                     added = index + 1
                 }
+                showsAll = letters.dropFirst(added).allSatisfy(\.isBlank)
             case .something: break
             }
         }
@@ -576,7 +578,7 @@ struct TypingBurst: Sendable {
                     if let open = openReturn, keysThen >= open.keys { settle(open) }
                 }
                 return
-            } else if isAfterwards, answer.isText, !look.hasAll(of: then), !isAllAdded {
+            } else if isAfterwards, answer.isText, !look.hasAll(of: then), !showsAll {
                 return    // it may be another field than the one that was typed in, with a few of the same letters
             } else {
                 field = answer
@@ -643,7 +645,7 @@ struct TypingBurst: Sendable {
             if !look.isSeen, let arrived = self.arrived(in: value) { lastAnswer?.letters = max(arrived, min(added, letters.count)) }
         }
         // Afterwards it may hold something else, or nothing: then it says nothing of the text any more.
-        let tells = !isAfterwards || look.isSeen || isAllAdded || (!Self.isBlank(value) && (lastValue.map { Self.goesOn(from: $0, in: value) } ?? needsField))
+        let tells = !isAfterwards || look.isSeen || showsAll || (!Self.isBlank(value) && (lastValue.map { Self.goesOn(from: $0, in: value) } ?? needsField))
         if keysThen == keys, tells { latest = value }
         if !isAfterwards {
             lastValue = value

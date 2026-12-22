@@ -375,6 +375,31 @@ extension SelfTest {
         state.updater.openPage = before
         state.updater.setStatusForPreview(.notChecked, automatic: state.updater.isAutomatic)
     }
+
+    /// Opened by hand, Wingsuit shows the chat, ready to type in. While the user is away, it must not hold an update back for hours.
+    /// Part of the group “panel”: here, the chat never gets the keyboard, as other groups run beside this one.
+    func testUpdateWithOpenChat(_ state: AppState) async {
+        let before = state.waiting.hands
+        defer {
+            state.waiting.hands = before
+            state.draft = ""
+            state.hidePanel()
+        }
+        state.draft = ""
+        state.showPanel(focus: true)
+        guard await waitUntil(3, { state.panel?.isKey == true }) else {
+            check("the chat opens with the keyboard in it", false)
+            return
+        }
+        let hour = Date().addingTimeInterval(3_600)
+        state.waiting.hands = { Hands(sinceKey: 700, sinceClick: 300) }
+        check("an update leaves an open chat alone while somebody is at the Mac", !state.isIdleForUpdate(automatic: true, now: hour))
+        state.waiting.hands = { Hands(sinceKey: 700, sinceClick: 650) }
+        check("but not once nobody has touched the Mac for ten minutes", state.isIdleForUpdate(automatic: true, now: hour),
+              otherwise: "phase \(state.phase), voice \(state.voiceState), news \(state.newsWaitsForTheUser)")
+        state.draft = "Half a request"
+        check("nor does it ever take away something half written there", !state.isIdleForUpdate(automatic: true, now: hour))
+    }
 }
 
 /// Settings of their own, for one Updater in the self-test, thrown away afterwards.

@@ -65,9 +65,11 @@ extension AppState {
     /// Whether Wingsuit can quit now, to install an update, without getting in the user's way: nothing is
     /// going on, and nothing the user started would be lost. `automatic`: by itself, rather than because
     /// the user pressed Install Now. Then Wingsuit must also have been left alone for a while, with none
-    /// of its windows in use, and no conversation Claude could still carry on: Wingsuit opens again with a
-    /// fresh one, so an update waits until the conversation would have ended by itself anyway.
-    func isIdleForUpdate(automatic: Bool) -> Bool {
+    /// of its windows in use (an empty chat isn't, once the user has been away for a while), and no
+    /// conversation Claude could still carry on: Wingsuit opens again with a
+    /// fresh one, so an update waits until the conversation would have ended by itself anyway. `now`: later
+    /// than it is, in the self-test.
+    func isIdleForUpdate(automatic: Bool, now: Date = Date()) -> Bool {
         guard phase == .idle, voiceState == .off, approval == nil, !stepIsWaiting, !followUpIsPlanned, !hotKeyIsSetAside, !instant.isRunning,
               draft.trimmed.isEmpty, tray.isEmpty, !areaPicker.isShowing, NSApp.modalWindow == nil,
               // Timers and what is watched for go on afterwards, but not in the middle of a check or a minute before one rings.
@@ -76,14 +78,18 @@ extension AppState {
         guard automatic else { return true }
         // Claude Code installs a newer version of itself.
         if setup.isUpdatingCLI { return false }
-        let quietFor = Date().timeIntervalSince(lastActivity)
+        let quietFor = now.timeIntervalSince(lastActivity)
         let quiet = UpdateSchedule.quietBeforeInstalling
         if quietFor < quiet { return false }
-        if let typed = typedInChatAt, SpeechController.clock() - typed < quiet { return false }
+        if let typed = typedInChatAt, SpeechController.clock() + now.timeIntervalSinceNow - typed < quiet { return false }
         if newsWaitsForTheUser { return false }
         let conversationGoesOn = (claudeProcess?.requests ?? 0) > 0 && quietFor <= quietSecondsBeforeFreshConversation
         if conversationGoesOn { return false }
-        return panel?.isKey != true && !SettingsWindow.isOpen && !HistoryWindow.isOpen
+        guard !SettingsWindow.isOpen, !HistoryWindow.isOpen else { return false }
+        // Opened by hand, Wingsuit shows the chat with the keyboard in it, and there it stays while the user is away. With nothing in
+        // it, nothing is lost: it is open again after the update.
+        let hands = waiting.hands()
+        return panel?.isKey != true || min(hands.sinceKey, hands.sinceClick) >= UpdateSchedule.chatLeftAlone
     }
 
     /// Wingsuit has just been updated: a notification says so, if notifications are on and allowed. The chat says so as

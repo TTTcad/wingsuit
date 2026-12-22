@@ -415,6 +415,7 @@ extension SelfTest {
               otherwise: "\([character(",", ","), character(",", "б"), character(",", "w"), character("w", ",")])")
         state.startNewConversation()
         _ = await waitUntil(5) { state.items.isEmpty }
+        await testUpdateWithOpenChat(state)
     }
 
     /// Esc in the bar does one thing at a time.

@@ -266,6 +266,9 @@ enum UpdateSchedule {
     static let shortestGap: TimeInterval = 30 * 60
     /// An update waits for Wingsuit to have been left alone this long before it installs by itself.
     static let quietBeforeInstalling: TimeInterval = 2 * 60
+    /// A chat that is open with the keyboard in it, but nothing else, may be about to be used. Once nobody has pressed a key or
+    /// clicked for this long, in any app, the user is away, and it no longer holds an update back.
+    static let chatLeftAlone: TimeInterval = 10 * 60
     /// The new Wingsuit tells the update helper it has started once it has run this long without trouble.
     static let startedAfter: TimeInterval = 5
     /// The longest the update helper waits for Wingsuit to quit, and then for the new Wingsuit to say it has started.

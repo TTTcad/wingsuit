@@ -215,7 +215,7 @@ private final class DemoStage {
             Self.put(DemoStory.Moment(chat: state), in: chat)
             tallest = max(tallest, CGFloat(chat.picture()?.height ?? 0) / 2)
         }
-        size = CGSize(width: 660, height: (DemoStory.weekCorner.y + WeekWindow.size.height + 6 + tallest + Self.margin).rounded(.up))
+        size = CGSize(width: 660, height: (DemoStory.weekCorner.y + WeekWindow.size.height + 14 + tallest + Self.margin).rounded(.up))
         wallpaper = Wallpaper(light: .dusk, disc: nil).image(size, scale: 2)
         glow = Pictures.glow(studio, size)
     }

@@ -201,7 +201,8 @@ enum ApprovalPhrase {
 ///
 /// From when Wingsuit listens to the user until their words are known, and while they type in the chat, Claude starts
 /// nothing on the Mac: an action it was about to start waits. If nothing comes of it, the action goes ahead as if nothing
-/// had happened. Times are in seconds, on any clock that only goes forward.
+/// had happened. In another app in the background, Claude goes on while they type: it has no need of their keyboard, and
+/// hears what they have to say once they send it. Times are in seconds, on any clock that only goes forward.
 struct Floor: Equatable {
     /// An action waits at most this long for someone who goes on talking or typing. Then Claude is told so instead.
     static let longestWait = 12.0
@@ -277,9 +278,10 @@ struct Floor: Equatable {
 
     // MARK: What it means for an action
 
-    /// The user is saying or typing something at `now`, or about to.
-    func isTaken(at now: Double) -> Bool {
-        isTalking || isTyping(at: now) || pressedAt.map { now - $0 < Self.pressLingers } ?? false
+    /// The user is saying or typing something at `now`, or about to. `sharesKeyboard`: what would wait needs the keyboard or the
+    /// screen they have before them. What Claude does in another app in the background needs neither: only talking holds that up.
+    func isTaken(at now: Double, sharesKeyboard: Bool = true) -> Bool {
+        isTalking || (sharesKeyboard && isTyping(at: now)) || pressedAt.map { now - $0 < Self.pressLingers } ?? false
     }
 
     enum Verdict: Equatable {
@@ -293,8 +295,8 @@ struct Floor: Equatable {
     }
 
     /// What becomes at `now` of an action that waits since `since`, for `longest` at most.
-    func verdict(waitingSince since: Double, now: Double, longest: Double = Floor.longestWait) -> Verdict {
-        guard isTaken(at: now) else { return .goAhead }
+    func verdict(waitingSince since: Double, now: Double, longest: Double = Floor.longestWait, sharesKeyboard: Bool = true) -> Verdict {
+        guard isTaken(at: now, sharesKeyboard: sharesKeyboard) else { return .goAhead }
         if now - since < longest { return .wait }
         // Sound without any words may only be the room. Someone in the text field is there to say something.
         return hasWords || (!isTalking && isInTextField) ? .tellClaude : .goAhead

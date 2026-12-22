@@ -85,11 +85,23 @@ final class BridgeServer {
 
     private let core: MCPServerCore
     private var listenDescriptor: Int32 = -1
+    /// Those that are open, to tell them when the tools change.
+    private let connections = Locked([BridgeConnection]())
 
     init(core: MCPServerCore) {
         self.core = core
         self.token = Self.makeToken()
     }
+
+    /// Gives Claude Code other tools from now on. One that is connected is told, and asks for the list again.
+    func offer(_ tools: [MCPTool]) {
+        guard tools != core.tools else { return }
+        core.tools = tools
+        for connection in connections.withValue({ $0 }) { connection.toolsChanged() }
+    }
+
+    /// Whether every Claude Code that is connected has the tools as they are now.
+    var toolsAreKnown: Bool { connections.withValue { $0 }.allSatisfy(\.knowsTools) }
 
     static func makeToken() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
@@ -140,6 +152,7 @@ final class BridgeServer {
 
         let core = self.core
         let token = self.token
+        let connections = self.connections
         let thread = Thread {
             while true {
                 let client = accept(descriptor, nil, nil)
@@ -155,7 +168,11 @@ final class BridgeServer {
                     }
                 }
                 let connection = BridgeConnection(descriptor: client, core: core, token: token)
-                let worker = Thread { connection.run() }
+                let worker = Thread {
+                    connections.withValue { $0.append(connection) }
+                    connection.run()
+                    connections.withValue { $0.removeAll { $0 === connection } }
+                }
                 worker.name = "wingsuit.bridge.connection"
                 worker.start()
             }
@@ -179,6 +196,15 @@ final class BridgeConnection {
     private let token: String
     private let writeLock = NSLock()
     private var isClosed = false
+    /// How often the tools have changed since it first asked for them, and how many of those changes it has been sent.
+    private struct ToolList {
+        var isAskedFor = false
+        var changes = 0
+        var sent = 0
+    }
+    private let toolList = Locked(ToolList())
+    /// Not whether it has them at all: that is for Claude Code to see to as it starts.
+    var knowsTools: Bool { toolList.withValue { $0.sent >= $0.changes } }
     /// Tool calls run strictly one after another, in the order they arrive.
     private var toolChain: Task<Void, Never>?
 
@@ -250,7 +276,17 @@ final class BridgeConnection {
 
     private func dispatch(_ line: Data) {
         let inbound = core.decode(line)
-        if inbound.isToolCall {
+        if case .request(_, "tools/list", _) = inbound {
+            // Noted before the answer is put together: a change from here on is one it has to be told of.
+            let changes = toolList.withValue { list -> Int in
+                list.isAskedFor = true
+                return list.changes
+            }
+            Task {
+                if let reply = await self.core.respond(to: inbound) { self.send(reply.serialized()) }
+                self.toolList.withValue { $0.sent = max($0.sent, changes) }
+            }
+        } else if inbound.isToolCall {
             let previous = toolChain
             toolChain = Task {
                 await previous?.value
@@ -261,6 +297,16 @@ final class BridgeConnection {
                 if let reply = await self.core.respond(to: inbound) { self.send(reply.serialized()) }
             }
         }
+    }
+
+    /// The tools are others now. One that hasn't asked for them yet gets the new ones when it does.
+    func toolsChanged() {
+        let mustTell = toolList.withValue { list -> Bool in
+            if list.isAskedFor { list.changes += 1 }
+            return list.isAskedFor
+        }
+        // Not on the main thread, which this is called on: writing can take as long as the other side takes to read.
+        if mustTell { DispatchQueue.global(qos: .userInitiated).async { self.send(MCPServerCore.toolsChangedNotification.serialized()) } }
     }
 
     private func send(_ data: Data) {

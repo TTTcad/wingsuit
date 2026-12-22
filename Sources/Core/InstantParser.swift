@@ -121,8 +121,14 @@ private final class InstantReading {
         return InstantRequest(commands: commands, language: language, mayGoOn: parts.last?.mayGoOn ?? false,
                               pointsBack: parts.contains(where: \.pointsBack),
                               mayMeanAnotherChat: commands.contains(.wingsuit(.showChat)) && !saysWhose,
-                              namesNothing: parts.contains(where: \.namesNothing), leavesOutWhat: parts.last?.leavesOutWhat ?? false)
+                              namesNothing: parts.contains(where: \.namesNothing), leavesOutWhat: parts.last?.leavesOutWhat ?? false,
+                              joinsOn: words.first.map { Self.joinsOn.contains($0.key) } == true || Self.goesAlong.contains(words.last?.key ?? "")
+                                  || words.suffix(2).map(\.key) == ["as", "well"])
     }
+
+    /// Words that go on from something, at the start and at the end: “and the date”, “the date too”.
+    private static let joinsOn: Set<String> = ["and", "also", "et", "aussi"]
+    private static let goesAlong: Set<String> = ["too", "also", "aussi"]
 
     /// The language of the longer parts: a single word tells little.
     private static func languageTold(by parts: [Part]) -> InstantLanguage? { parts.first { $0.language != nil && $0.onlyWord == nil }?.language }

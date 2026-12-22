@@ -28,8 +28,8 @@ extension ToolRouter {
         let serial = turnSerial
         let over = { [weak self] in self.map { $0.isCancelled || !$0.isTurnActive || $0.turnSerial != serial } ?? true }
         var result: MCPToolResult?
-        if !talk.isQuiet, !over() {
-            result = await givingWay(ToolName(rawValue: name), arguments, useID: useID, unless: over)
+        if let tool = ToolName(rawValue: name), !talk.isQuiet(sharingKeyboard: !leavesUserAlone(tool)), !over() {
+            result = await givingWay(tool, arguments, useID: useID, unless: over)
         }
         let answer: MCPToolResult
         if let result { answer = result } else { answer = await call(name: name, arguments: arguments, useID: useID) }
@@ -39,9 +39,8 @@ extension ToolRouter {
 
     /// Waits while the user is saying something. Returns what to tell Claude if the call is not to be carried out: Claude
     /// decided on it without having read what they said.
-    private func givingWay(_ tool: ToolName?, _ arguments: JSONValue, useID: String?, unless over: () -> Bool) async -> MCPToolResult? {
-        guard let tool else { return nil }
-        let verdict = await talk.waitForUser(unless: over)
+    private func givingWay(_ tool: ToolName, _ arguments: JSONValue, useID: String?, unless over: () -> Bool) async -> MCPToolResult? {
+        let verdict = await talk.waitForUser(sharingKeyboard: !leavesUserAlone(tool), unless: over)
         if talk.additions.areUnread, let useID {
             // Which message of Claude's the call came in tells whether Claude had read the words by then. That comes by
             // another way than the call itself, so either can be first.
@@ -49,7 +48,7 @@ extension ToolRouter {
             while talk.additions.areUnread, !talk.additions.isAnnounced(useID), !over(), Date() < deadline { await snooze(0.005) }
         }
         // Looking and waiting do nothing on the Mac: done as asked, and the words go along with a picture of how things are now.
-        let doesNothing = tool == .doActions ? !ActionBatch.operatesComputer(arguments) : tool == .screenshot || tool == .wait
+        let doesNothing = tool == .doActions ? !ActionBatch.operatesComputer(arguments) : tool.onlyLooks
         guard !over(), !doesNothing else { return nil }
         let message: String
         if talk.hasWordsForClaude {
@@ -73,14 +72,37 @@ extension ToolRouter {
         return MCPToolResult(content: result.content + [.text(wasRefused ? Self.wordsFollowNo : Self.wordsFollow)], isError: result.isError)
     }
 
+    /// Whether what a tool call does now needs neither the keyboard nor the screen the user has before them: Claude works in an
+    /// app in the background, and they are in another. Then it goes on while they type in the chat, which has the keyboard.
+    /// What is for the user, such as a question, and all that Claude does where they are themselves waits for them.
+    func leavesUserAlone(_ tool: ToolName) -> Bool {
+        switch tool {
+        case .bringToFront, .requestApproval: return false
+        case .useApp: return true
+        default:
+            if let place = background.place, goesToBackground(tool) { return !background.front.userIsIn(place.app.processID, backgroundHooks) }
+            return background.isBeside && !tool.usesScreen
+        }
+    }
+
     /// Between two actions of a list: waits while the user is saying something. Returns why the list ends here, if it does.
     /// Likewise right before what an action has been getting ready for, such as a menu item, by itself or in a list.
-    func givingWayInList(stopped: () -> Bool) async -> String? {
-        guard !talk.isQuiet else { return nil }
-        let verdict = await talk.waitForUser(unless: stopped)
+    /// `leavingUserAlone`: see `leavesUserAlone`.
+    func givingWayInList(leavingUserAlone: Bool = false, stopped: () -> Bool) async -> String? {
+        guard !talk.isQuiet(sharingKeyboard: !leavingUserAlone) else { return nil }
+        let verdict = await talk.waitForUser(sharingKeyboard: !leavingUserAlone, unless: stopped)
         if stopped() { return nil }
         if talk.hasWordsForClaude { return Self.userSpokeMidwayMessage }
         return verdict == .tellClaude ? Self.userStillTalksMessage : nil
+    }
+
+    /// What a list of changes to files does before its next one, while it goes on by itself: the same as a list of actions.
+    func paceOfFiles() -> FileRunner.Pace {
+        switch talk.nextOfList(sharingKeyboard: !leavesUserAlone(.changeFiles)) {
+        case .goAhead: return .goOn
+        case .wait: return .wait
+        case .tellClaude: return .end
+        }
     }
 
     /// Why keys that are going, one after another, end part-way for the user, if they do.

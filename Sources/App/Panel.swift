@@ -111,6 +111,8 @@ final class PanelController: NSObject {
     private var userPlacedIt = false
     private let defaults: UserDefaults
     static let homeKey = "barHome"
+    /// Where its place is kept. The bar of “Teach Wingsuit…” has one of its own.
+    private let homeKey: String
 
     var windowNumber: Int { window.windowNumber }
     var isVisible: Bool { window.isVisible }
@@ -125,8 +127,9 @@ final class PanelController: NSObject {
         return (screen ?? NSScreen.main ?? NSScreen.screens.first)?.displayID ?? CGMainDisplayID()
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, homeKey: String? = nil) {
         self.defaults = defaults
+        self.homeKey = homeKey ?? Self.homeKey
         window = FloatingPanel()
         // Files and pictures dropped anywhere on the chat land here.
         dropView = AttachmentDropView(frame: NSRect(origin: .zero, size: window.frame.size))
@@ -147,7 +150,7 @@ final class PanelController: NSObject {
         // A panel forgets which of its views had the keyboard as soon as it loses it.
         window.onKeyboardReceived = { [weak self] in self?.focusComposer() }
 
-        savedHome = defaults.string(forKey: Self.homeKey).flatMap(BarHome.init(saved:))
+        savedHome = defaults.string(forKey: self.homeKey).flatMap(BarHome.init(saved:))
     }
 
     /// Puts the SwiftUI interface into the window.
@@ -280,7 +283,7 @@ final class PanelController: NSObject {
         if keepingCentre, let home = savedHome {
             let moved = home.keepingCentre(from: width, to: newWidth)
             savedHome = moved
-            defaults.set(moved.saved, forKey: Self.homeKey)
+            defaults.set(moved.saved, forKey: homeKey)
         }
         width = newWidth
         layout()
@@ -351,7 +354,7 @@ final class PanelController: NSObject {
         savedHome = home
         spot = nil
         userPlacedIt = !areasToAvoid.isEmpty
-        defaults.set(home.saved, forKey: Self.homeKey)
+        defaults.set(home.saved, forKey: homeKey)
         layout()
     }
 }

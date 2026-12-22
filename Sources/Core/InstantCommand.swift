@@ -227,6 +227,8 @@ struct InstantRequest: Equatable {
     var namesNothing = false
     /// “Remind me in 20 minutes”: of what is most likely still to come.
     var leavesOutWhat = false
+    /// “And the date too”, “also the time”: said as going on from something.
+    var joinsOn = false
     /// Recognition wrote something else, and this is most likely what was said (`InstantMisheard`).
     var isGuess = false
 }
@@ -312,6 +314,35 @@ extension InstantCommand {
         }
     }
 
+    /// Whether it may also go while Claude works in one app's window in the background: what opens something for the user, who has
+    /// the screen, moves the window before them, or answers them. Not what is as likely meant for Claude, such as “scroll down”
+    /// or “go back”, nor what closes or changes something; and nothing that would get into the app Claude works in.
+    func mayGoBesideClaude(_ place: ClaudesPlace) -> Bool {
+        if mayGoWhileClaudeWorks { return true }
+        func isClaudes(_ app: String) -> Bool { place.app?.lowercased() == app.lowercased() }
+        switch self {
+        case .app(.open, _), .browser, .answer, .display(.darkMode): return true
+        case .app(.hide, let app): return !isClaudes(app.bundleID)
+        case .frontApp(.hide): return !place.hasUser
+        // A page opens in the window in use there, which may be Claude's.
+        case .website(_, let browser), .search(_, let browser):
+            if case .named(let app) = browser { return !isClaudes(app.bundleID) }
+            return !place.isUsualBrowser
+        case .folder: return !isClaudes(InstantApp.finderID)
+        case .settingsPage: return !isClaudes(InstantApp.systemSettingsID)
+        case .window(let action): return action != .close
+        case .wingsuit(let action):
+            switch action {
+            case .settings, .history, .hideChat, .showChat: return true
+            case .stop, .newConversation, .mode: return false
+            }
+        default: return false
+        }
+    }
+
+    /// Whether nothing of it is done on the screen, so that it makes no difference to it whether that is the user's.
+    var leavesScreenAlone: Bool { mayGoWhileClaudeWorks || kind == .answer }
+
     /// Something done to what the user is working on, which “it” and “that” may stand for.
     var isDoneToSomething: Bool {
         guard case .page(let action) = self else { return false }
@@ -331,6 +362,16 @@ extension InstantCommand {
     var isNoAnswerToClaude: Bool { [.sound, .media, .brightness].contains(kind) }
 }
 
+/// Where Claude works in the background while the user goes on in another app.
+struct ClaudesPlace: Equatable {
+    /// The app, by its bundle identifier. Nil while it has only begun, or is between two.
+    var app: String?
+    /// It is the browser that web pages open in.
+    var isUsualBrowser = false
+    /// The user is in that app too, in another window.
+    var hasUser = false
+}
+
 /// When commands are done at once, and when they go to Claude all the same.
 enum InstantRules {
     /// How things stand.
@@ -340,12 +381,18 @@ enum InstantRules {
         var ask = AskLevel.standard
         /// Claude is working on a request.
         var isWorking = false
+        /// It does so in the background, and the user has the screen: where. Nil if it has the screen itself.
+        var claudesPlace: ClaudesPlace?
         /// Claude waits for the user's OK, while it works, or for a step of “Show me how” to be done.
         var isWaitingForUser = false
         /// Claude's last reply ended with a question.
         var claudeAsked = false
         /// Claude has just replied, so that “that” may be something it said or did.
         var claudeJustReplied = false
+        /// Claude has just changed files, and the chat offers to undo that.
+        var claudeChangedFiles = false
+        /// The chat offers to undo a change to files, however long ago that was, and nothing has been done right here since that ⌘Z takes back.
+        var filesCanBeUndone = false
         /// Something was done right here a moment ago that ⌘Z doesn't take back.
         var undoKeyIsForSomethingElse = false
         /// Something is attached to the request.
@@ -361,7 +408,11 @@ enum InstantRules {
         // With a question of Claude's on screen, “volume down” is no answer to it, and it stays there. Anything else may be one.
         if situation.isWaitingForUser, !situation.isWorking || !command.isNoAnswerToClaude { return false }
         if command.kind == .timer, !situation.hasTimers { return false }
-        if situation.isWorking { return command.mayGoWhileClaudeWorks && actsAreAllowed(command, situation) }
+        if situation.isWorking {
+            guard command.mayGoWhileClaudeWorks || situation.claudesPlace.map(command.mayGoBesideClaude) ?? false,
+                  command != .wingsuit(.hideChat) || situation.chatIsOpen else { return false }
+            return actsAreAllowed(command, situation)
+        }
         // “Stop” with nothing going on is about something else, such as music.
         if command == .wingsuit(.stop) { return false }
         if situation.claudeAsked, !command.isNoAnswerToClaude { return false }
@@ -384,6 +435,10 @@ enum InstantRules {
 
     static func allows(_ request: InstantRequest, in situation: Situation) -> Bool {
         if request.pointsBack, situation.claudeJustReplied { return false }
+        // “And the date too” is something to add to what Claude does, or has just done, and no question of its own.
+        if request.joinsOn, situation.isWorking || situation.claudeJustReplied, request.commands.contains(where: { $0.kind == .answer }) { return false }
+        // “Undo” is about those then, and not about what is written in the app in front.
+        if situation.claudeChangedFiles || request.pointsBack && situation.filesCanBeUndone, request.commands.contains(.page(.undo)) { return false }
         // “Cause” may be about what Claude is doing, has asked or has just said. With none of that, it is most likely “pause”.
         if request.isGuess, situation.isWorking || situation.isWaitingForUser || situation.claudeAsked || situation.claudeJustReplied { return false }
         // “Undo that”, with Dark Mode just turned on: ⌘Z would take back the last words the user typed. Claude knows what was done.
@@ -393,6 +448,16 @@ enum InstantRules {
         // “The next one” is what Claude is to click then, or the answer to what it asked. “Pause” is no answer.
         if request.namesNothing, situation.isWorking || (situation.claudeAsked && request.commands != [.media(.pause)]) { return false }
         return allows(request.commands, in: situation)
+    }
+
+    /// How “undo” stands to files Claude has changed, for as long as the chat offers to undo that: whether “undo that” is about them, and whether
+    /// “undo” by itself is, too.
+    /// - Parameters:
+    ///   - changedAt: when it changed them, and `endedAt`, when it was done with that request. A longer one goes on after it.
+    ///   - undoKeyAt: when something was last done right here that ⌘Z takes back.
+    static func undoIsForFiles(changedAt: Date, endedAt: Date?, undoKeyAt: Date?, now: Date, seconds: Double) -> (that: Bool, alone: Bool) {
+        if let undoKeyAt, undoKeyAt > changedAt { return (false, false) }
+        return (true, now.timeIntervalSince(max(changedAt, endedAt ?? changedAt)) < seconds)
     }
 
     static func allows(_ commands: [InstantCommand], in situation: Situation) -> Bool {
@@ -432,6 +497,20 @@ enum InstantQuiet {
         if words == 2, [.display(.darkMode(true)), .display(.darkMode(false)), .window(.fullScreen(true))].contains(last) { quiet = max(quiet, 0.9) }
         if request.mayGoOn { quiet = max(quiet, 1.1) }
         return quiet
+    }
+
+    /// All of it, as `QuickEnd` needs it.
+    static func quiet(for request: InstantRequest, words: Int) -> CommandQuiet {
+        CommandQuiet(seconds: seconds(for: request, words: words), goesAtOnce: goesAtOnce(request, words: words), atLeast: atLeast(request, words: words))
+    }
+
+    /// “Turn the volume up… to thirty”: how far may be said after a short pause. Whoever says “volume up” has said it all.
+    private static func atLeast(_ request: InstantRequest, words: Int) -> Double {
+        guard words > 2 else { return 0 }
+        switch request.commands.last {
+        case .sound(.up(.normal)), .sound(.down(.normal)), .brightness(.up(.normal)), .brightness(.down(.normal)): return 0.6
+        default: return 0
+        }
     }
 
     /// Whether nothing is likely to follow, so that a command needs no quiet of its own once it is certain that this is all that was

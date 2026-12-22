@@ -14,6 +14,10 @@ if let status = UpdateInstalling.swapIfAsked(CommandLine.arguments) {
 }
 
 MainActor.assumeIsolated {
+    #if DEBUG
+    BackgroundTrial.runIfAsked(CommandLine.arguments)    // trying the background between two processes; then it never returns
+    #endif
+
     let mode = LaunchMode.parse(CommandLine.arguments)
     if case .normal(let relaunch) = mode, !AppDelegate.claimSingleInstance(relaunch: relaunch) {
         // Already running; that copy has been asked to show itself.

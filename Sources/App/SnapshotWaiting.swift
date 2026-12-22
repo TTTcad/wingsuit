@@ -130,14 +130,14 @@ extension Snapshots {
 
     // MARK: Things to wait for
 
-    private static func sampleWatch(_ id: String = "w1", _ name: String = "Download in Safari", app: String = "Safari", minutesAgo: Double) -> Wait {
+    static func sampleWatch(_ id: String = "w1", _ name: String = "Download in Safari", app: String = "Safari", minutesAgo: Double) -> Wait {
         let since = Date().addingTimeInterval(-minutesAgo * 60)
         let window = WatchedWindow(windowID: 1, processID: 1, bundleID: "com.example", appName: app, title: "")
         return Wait(id: id, name: name, say: "It’s done.", since: since,
                     kind: .watch(Watch(condition: "It is done", place: .window(window), until: since.addingTimeInterval(7200), minutes: 120)))
     }
 
-    private static func sampleTimer(_ name: String, in seconds: Double, atATime: Bool = false) -> Wait {
+    static func sampleTimer(_ name: String, in seconds: Double, atATime: Bool = false) -> Wait {
         Wait(id: "timer \(name)", name: name, say: "\(name).", since: Date(),
              kind: .timer(Countdown(due: Date().addingTimeInterval(seconds), seconds: atATime ? nil : seconds)))
     }

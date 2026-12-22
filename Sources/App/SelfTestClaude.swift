@@ -282,7 +282,7 @@ extension SelfTest {
         harness.setRefusedModel("claude-haiku-5-5")
         answered = await ask(harness, "open Safari")
         check("when Claude can’t use Auto’s quick model, the bar says what happens next",
-              answered && harness.kinds.last == .problem("Claude can't use Haiku 5.5. It may not exist, or your plan may not include it. For now, Auto uses Sonnet 5.5 for every request."),
+              answered && harness.kinds.last == .problem("Claude can’t use Haiku 5.5. It may not exist, or your plan may not include it. For now, Auto uses Sonnet 5.5 for every request."),
               harness.summary(last: 1))
         check("and Auto leaves that model alone for now, which Settings says",
               state.autoModels.quick == "claude-sonnet-5-5" && state.modelID == ModelCatalog.autoID
@@ -511,7 +511,7 @@ extension SelfTest {
         let said: String
         if case .problem(let text) = harness.kinds.last { said = text } else { said = harness.summary(last: 1) }
         check("when Claude Code ends while a request waits for it, the request says why, and goes back to a model that works",
-              nopeStarted && answered && said.hasPrefix("Claude can't use ") && said.hasSuffix(" You're back on Auto.")
+              nopeStarted && answered && said.hasPrefix("Claude can’t use ") && said.hasSuffix(" You’re back on Auto.")
                   && state.modelID == ModelCatalog.autoID, said)
         harness.setRefusedLaunchModel(nil)
         _ = await waitForReadyClaudeCode(harness, launches: launches)

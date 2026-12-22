@@ -269,6 +269,8 @@ enum UpdateSchedule {
     /// A chat that is open with the keyboard in it, but nothing else, may be about to be used. Once nobody has pressed a key or
     /// clicked for this long, in any app, the user is away, and it no longer holds an update back.
     static let chatLeftAlone: TimeInterval = 10 * 60
+    /// With an answer in it, which would be gone afterwards, it holds one back for a day, as Undo does.
+    static let answerLeftAlone: TimeInterval = 24 * 60 * 60
     /// The new Wingsuit tells the update helper it has started once it has run this long without trouble.
     static let startedAfter: TimeInterval = 5
     /// The longest the update helper waits for Wingsuit to quit, and then for the new Wingsuit to say it has started.

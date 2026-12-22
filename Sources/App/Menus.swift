@@ -60,16 +60,30 @@ final class MenuController: NSObject, NSMenuDelegate {
                 guard activity == .resting else { return activity }
                 return hasNews ? .news : waits.isEmpty ? .resting : .waiting
             }
+            .combineLatest(app.teaching.$stage)
+            .map { activity, teaching in teaching == .watching ? .watching : activity }
             .removeDuplicates()
             .sink { [weak self] activity in self?.show(activity) }
             .store(in: &watchers)
+        // Where Claude is at work in the background is said too.
+        app.$backgroundApp.combineLatest(app.$leavesScreenToUser).sink { [weak self] name, isInBackground in
+            guard let self else { return }
+            self.background = isInBackground ? BackgroundWording.tip(name) : nil
+            self.show(self.shown)
+        }.store(in: &watchers)
     }
+
+    /// What the icon says now, and what it says instead while Claude works in the background.
+    private var shown = Activity.resting
+    private var background: String?
 
     /// What the menu bar icon can say.
     enum Activity: CaseIterable {
         case resting, working, listening, needsAnswer, replied
         /// Something is waited for. Then something came of it, which the user hasn't seen in the chat yet.
         case waiting, news
+        /// Wingsuit watches the user do a task they teach it.
+        case watching
 
         var description: String {
             switch self {
@@ -80,27 +94,36 @@ final class MenuController: NSObject, NSMenuDelegate {
             case .needsAnswer: return "Wingsuit: Claude needs your OK"
             case .waiting: return "Wingsuit is waiting for something you asked about"
             case .news: return "Wingsuit has news for you"
+            case .watching: return "Wingsuit is watching what you do"
             }
         }
 
+        /// The same with where Claude works, while it does that in the background: `place` says so then.
+        func words(inBackground place: String?) -> String {
+            self == .working ? place ?? description : description
+        }
+
         /// What the icon says when the pointer rests on it. While Claude works, the shortcut still talks to it, if it can.
-        func tip(shortcutWorks: Bool) -> String {
-            self == .working && shortcutWorks ? description + ". Use the shortcut to tell it more." : description
+        func tip(shortcutWorks: Bool, inBackground place: String? = nil) -> String {
+            words(inBackground: place) + (self == .working && shortcutWorks ? ". Use the shortcut to tell it more." : "")
         }
     }
 
     private func show(_ activity: Activity) {
         guard let button = statusItem?.button else { return }
+        shown = activity
         button.image = Self.statusImage(activity)
-        button.toolTip = activity.tip(shortcutWorks: app.hotKeyWorks && !app.hotKeyIsSetAside)
-        button.setAccessibilityLabel(activity.description)
+        let tip = activity.tip(shortcutWorks: app.hotKeyWorks && !app.hotKeyIsSetAside, inBackground: background)
+        if button.toolTip != tip { button.toolTip = tip }
+        let words = activity.words(inBackground: background)
+        if button.accessibilityLabel() != words { button.setAccessibilityLabel(words) }
     }
 
     /// The logo as a menu bar icon, with a dot while something is going on.
     /// macOS tints it to match the menu bar.
     static func statusImage(_ activity: Activity = .resting) -> NSImage {
         let symbols: [Activity: String] = [.listening: "mic.fill", .needsAnswer: "hand.raised.fill", .replied: "text.bubble.fill",
-                                           .news: "bell.fill"]
+                                           .news: "bell.fill", .watching: "eye.fill"]
         if let symbol = symbols[activity] {
             if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: activity.description) {
                 image.isTemplate = true
@@ -167,9 +190,15 @@ final class MenuController: NSObject, NSMenuDelegate {
         let busy = app.isBusy
 
         if app.phase == .working {
+            if app.leavesScreenToUser {
+                let place = NSMenuItem(title: BackgroundWording.menuLine(app.backgroundApp), action: nil, keyEquivalent: "")
+                place.isEnabled = false
+                menu.addItem(place)
+            }
             menu.addItem(ActionMenuItem("Stop Claude") { [app] in app.stop() })
             menu.addItem(.separator())
         }
+        Self.addTeachingItems(to: menu, app: app)
         if includesShow {
             let show = ActionMenuItem("Show Wingsuit") { [app] in app.showPanel(focus: true) }
             menu.addItem(show)
@@ -300,7 +329,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         if mayCostExtra, !app.hasAcceptedExtraCost(of: id) {
             let alert = NSAlert()
             alert.messageText = "Use \(title)?"
-            alert.informativeText = "Depending on your Claude plan, \(title) can use paid usage credits instead of what your plan includes. Claude Code doesn't ask before it does."
+            alert.informativeText = "Depending on your Claude plan, \(title) can use paid usage credits instead of what your plan includes. Claude Code doesn’t ask before it does."
             alert.addButton(withTitle: "Use \(title)")
             alert.addButton(withTitle: "Cancel")
             guard withDialog({ alert.askWhereTheUserIs() }) == .alertFirstButtonReturn else { return }
@@ -343,7 +372,7 @@ final class MenuController: NSObject, NSMenuDelegate {
                 choose(id, title: title, mayCostExtra: ModelCatalog.mayCostExtra(id, listed: app.listedModels))
                 return
             }
-            explanation = "That doesn't look like the name of a Claude model. Try a name such as \(example.title) or \(example.id)."
+            explanation = "That doesn’t look like the name of a Claude model. Try a name such as \(example.title) or \(example.id)."
         }
     }
 
@@ -367,7 +396,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         guard Self.opensAtLogin != wanted else { return }
         Log.write("Open at Login is still \(wanted ? "off" : "on")")
         let alert = NSAlert()
-        alert.messageText = "Open at Login couldn't be changed here"
+        alert.messageText = "Open at Login couldn’t be changed here"
         alert.informativeText = "You can switch Wingsuit \(wanted ? "on" : "off") yourself in System Settings › General › Login Items."
         alert.addButton(withTitle: Wording.openSystemSettings)
         alert.addButton(withTitle: "Cancel")

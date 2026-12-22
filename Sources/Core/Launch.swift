@@ -327,7 +327,8 @@ enum ClaudeLaunch {
         // Screenshots come back from the tools as images; make sure the size
         // limit for tool results never cuts one off.
         "MAX_MCP_OUTPUT_TOKENS": "200000",
-        // Waiting for the user to answer an approval can take minutes.
+        // Waiting for the user to answer an approval can take minutes. (For Wingsuit's own tools, the "timeout" in
+        // `mcpConfig` goes before this.)
         "MCP_TOOL_TIMEOUT": "900000",
         // Give Claude the app's tools from the start instead of having it search for them.
         "ENABLE_TOOL_SEARCH": "false",
@@ -367,6 +368,10 @@ enum ClaudeLaunch {
             ],
             // Offer the tools to Claude straight away, not only once it looks for them.
             "alwaysLoad": true,
+            // How long a tool may take, in milliseconds, in place of MCP_TOOL_TIMEOUT. A day: a large folder can take hours to
+            // copy to another disk, and would be given up and cleared away. Only Wingsuit's own tools go by it, and Stop ends
+            // each of them at once.
+            "timeout": .int(24 * 60 * 60 * 1000),
         ]
         return ["mcpServers": .object([ToolCatalog.serverName: server])]
     }

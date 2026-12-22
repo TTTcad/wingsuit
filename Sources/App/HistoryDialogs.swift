@@ -86,6 +86,10 @@ enum HistoryDialogs {
                 problem = "Type what Claude should do, then click \(confirm)."
                 continue
             }
+            if TeachWording.isTooLong(draft.text) {
+                problem = TeachWording.tooLong    // rather than cut its end off
+                continue
+            }
             return draft
         }
     }
@@ -114,7 +118,7 @@ enum HistoryDialogs {
 
         let form = SavedRequestForm(draft: draft)
         alert.accessoryView = form.view
-        alert.window.initialFirstResponder = draft.purpose == .add ? form.textField : form.nameField
+        alert.window.initialFirstResponder = draft.purpose == .add ? form.textView : form.nameField
         return (alert, form, confirm)
     }
 
@@ -188,41 +192,154 @@ enum EditShortcut {
     }
 }
 
+/// Where a request is written in a dialog. It can have many lines, as one written up from a task the user showed does:
+/// Return makes a new one, Tab goes on to the next field, and ⌘Return is the dialog's button.
+@MainActor
+final class RequestTextView: NSTextView {
+    /// How many lines show: enough for what is there and a little more, up to about as many as such a request has.
+    static let lines: ClosedRange<CGFloat> = 5...12
+    var placeholder = ""
+
+    static func make(_ text: String, placeholder: String, width: CGFloat) -> (NSView, RequestTextView) {
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let line = NSLayoutManager().defaultLineHeight(for: font)
+        // The room for the text itself, less what is kept free on either side.
+        let needed = (text as NSString).boundingRect(with: NSSize(width: width - 30, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin,
+                                                     attributes: [.font: font]).height / line + 2
+        let height = (line * min(max(needed, lines.lowerBound), lines.upperBound)).rounded() + 12
+        let view = RequestTextView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        view.string = text
+        view.placeholder = placeholder
+        view.font = font
+        view.isRichText = false
+        view.allowsUndo = true
+        view.textColor = .textColor
+        view.drawsBackground = false
+        view.textContainerInset = NSSize(width: -1, height: 2)
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.minSize = NSSize(width: 0, height: height)
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        view.textContainer?.widthTracksTextView = true
+        // A text that Claude is to type as it stands can be in it.
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.setAccessibilityLabel("Request")
+        let scroll = NSScrollView()
+        scroll.documentView = view
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        // Always there if there is more to see than fits.
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .legacy
+        return (RequestBox(scroll, width: width, height: height), view)
+    }
+
+    override func doCommand(by selector: Selector) {
+        switch selector {
+        case #selector(insertTab(_:)): window?.selectNextKeyView(nil)
+        case #selector(insertBacktab(_:)): window?.selectPreviousKeyView(nil)
+        // Esc is Cancel, as in the other fields, and no list of words to complete. The command can come a moment after its
+        // key, when another event is the current one.
+        case #selector(cancelOperation(_:)):
+            guard let window, let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                            isARepeat: false, keyCode: NamedKey.escape.keyCode) else { return }
+            _ = window.performKeyEquivalent(with: escape)
+        default: super.doCommand(by: selector)
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(SystemShortcut.relevantModifiers)
+        guard flags == .command, event.keyCode == NamedKey.returnKey.keyCode, window?.firstResponder === self, let button = window?.defaultButtonCell else {
+            return super.performKeyEquivalent(with: event)
+        }
+        button.performClick(nil)
+        return true
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true    // the placeholder comes and goes
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText(), let font else { return }
+        let start = NSPoint(x: textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 5), y: textContainerOrigin.y)
+        (placeholder as NSString).draw(at: start, withAttributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor])
+    }
+}
+
+/// Puts it in the box of a text field, as macOS draws it, so that it looks like the others in the dialog.
+@MainActor
+private final class RequestBox: NSView {
+    private let box = NSTextField()
+    private let scroll: NSScrollView
+
+    init(_ scroll: NSScrollView, width: CGFloat, height: CGFloat) {
+        self.scroll = scroll
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        box.refusesFirstResponder = true
+        box.setAccessibilityElement(false)
+        for (view, inset) in [(box, 0), (scroll, 3)] as [(NSView, CGFloat)] {
+            view.frame = bounds.insetBy(dx: inset, dy: inset)
+            view.autoresizingMask = [.width, .height]
+            addSubview(view)
+        }
+        widthAnchor.constraint(equalToConstant: width).isActive = true
+        heightAnchor.constraint(equalToConstant: height).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// A click on its edge is one in the text.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === box ? scroll.documentView : hit
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scroll.flashScrollers()
+    }
+}
+
 /// The fields of the saved-request dialog: name, words and mode.
 @MainActor
 final class SavedRequestForm {
     let view: NSView
     let nameField: NSTextField
-    let textField: NSTextField
+    /// Where the request can be changed. Nil while it is only saved: then it is there to read.
+    let textView: RequestTextView?
     private let modes: NSPopUpButton
-    private let editsText: Bool
 
     init(draft: SavedRequestDraft) {
-        editsText = draft.purpose != .save
-        let width: CGFloat = 300
+        let editsText = draft.purpose != .save
+        let width: CGFloat = editsText ? 400 : 300
 
         nameField = NSTextField(string: draft.name)
         nameField.placeholderString = editsText ? "Leave empty to use the request’s first words" : SavedRequest.defaultName(for: draft.text)
         nameField.lineBreakMode = .byTruncatingTail
         nameField.widthAnchor.constraint(equalToConstant: width).isActive = true
 
+        let request: NSView
         if editsText {
-            textField = NSTextField(string: draft.text)
-            textField.placeholderString = "For example: Tidy my Downloads folder"
-            textField.usesSingleLineMode = false
-            textField.cell?.wraps = true
-            textField.cell?.isScrollable = false
-            textField.lineBreakMode = .byWordWrapping
-            textField.heightAnchor.constraint(equalToConstant: 64).isActive = true
+            let (box, view) = RequestTextView.make(draft.text, placeholder: "For example: Tidy my Downloads folder", width: width)
+            (request, textView) = (box, view)
         } else {
             // What is being saved, to read; it can be changed in Settings afterwards.
-            textField = NSTextField(wrappingLabelWithString: ActionDescriber.preview(draft.text, limit: 280))
+            let textField = NSTextField(wrappingLabelWithString: ActionDescriber.preview(draft.text, limit: 280))
             textField.textColor = .secondaryLabelColor
             textField.preferredMaxLayoutWidth = width
             textField.maximumNumberOfLines = 4
             textField.cell?.truncatesLastVisibleLine = true
+            textField.widthAnchor.constraint(equalToConstant: width).isActive = true
+            (request, textView) = (textField, nil)
         }
-        textField.widthAnchor.constraint(equalToConstant: width).isActive = true
 
         modes = NSPopUpButton(frame: .zero, pullsDown: false)
         for mode in AssistMode.allCases {
@@ -238,7 +355,7 @@ final class SavedRequestForm {
         }
         let grid = NSGridView(views: [
             [label("Name:"), nameField],
-            [label("Request:"), textField],
+            [label("Request:"), request],
             [label("Mode:"), modes],
         ])
         grid.rowSpacing = 10
@@ -246,6 +363,7 @@ final class SavedRequestForm {
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing
         grid.row(at: 1).yPlacement = .top
+        if editsText { grid.row(at: 1).rowAlignment = .none }    // a text of many lines has no one baseline
         let size = grid.fittingSize
         grid.frame = NSRect(origin: .zero, size: size)
         view = grid
@@ -254,7 +372,7 @@ final class SavedRequestForm {
     func result(from draft: SavedRequestDraft) -> SavedRequestDraft {
         var result = draft
         result.name = nameField.stringValue
-        if editsText { result.text = textField.stringValue }
+        if let textView { result.text = textView.string }
         let index = modes.indexOfSelectedItem
         if AssistMode.allCases.indices.contains(index) { result.mode = AssistMode.allCases[index] }
         return result

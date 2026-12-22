@@ -90,10 +90,11 @@ extension SelfTest {
         check("and hardly anything else", extra.count < 1500 && !extra.contains("software engineering"), extra)
         let tools = (first["tools"]?.arrayValue ?? []).compactMap(\.stringValue)
         check("Claude gets exactly the app's tools, and the web search",
-              Set(tools) == Set(ToolName.allCases.map { ToolCatalog.qualifiedPrefix + $0.rawValue } + [WebLookup.toolName]), "\(tools.count) tools")
+              Set(tools) == Set(ToolCatalog.offered(withFolders: false).map { ToolCatalog.qualifiedPrefix + $0.name } + [WebLookup.toolName]),
+              "\(tools.count) tools, and none for files, as no folder has been chosen")
         let words = first["request"]?.stringValue ?? ""
         check("the question arrives with its mode, how often to ask, and the time",
-              words.hasPrefix("[mode: do] [ask: important] [time: ") && words.contains("\nSay hello\n"), otherwise: words)
+              words.hasPrefix("[mode: do] [ask: important] [background: if asked] [time: ") && words.contains("\nSay hello\n"), otherwise: words)
         check("the model is the one shown", first["model"]?.stringValue == state.resolvedModel, "\(first["model"]?.stringValue ?? "?") → \(state.modelTitle)")
         check("nothing about the user's own projects is sent", first["aside"]?.stringValue.map { !$0.contains("CLAUDE.md") && !$0.lowercased().contains("memory") } ?? true,
               otherwise: first["aside"]?.stringValue ?? "")
@@ -137,7 +138,7 @@ extension SelfTest {
             let action = state.approval?.action
             state.answerApproval(answer)
             _ = await waitUntil(10) { state.phase == .idle }
-            check("a question is asked and \(answer ? "Allow" : "Don't Allow") reaches Claude",
+            check("a question is asked and \(answer ? "Allow" : "Don’t Allow") reaches Claude",
                   action == "Send it" && (harness.lastAssistantText ?? "").hasPrefix(expected), otherwise: harness.summary())
         }
 
@@ -286,18 +287,18 @@ extension SelfTest {
         let failures: [(String, JSONValue, String)] = [
             ("overloaded", ["fail": 529, "type": "overloaded_error", "message": "Overloaded"], "Claude is very busy"),
             ("an error at Claude's end", ["fail": 500, "type": "api_error", "message": "Internal server error"], "Claude is very busy"),
-            ("too many requests", ["fail": 429, "type": "rate_limit_error", "message": "This request would exceed your account's rate limit. Please try again later."], "You've reached your Claude usage limit"),
+            ("too many requests", ["fail": 429, "type": "rate_limit_error", "message": "This request would exceed your account's rate limit. Please try again later."], "You’ve reached your Claude usage limit"),
             ("the plan's limit", ["fail": 429, "type": "rate_limit_error", "message": "This request would exceed your account's rate limit. Please try again later.",
                                   "headers": ["anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-representative-claim": "five_hour",
-                                              "anthropic-ratelimit-unified-reset": .string(String(Int(Date().timeIntervalSince1970) + 5400))]], "You've reached your Claude usage limit"),
-            ("no credit", ["fail": 400, "type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."], "You've reached your Claude usage limit"),
-            ("a refused sign-in", ["fail": 401, "type": "authentication_error", "message": "invalid x-api-key"], "You're signed out of Claude"),
-            ("an account without a plan", ["fail": 403, "type": "permission_error", "message": "Your account does not have access to Claude Code. Please upgrade your plan."], "Claude didn't accept this account."),
+                                              "anthropic-ratelimit-unified-reset": .string(String(Int(Date().timeIntervalSince1970) + 5400))]], "You’ve reached your Claude usage limit"),
+            ("no credit", ["fail": 400, "type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."], "You’ve reached your Claude usage limit"),
+            ("a refused sign-in", ["fail": 401, "type": "authentication_error", "message": "invalid x-api-key"], "You’re signed out of Claude"),
+            ("an account without a plan", ["fail": 403, "type": "permission_error", "message": "Your account does not have access to Claude Code. Please upgrade your plan."], "Claude didn’t accept this account."),
             ("a conversation that is too long", ["fail": 400, "type": "invalid_request_error", "message": "prompt is too long: 1000500 tokens > 1000000 maximum"], "This conversation got too long"),
             ("a request that is too large", ["fail": 413, "type": "request_too_large", "message": "Request exceeds the maximum size"], "This conversation got too long"),
-            ("a model that does not exist", ["fail": 404, "type": "not_found_error", "message": "model: claude-sonnet-9"], "Claude can't use"),
-            ("a request Claude's safety checks stop", ["refuse": "cyber"], "Claude's safety checks stopped this request"),
-            ("another one", ["refuse": "general_harms"], "Claude's safety checks stopped this request"),
+            ("a model that does not exist", ["fail": 404, "type": "not_found_error", "message": "model: claude-sonnet-9"], "Claude can’t use"),
+            ("a request Claude's safety checks stop", ["refuse": "cyber"], "Claude’s safety checks stopped this request"),
+            ("another one", ["refuse": "general_harms"], "Claude’s safety checks stopped this request"),
         ]
         for (name, step, expected) in failures {
             await turn(harness, "Fail", [step], timeout: 40)
@@ -312,7 +313,7 @@ extension SelfTest {
 
         claude.stop()
         await turn(harness, "Nobody there", [["say": "Not possible"]], timeout: 60)
-        check("no connection is explained", lastProblem().hasPrefix("Couldn't reach Claude."), lastProblem())
+        check("no connection is explained", lastProblem().hasPrefix("Couldn’t reach Claude."), lastProblem())
         check("the words are put back for another try", state.draft.contains("Nobody there"), otherwise: state.draft)
         state.shutDown()
         harness.panel.hide()

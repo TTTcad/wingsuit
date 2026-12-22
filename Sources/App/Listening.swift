@@ -98,6 +98,23 @@ enum ListeningSoundPlayer {
 @MainActor
 final class ListeningDotController {
     static let diameter: CGFloat = 10
+
+    /// What it shows.
+    enum Mark {
+        /// The dot, while Wingsuit listens.
+        case dot
+        /// An eye, while it watches the user do a task they teach it: the microphone is off then.
+        case eye
+
+        @MainActor var diameter: CGFloat { self == .dot ? ListeningDotController.diameter : 17 }
+    }
+
+    let mark: Mark
+
+    init(mark: Mark = .dot) {
+        self.mark = mark
+    }
+
     /// Room around the dot for its glow and for it to swell with the voice.
     static let windowSize = CGSize(width: 40, height: 40)
     static let fadeDuration = 0.18
@@ -138,20 +155,24 @@ final class ListeningDotController {
     /// moments after “Hey Wingsuit” while Claude works, when “stop” may follow.
     func follow(_ app: AppState) {
         guard watchers.isEmpty else { return }
-        app.$voiceState
-            .map { $0 == .starting || $0 == .listening }
+        follow(app.$voiceState.map { $0 == .starting || $0 == .listening }
             .combineLatest(app.wakeListener.$awaitsStopWord)
-            .map { $0 || $1 }
-            .removeDuplicates()
-            .sink { [weak self] listening in self?.setShowing(listening) }
-            .store(in: &watchers)
+            .map { $0 || $1 }, accent: app.$accent)
         app.$voiceLevel
             .sink { [weak self] level in
                 guard let self, self.wantsShowing else { return }
                 self.model.level = level
             }
             .store(in: &watchers)
-        app.$accent
+    }
+
+    /// Shows while `isOn` says so, in the colour `accent` gives.
+    func follow(_ isOn: some Publisher<Bool, Never>, accent: some Publisher<AccentColor, Never>) {
+        guard watchers.isEmpty else { return }
+        isOn.removeDuplicates()
+            .sink { [weak self] on in self?.setShowing(on) }
+            .store(in: &watchers)
+        accent
             .sink { [weak self] accent in self?.model.accent = accent }
             .store(in: &watchers)
 
@@ -195,7 +216,10 @@ final class ListeningDotController {
 
     private func makeWindow() -> ListeningDotWindow {
         let created = ListeningDotWindow(contentRect: CGRect(origin: .zero, size: Self.windowSize))
-        let hosting = NSHostingView(rootView: ListeningDotView(model: model))
+        let hosting: NSView = switch mark {
+        case .dot: NSHostingView(rootView: ListeningDotView(model: model))
+        case .eye: NSHostingView(rootView: WatchingEyeView(model: model))
+        }
         hosting.frame = CGRect(origin: .zero, size: Self.windowSize)
         hosting.autoresizingMask = [.width, .height]
         created.contentView = hosting
@@ -215,7 +239,7 @@ final class ListeningDotController {
         let size = Self.windowSize
         for (window, screen) in zip(windows, screens[withDot]) {
             let center = ListeningDotPlacement.center(screen: screen.frame, menuBarHeight: screen.menuBarHeight,
-                                                      notchHeight: screen.notchHeight, dotDiameter: Self.diameter,
+                                                      notchHeight: screen.notchHeight, dotDiameter: mark.diameter,
                                                       fallbackMenuBarHeight: max(NSStatusBar.system.thickness, 24))
             let frame = CGRect(x: (center.x - size.width / 2).rounded(), y: (center.y - size.height / 2).rounded(),
                                width: size.width, height: size.height)
@@ -289,6 +313,34 @@ struct ListeningDotView: View {
         .opacity(model.isOn ? 1 : 0)
         .animation(.easeOut(duration: ListeningDotController.fadeDuration), value: model.isOn)
         .animation(model.reducesMotion ? nil : .easeOut(duration: 0.12), value: model.level)
+        .frame(width: ListeningDotController.windowSize.width, height: ListeningDotController.windowSize.height)
+        .accessibilityHidden(true)
+    }
+}
+
+/// An eye in place of the dot, just as large as what a menu bar has room for. It keeps still.
+struct WatchingEyeView: View {
+    @ObservedObject var model: ListeningDotModel
+
+    var body: some View {
+        let diameter = ListeningDotController.Mark.eye.diameter
+        ZStack {
+            Circle()
+                .fill(RadialGradient(colors: [model.accent.start.opacity(0.7), model.accent.start.opacity(0)],
+                                     center: .center, startRadius: diameter / 2 - 1, endRadius: diameter / 2 + 7))
+                .frame(width: diameter + 14, height: diameter + 14)
+            Circle()
+                .fill(model.accent.gradient)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.92), lineWidth: 1.25))
+                .frame(width: diameter, height: diameter)
+                .background(Circle().fill(Color.black.opacity(0.3)).frame(width: diameter + 1.2, height: diameter + 1.2))
+            Image(systemName: "eye.fill")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.white)
+        }
+        .scaleEffect(model.isOn || model.reducesMotion ? 1 : 0.4)
+        .opacity(model.isOn ? 1 : 0)
+        .animation(.easeOut(duration: ListeningDotController.fadeDuration), value: model.isOn)
         .frame(width: ListeningDotController.windowSize.width, height: ListeningDotController.windowSize.height)
         .accessibilityHidden(true)
     }

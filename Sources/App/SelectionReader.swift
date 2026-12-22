@@ -232,7 +232,14 @@ final class SelectionReader {
         if AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) != .success {
             let systemWide = AXUIElementCreateSystemWide()
             AXUIElementSetMessagingTimeout(systemWide, 0.5)
-            guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focused) == .success else {
+            // Whose window has the keyboard, macOS knows by itself. It may be Wingsuit's own, such as the chat's: asked what in it
+            // has the keyboard, Wingsuit would answer right here, away from the main thread, and AppKit ends an app that does that.
+            var keyboardApp: CFTypeRef?
+            var keyboardOwner: pid_t = 0
+            guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &keyboardApp) == .success,
+                  let keyboardApp, CFGetTypeID(keyboardApp) == AXUIElementGetTypeID(),
+                  AXUIElementGetPid(keyboardApp as! AXUIElement, &keyboardOwner) == .success, keyboardOwner == processID,    // checked just above
+                  AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focused) == .success else {
                 return probe
             }
         }

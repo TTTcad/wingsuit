@@ -140,6 +140,14 @@ final class SoundRelay<Piece>: @unchecked Sendable {
     let keeps: Double
     private var destination: ((Piece) -> Void)?
     private var lastSeconds: Double?
+    /// All that went to the last destination, for the next that is to hear it again; nil once that is more than `longestAgain`.
+    /// And what has come since it was held.
+    private var given: [(piece: Piece, seconds: Double)]?
+    private var held: [(piece: Piece, seconds: Double)] = []
+    /// So much is heard again at most, in seconds. Recognition takes about a twentieth of that for it.
+    static var longestAgain: Double { 10 }
+    /// To be sure that it can, this much of it is left for what comes until then, in seconds.
+    static var leftForMore: Double { 1 }
 
     init(keeping seconds: Double) {
         keeps = seconds
@@ -149,8 +157,15 @@ final class SoundRelay<Piece>: @unchecked Sendable {
     func take(_ piece: Piece, seconds: Double) {
         lock.lock()
         defer { lock.unlock() }
-        destination?(piece)
         lastSeconds = seconds
+        if let destination {
+            destination(piece)
+            given?.append((piece, seconds))
+            if let given, Self.length(given) > Self.longestAgain { self.given = nil }
+        } else if holds {
+            held.append((piece, seconds))
+            if Self.length(held) > Self.longestAgain { given = nil }
+        }
         recent.append((piece, seconds))
         recentSeconds += seconds
         while let oldest = recent.first, recentSeconds - oldest.seconds >= (holds ? max(keeps, Self.longestHeld) : keeps) {
@@ -167,7 +182,35 @@ final class SoundRelay<Piece>: @unchecked Sendable {
         for (piece, _) in recent { destination(piece) }
         self.destination = destination
         holds = false
+        given = recent
+        held = []
     }
+
+    /// The same, but first comes all that went to the destination before, from its first piece on, and what has come since: it
+    /// hears everything once more. False, and nothing is sent, if that is too much.
+    func sendAgain(to destination: @escaping (Piece) -> Void) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard holds, let given, Self.length(given) + Self.length(held) <= Self.longestAgain else { return false }
+        let all = given + held
+        for (piece, _) in all { destination(piece) }
+        self.destination = destination
+        holds = false
+        self.given = all
+        held = []
+        return true
+    }
+
+    /// Whether another that takes over soon can hear everything again: see `sendAgain`. Not where the last has heard sound for long
+    /// already, as while a television is on.
+    var canSendAgain: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let given else { return false }
+        return Self.length(given) + Self.length(held) + Self.leftForMore <= Self.longestAgain
+    }
+
+    private static func length(_ sound: [(piece: Piece, seconds: Double)]) -> Double { sound.reduce(0) { $0 + $1.seconds } }
 
     /// Sound goes nowhere from now on, and every piece that comes is kept until it goes somewhere again; of what was kept
     /// before, only the last `seconds`. So whoever gets it next hears on from here, without a gap, and nothing twice.
@@ -176,6 +219,7 @@ final class SoundRelay<Piece>: @unchecked Sendable {
         defer { lock.unlock() }
         destination = nil
         holds = true
+        held = []
         forget(keeping: seconds)
     }
 

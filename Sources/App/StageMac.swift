@@ -25,6 +25,11 @@ class StageApp {
     var hidesPointer: Bool { false }
     /// Its own menus. The Apple menu and the one named after the app come by themselves.
     var menus: [StageMenuItem] { [] }
+    /// What is in its window and not in the list of its controls, by its place, as with buttons an app draws itself.
+    var unlisted: Set<String> = []
+    /// Where a click in the background does nothing, and the menu items that are dimmed while it isn't in front.
+    var ignoredBeside: Set<String> = []
+    var dimmedBeside: Set<String> = []
     /// The Mac it is on.
     weak var mac: StageMac?
 
@@ -49,6 +54,10 @@ class StageApp {
     func scrolled(down lines: Int) {}
     func chose(_ path: [String]) {}
     func opened(_ address: URL) {}
+    /// What Accessibility tells of its window, besides that it is there (StageBackground.swift).
+    var controls: [StageControl] { [] }
+    /// A field of these has another text now.
+    func filled(_ place: String, with text: String) {}
 }
 
 /// How something was clicked.
@@ -82,6 +91,13 @@ final class StageMac {
     private(set) var deeds: [String] = []
     /// Called with each of them, once it has been done.
     var onDeed: (String) -> Void = { _ in }
+    /// The apps that have come to the front, one after the other.
+    private(set) var cameForward: [String] = []
+    var onFront: ((StageApp) -> Void)?
+    /// Its windows as an app that works in the background gets at them, once one does.
+    private(set) lazy var access = StageAccess(self)
+    private var isWorkedInBeside = false
+    private var isToRefresh = false
 
     private var canvas: StageCanvas?
     private var openMenu: String?
@@ -105,14 +121,24 @@ final class StageMac {
         apps.first { $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
     }
 
-    /// Something has changed: the next picture shows it.
-    func changed() { canvas = nil }
+    /// Something has changed: the next picture shows it. Letters come one by one, and the windows are looked through once for many of them.
+    func changed() {
+        canvas = nil
+        guard isWorkedInBeside, !isToRefresh else { return }
+        isToRefresh = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            self?.isToRefresh = false
+            self?.access.refresh()
+        }
+    }
 
-    private func did(_ deed: String) {
+    func workBeside() { isWorkedInBeside = true }
+
+    func did(_ deed: String) {
         // Letters come one by one.
-        if deed.hasPrefix("type "), let last = deeds.last, last.hasPrefix("type ") {
-            deeds[deeds.count - 1] = last + deed.dropFirst(5)
-        } else {
+        if let start = ["type ", StageAccess.beside + "type "].first(where: { deed.hasPrefix($0) && deeds.last?.hasPrefix($0) == true }) {
+            deeds[deeds.count - 1] += deed.dropFirst(start.count)
+        } else if deed != deeds.last || !deed.hasPrefix(StageAccess.beside + "fill ") {
             deeds.append(deed)
         }
         changed()
@@ -121,9 +147,23 @@ final class StageMac {
 
     func bringForward(_ app: StageApp) {
         guard let index = apps.firstIndex(where: { $0 === app }) else { return }
+        let isNew = front !== app
         apps.insert(apps.remove(at: index), at: 0)
         app.isOpen = true
         changed()
+        guard isNew else { return }
+        cameForward.append(app.name)
+        onFront?(app)
+    }
+
+    /// Opens behind what is in front.
+    func openBeside(_ name: String) -> StageApp {
+        if let app = app(name), app.isOpen { return app }
+        did(StageAccess.beside + "open \(name)")
+        let app = app(name) ?? add(name)
+        app.isOpen = true
+        changed()
+        return app
     }
 
     // MARK: Pictures
@@ -205,7 +245,14 @@ final class StageMac {
                                                StageMenuItem(title: "Sleep"), StageMenuItem(title: "Restart…"), StageMenuItem(title: "Shut Down…")]),
          StageMenuItem(title: app.name, items: [StageMenuItem(title: "About \(app.name)"), .line, StageMenuItem(title: "Settings…", keys: "⌘,"), .line,
                                                 StageMenuItem(title: "Hide \(app.name)", keys: "⌘H"), .line, StageMenuItem(title: "Quit \(app.name)", keys: "⌘Q")])]
-            + app.menus
+            + (app === front ? app.menus : app.menus.map { Self.dimmed($0, app.dimmedBeside) })
+    }
+
+    private static func dimmed(_ item: StageMenuItem, _ titles: Set<String>) -> StageMenuItem {
+        var item = item
+        if titles.contains(item.title) { item.isEnabled = false }
+        item.items = item.items.map { dimmed($0, titles) }
+        return item
     }
 
     private func drawMenuBar(_ canvas: StageCanvas) {
@@ -277,7 +324,7 @@ final class StageMac {
         case "menu":
             guard parts.count == 2 else { return openMenu = wasOpen }
             let path = parts[1].split(separator: "|").map(String.init)
-            if let item = item(path) { if item.isEnabled, item.items.isEmpty { choose(path) } else { openMenu = wasOpen } }
+            if let item = item(path), let front { if item.isEnabled, item.items.isEmpty { choose(path, in: front) } else { openMenu = wasOpen } }
         case "Dock":
             if parts.count == 2 { bringForward(app(parts[1]) ?? add(parts[1])) }
         default:
@@ -301,14 +348,15 @@ final class StageMac {
         changed()
     }
 
-    private func press(_ keys: String) {
-        did("press \(keys)")
+    private func press(_ keys: String, in other: StageApp? = nil) {
+        did((other == nil ? "" : StageAccess.beside) + "press \(keys)")
+        let app = other ?? front
         if openMenu != nil, keys == "escape" {
             openMenu = nil
-        } else if keys == "cmd+q", let front {
-            front.isOpen = false
+        } else if keys == "cmd+q", let app {
+            app.isOpen = false
         } else {
-            front?.pressed(keys)
+            app?.pressed(keys)
         }
         changed()
     }
@@ -328,10 +376,10 @@ final class StageMac {
         return found
     }
 
-    fileprivate func choose(_ path: [String]) {
+    fileprivate func choose(_ path: [String], in owner: StageApp) {
         openMenu = nil
-        did("menu \(path.joined(separator: " › "))")
-        guard let app = front else { return }
+        did((owner === front ? "" : StageAccess.beside) + "menu \(path.joined(separator: " › "))")
+        let app = owner
         if path.last == "Quit \(app.name)" { app.isOpen = false } else { app.chose(path) }
         changed()
     }
@@ -450,6 +498,27 @@ final class StageMac {
         return named[code] ?? KeyboardLayout.character(forKeyCode: code)?.lowercased()
     }
 
+    /// A key for one app alone, whichever is in front.
+    func take(_ event: CGEvent, for app: StageApp) {
+        guard event.type == .keyDown, let key = Self.key(event) else { return }
+        let modifiers = Self.modifiers(event.flags)
+        if !modifiers.isDisjoint(with: ["cmd", "ctrl"]) || (Self.named.values.contains(key) && key != "space") {
+            return press((modifiers.sorted() + [key]).joined(separator: "+"), in: app)
+        }
+        let text = Self.text(event)
+        guard !text.isEmpty else { return }
+        did(StageAccess.beside + "type \(text)")
+        app.typed(text)
+        changed()
+    }
+
+    private static func text(_ event: CGEvent) -> String {
+        var length = 0
+        var units = [UniChar](repeating: 0, count: 16)
+        event.keyboardGetUnicodeString(maxStringLength: units.count, actualStringLength: &length, unicodeString: &units)
+        return String(utf16CodeUnits: units, count: length)
+    }
+
     private func keyDown(_ event: CGEvent) {
         guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0, let key = Self.key(event) else { return }
         let modifiers = Self.modifiers(event.flags)
@@ -459,10 +528,7 @@ final class StageMac {
             return
         }
         // A key of a letter types that. Typed text comes without one, and says itself what it is.
-        var length = 0
-        var units = [UniChar](repeating: 0, count: 16)
-        event.keyboardGetUnicodeString(maxStringLength: units.count, actualStringLength: &length, unicodeString: &units)
-        let text = String(utf16CodeUnits: units, count: length)
+        let text = Self.text(event)
         keysDown.append((key == "space" ? key : text.lowercased(), Self.now()))
         guard front?.hidesPointer != true, !text.isEmpty else { return }
         did("type \(text)")
@@ -495,7 +561,7 @@ extension StageMac {
                     frame: display(app.frame), layer: app.isFullScreen && app.hidesPointer ? 1000 : 0, isOnScreen: !isFullScreen || app === front)
     }
 
-    private func display(_ frame: CGRect) -> CGRect {
+    func display(_ frame: CGRect) -> CGRect {
         let corner = Self.onDisplay(frame.origin), size = Self.onDisplay(CGPoint(x: frame.width, y: frame.height))
         return CGRect(x: corner.x, y: corner.y, width: size.x, height: size.y)
     }
@@ -539,11 +605,11 @@ extension StageMac {
     var menuHooks: MenuHooks {
         func known(_ app: StageApp) -> MenuApp { MenuApp(processID: app.processID, name: app.name, bundleID: app.bundleID) }
         return MenuHooks(appInFront: { [weak self] in self?.front.map(known) },
-                         app: { [weak self] name in self?.app(name).map(known) },
+                         app: { [weak self] name in self?.app(name).flatMap { $0.isOpen ? known($0) : nil } },
                          bringForward: { [weak self] app in self?.apps.first { $0.processID == app.processID }.map { self?.bringForward($0) } },
                          menus: { [weak self] app in
                              guard let self, let owner = self.apps.first(where: { $0.processID == app.processID }) else { return MenuHooks.none.menus(app) }
-                             return StageMenus(self.menuBar(of: owner)) { [weak self] path in self?.choose(path) }.source
+                             return StageMenus(self.menuBar(of: owner)) { [weak self, weak owner] path in owner.map { self?.choose(path, in: $0) } }.source
                          })
     }
 }

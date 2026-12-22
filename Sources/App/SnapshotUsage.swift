@@ -88,18 +88,18 @@ extension Snapshots {
     /// The menu bar menu can't be drawn into a picture, so its items are set out here the way a menu does: with
     /// little used, with a warning, and with nothing known.
     private static func renderUsageMenu(_ state: AppState, into folder: URL) {
-        let menus = MenuController(app: state)
         func titles(_ usage: PlanUsage?) -> [MenuPicture.Row] {
             state.planUsage.setForPreview(usage)
-            let menu = NSMenu()
-            menu.autoenablesItems = false
-            menus.fillMainMenu(menu)
-            return menu.items.map { MenuPicture.Row(title: $0.title, isSeparator: $0.isSeparatorItem, isEnabled: $0.isEnabled, hasSubmenu: $0.hasSubmenu,
-                                                    toolTip: $0.representedObject == nil ? nil : $0.toolTip) }
+            return MenuPicture.rows(of: state)
         }
         let shown = [titles(sampleUsage(session: nil, week: 23, fable: 3)), titles(sampleUsage(session: 45, week: 82, fable: 61)), titles(nil)]
         state.planUsage.setForPreview(nil)
-        for (name, scheme, backdrop) in [("51-menu-plan-usage", ColorScheme.light, NSAppearance.Name.aqua), ("51a-menu-plan-usage-dark", .dark, .darkAqua)] {
+        renderMenus(shown, names: (light: "51-menu-plan-usage", dark: "51a-menu-plan-usage-dark"), into: folder)
+    }
+
+    /// Menus side by side, each by its rows, in light and dark.
+    static func renderMenus(_ shown: [[MenuPicture.Row]], names: (light: String, dark: String), into folder: URL) {
+        for (name, scheme, backdrop) in [(names.light, ColorScheme.light, NSAppearance.Name.aqua), (names.dark, .dark, .darkAqua)] {
             let view = NSHostingView(rootView: HStack(alignment: .top, spacing: 24) {
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, rows in MenuPicture(rows: rows) }
             }.padding(24).environment(\.colorScheme, scheme))
@@ -196,13 +196,25 @@ extension Snapshots {
 }
 
 /// The items of a menu, set out the way macOS draws one.
-private struct MenuPicture: View {
+struct MenuPicture: View {
     struct Row {
         var title: String
         var isSeparator: Bool
         var isEnabled: Bool
         var hasSubmenu: Bool
         var toolTip: String?
+    }
+
+    /// Those of the menu bar menu, as it would open now.
+    static func rows(of state: AppState) -> [Row] {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let maker = MenuController(app: state)
+        maker.fillMainMenu(menu)
+        return withExtendedLifetime(maker) {
+            menu.items.map { Row(title: $0.title, isSeparator: $0.isSeparatorItem, isEnabled: $0.isEnabled, hasSubmenu: $0.hasSubmenu,
+                                 toolTip: $0.representedObject == nil ? nil : $0.toolTip) }
+        }
     }
 
     let rows: [Row]

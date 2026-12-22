@@ -26,7 +26,8 @@ extension AppState {
         // As when a request is turned away: the checklist says what to do about it, and the watching goes on once that is done.
         waiting.signInRejected = { [weak self] lacksPlan in self?.setup.noteSignInRejected(lacksPlan: lacksPlan) }
         waiting.signInWorks = { [weak self] in self?.setup.noteSignInAccepted() }
-        waiting.isBusy = { [weak self] in self?.isBusy ?? false }
+        // While the user shows Wingsuit a task, what comes next waits as well, and isn't late for that.
+        waiting.isBusy = { [weak self] in self.map { $0.isBusy || $0.teaching.isInUse } ?? false }
         waiting.mayGoOn = { [weak self] in self?.mayGoOnAfterWaiting ?? false }
         waiting.goOn = { [weak self] wait in self?.goOnAfterWaiting(wait) }
         waiting.tell = { [weak self] news, quietly in self?.tellOfWaiting(news, quietly: quietly) }
@@ -36,6 +37,9 @@ extension AppState {
             hands.sinceTypingInChat = self?.secondsSinceTypingInChat
             return hands
         }
+        // As `begin` has it: what the user keeps the screen for doesn't take it from them. Should Claude need it after all, or
+        // open something for them to see, it waits for a pause in their typing then (`ToolRouter.whyNotSeenNow`).
+        waiting.takesHands = { [weak self] wait in BackgroundWish.of(wait.then ?? "", always: self?.worksInBackground ?? false) == .none }
         waiting.follow(panel)
         if !SafeMode.isOn {
             let wakefulness = Wakefulness()
@@ -101,7 +105,11 @@ extension AppState {
         var others = 0
         if let app = order.app {
             if let offLimits = router.offLimitsApp(named: app) { return refusalToWatch(offLimits.name) }
-            switch await looker.choose(app: app, titled: order.window) {
+            // Working in one of its windows in the background, Claude means that one, whichever the user has in front.
+            let title = order.window ?? router.titleInBackground(of: app)
+            var found = await looker.choose(app: app, titled: title)
+            if order.window == nil, title != nil, case .failure(.noWindow) = found { found = await looker.choose(app: app, titled: nil) }
+            switch found {
             case .success(let chosen):
                 (place, picture, others) = (.window(chosen.window), chosen.picture, chosen.others)
             case .failure(.offLimits(let name)):
@@ -200,7 +208,7 @@ extension AppState {
         phase == .idle && approval == nil && voiceState == .off && !stepIsWaiting && !followUpIsPlanned && !hotKeyIsSetAside
             && !areaPicker.isShowing && NSApp.modalWindow == nil && setup.hasCheckedCLI
             // What is being done instantly was asked for just now, and goes first.
-            && !instant.isRunning
+            && !instant.isRunning && !teaching.isInUse
     }
 
     /// “Never mind”, “stop” or “cancel”, said or typed while Claude is about to go on by itself with something: it doesn't.
@@ -234,7 +242,7 @@ extension AppState {
 
     /// “Do It Now”, under something that Claude didn't go on with by itself. Returns whether it has begun.
     func doNow(_ request: String) -> Bool {
-        send(request, mode: .act, takesAttachments: false)
+        send(RequestWords(request, madeAgain: true), mode: .act, takesAttachments: false)
     }
 
     // MARK: For instant commands

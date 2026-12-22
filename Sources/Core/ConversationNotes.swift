@@ -20,6 +20,19 @@ struct ConversationNotes: Equatable {
     private(set) var offLimits: [String]?
     /// The tag that says what Wingsuit waits for (`WaitPrompts.tag`). Nil if Claude knows of nothing, as at first.
     private(set) var waiting: String?
+    private(set) var folders: [String]?
+    /// Changes to files the user has taken back since Claude's last message.
+    private var undone: [Undone] = []
+
+    /// A change to files that was taken back, all of it or in part.
+    struct Undone: Equatable {
+        var id: UUID
+        /// In words without names.
+        var what: String
+        /// How many of its changes were, and how many there were.
+        var back: Int
+        var count: Int
+    }
     /// What Claude changed with its own tools during the request in progress. It counts
     /// as known once the request has finished, as Claude then had the results.
     private var claudesChanges: [MemoryBook.Change] = []
@@ -29,13 +42,29 @@ struct ConversationNotes: Equatable {
         memory = nil
         offLimits = nil
         waiting = nil
+        folders = nil
+        undone = []
         claudesChanges = []
     }
 
+    /// The user took back a change of Claude's to files. Claude hears of it with the next message, and once: how far it
+    /// has got in the end, should it have taken more than one try.
+    mutating func noteUndone(_ change: Undone) {
+        undone.removeAll { $0.id == change.id }
+        undone.append(change)
+    }
+
     /// The lines for the next message, given how things are now, or nil if there is
-    /// nothing to add. Afterwards they count as said. `waiting`: the tag for what Wingsuit waits for, if anything.
-    mutating func lines(memory now: Memory, offLimits names: [String], waiting tag: String? = nil) -> String? {
+    /// nothing to add. Afterwards they count as said. `folders`: those Claude can work in, as `FolderNotes.entry` has them.
+    /// `waiting`: the tag for what Wingsuit waits for, if anything.
+    mutating func lines(memory now: Memory, offLimits names: [String], folders chosen: [String] = [], waiting tag: String? = nil) -> String? {
         var lines: [String] = []
+        if folders != chosen {
+            if !chosen.isEmpty || folders != nil { lines.append(FolderNotes.line(chosen.map(Self.oneLine))) }
+            folders = chosen
+        }
+        lines += undone.map { FolderNotes.undone($0.what, back: $0.back, of: $0.count) }
+        undone = []
         if offLimits != names {
             // At the start of a conversation, an empty list goes without saying.
             if !names.isEmpty || offLimits != nil { lines.append(Self.offLimitsLine(names)) }

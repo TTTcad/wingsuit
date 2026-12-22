@@ -67,11 +67,11 @@ enum ActionLabel {
         case .pressKey: return (try? KeyPresses(arguments))?.label ?? "Pressing a key"
         case .moveMouse: return MouseMove.isByAmount(arguments) ? "Moving the mouse" : "Pointing"
         case .chooseMenu: return "Choosing " + ((try? MenuPath(arguments))?.lastTitle ?? "from a menu")
-        case .wait: return "Waiting…"
         case .doActions:
             guard let first = (try? ActionBatch.steps(from: .object(arguments.members)))?.first else { return "Working" }
             return words(first.tool, ToolArguments(first.arguments))
-        case .openApp, .openURL, .screenshot, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting:
+        case .wait, .openApp, .openURL, .useApp, .bringToFront, .screenshot, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
+             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
             return ActionDescriber.describe(toolName: tool.rawValue, input: .object(arguments.members)).title
         }
     }

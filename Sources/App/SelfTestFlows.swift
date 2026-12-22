@@ -749,7 +749,7 @@ extension SelfTest {
               (harness.lastAssistantText ?? "").contains("Take a screenshot first"), harness.summary())
 
         // 8. The bar can be closed while Claude works.
-        sent = state.send(TestHarness.request("In the background", [["sleep": 0.8], ["say": "Ready"]]), mode: .act)
+        sent = state.send(TestHarness.request("Get ready", [["sleep": 0.8], ["say": "Ready"]]), mode: .act)
         state.hidePanel()
         let hidden = !panel.isVisible && state.phase == .working
         _ = await waitUntil(5) { state.phase == .idle }
@@ -944,7 +944,7 @@ extension SelfTest {
         await turn(harness, "Bad luck", [clickHere, ["say": "Click it."], ["then": [[["error": "API Error: Connection error."]], [["say": "Second try."]]]]],
                    mode: .guide)
         state.userClicked(atOverlayPoint: spot)
-        done = await waitUntil(8) { state.phase == .idle && harness.kinds.last == .problem("Couldn't reach Claude. Check your internet connection and try again.") }
+        done = await waitUntil(8) { state.phase == .idle && harness.kinds.last == .problem("Couldn’t reach Claude. Check your internet connection and try again.") }
         check("if fetching the next step fails, it can be tried again", done && state.offersNextStep && state.draft.isEmpty, harness.summary())
         state.nextStep()
         done = await waitUntil(8) { state.phase == .idle && harness.lastAssistantText == "Second try." }
@@ -1038,10 +1038,10 @@ extension SelfTest {
         sent = state.offersNextStep
         while state.offersNextStep, harness.received.count - before <= limit + 1 {
             state.nextStep()
-            _ = await waitUntil(5) { state.phase == .idle && (state.offersNextStep || harness.kinds.last == .note("That's a lot of steps. Ask again to keep going.")) }
+            _ = await waitUntil(5) { state.phase == .idle && (state.offersNextStep || harness.kinds.last == .note("That’s a lot of steps. Ask again to keep going.")) }
         }
         check("a guide stops asking Claude for more after \(limit) steps", sent && harness.received.count - before == limit
-              && harness.kinds.last == .note("That's a lot of steps. Ask again to keep going."), "\(harness.received.count - before) steps")
+              && harness.kinds.last == .note("That’s a lot of steps. Ask again to keep going."), "\(harness.received.count - before) steps")
         state.dismissHighlights()
         await testWatchingSteps(harness)
         state.dismissHighlights()
@@ -1386,7 +1386,7 @@ extension SelfTest {
             harness.kinds.filter { if case .approval = $0 { return true } else { return false } }.count
         }
         check("at first Claude asks only for important things", state.askLevel == .important
-              && (harness.received.last ?? "").hasPrefix("[mode: do] [ask: important] [time: "), harness.received.last ?? "")
+              && (harness.received.last ?? "").hasPrefix("[mode: do] [ask: important] [background: if asked] [time: "), harness.received.last ?? "")
 
         // Never: Claude is told, and a question it asks anyway needs no answer.
         state.setAskLevel(.never)
@@ -1395,7 +1395,7 @@ extension SelfTest {
             ["tool": "request_approval", "args": ["action": "Send the message to Sam"], "echo": true],
         ]), mode: .act)
         var done = await waitUntil(5) { state.phase == .idle }
-        check("with Never, Claude is told not to ask", sent && done && (harness.received.last ?? "").hasPrefix("[mode: do] [ask: never] [time: "),
+        check("with Never, Claude is told not to ask", sent && done && (harness.received.last ?? "").hasPrefix("[mode: do] [ask: never] [background: if asked] [time: "),
               harness.received.last ?? "")
         check("and a question it asks anyway is allowed without showing a card",
               (harness.lastAssistantText ?? "").hasPrefix("RESULT APPROVED. The user chose in Wingsuit's settings never to be asked first")
@@ -1414,7 +1414,7 @@ extension SelfTest {
                   sent && state.approval?.action == "Click the circled spot" && clicks.isEmpty && circles.count == 1
                       && abs(circles[0].x - expected.x) < 1.5 && abs(circles[0].y - expected.y) < 1.5,
                   "\(state.approval?.action ?? "no question"); circles \(circles)")
-            check("and Claude is told which level was chosen", (harness.received.last ?? "").hasPrefix("[mode: do] [ask: every] [time: "))
+            check("and Claude is told which level was chosen", (harness.received.last ?? "").hasPrefix("[mode: do] [ask: every] [background: if asked] [time: "))
             state.answerApproval(allowed, event: nil)
             done = await waitUntil(8) { state.phase == .idle }
             let last = harness.lastAssistantText ?? ""
@@ -1759,7 +1759,7 @@ extension SelfTest {
         _ = await waitUntil(8) { harness.launches.count == launches + 2 }
         await turn(harness, "Without tools", [["sleep": 0.5], ["say": "I would click on Safari now"]])
         check("without its tools, Claude is not left talking to itself",
-              harness.kinds.last == .problem("Claude Code couldn't reach Wingsuit's tools. Try again.") && state.draft.hasPrefix("Without tools"),
+              harness.kinds.last == .problem("Claude Code couldn’t reach Wingsuit’s tools. Try again.") && state.draft.hasPrefix("Without tools"),
               harness.summary())
         harness.setToolsFail(false)
         _ = await waitUntil(8) { harness.launches.count == launches + 3 }
@@ -1809,14 +1809,14 @@ extension SelfTest {
         await turn(harness, "Limit", [["error": "You've hit your session limit · resets 3pm (America/Toronto)"]])
         if case .problem(let text)? = harness.kinds.last {
             check("a usage limit is explained as one, with the time it resets",
-                  text.hasPrefix("You've reached your Claude usage limit for now.") && text.contains("resets 3pm"), text)
+                  text.hasPrefix("You’ve reached your Claude usage limit for now.") && text.contains("resets 3pm"), text)
         } else {
             check("a usage limit is explained as one, with the time it resets", false, harness.summary())
         }
         check("the words of a request that came to nothing are put back", state.draft.hasPrefix("Limit\n"), String(state.draft.prefix(40)))
         await turn(harness, "Offline", [["error": "API Error: Connection error."]])
         check("no internet is explained as such",
-              harness.kinds.last == .problem("Couldn't reach Claude. Check your internet connection and try again."), harness.summary())
+              harness.kinds.last == .problem("Couldn’t reach Claude. Check your internet connection and try again."), harness.summary())
         await turn(harness, "Busy", [["error": "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"]])
         check("a busy Claude is explained as such",
               harness.kinds.last == .problem("Claude is very busy right now. Wait a minute, then try again."), harness.summary())
@@ -1844,7 +1844,7 @@ extension SelfTest {
         ])
         check("after a model Claude can't use, the bar goes back to the one that worked",
               state.modelID == ModelCatalog.defaultID && harness.kinds.last
-                  == .problem("Claude can't use Nope 1. It may not exist, or your plan may not include it. You're back on Auto."),
+                  == .problem("Claude can’t use Nope 1. It may not exist, or your plan may not include it. You’re back on Auto."),
               harness.summary())
         await turn(harness, "Right model", [["say": "Right model"]])
         let modelArguments = harness.launchArguments(harness.launches.count - 1)
@@ -1856,7 +1856,7 @@ extension SelfTest {
         harness.setSignedOut(true)
         await turn(harness, "While signed out", [["error": "Failed to authenticate: OAuth session expired and could not be refreshed"]])
         check("a signed-out Claude Code is reported in plain words",
-              harness.kinds.last == .problem("You're signed out of Claude. Sign in, then try again."), harness.summary())
+              harness.kinds.last == .problem("You’re signed out of Claude. Sign in, then try again."), harness.summary())
         _ = await waitUntil(8) { state.setup.signedIn == false }
         check("the checklist comes back, asking for a sign-in", state.setup.signedIn == false && state.showsChecklist)
         let rows = state.items.count
@@ -1956,7 +1956,7 @@ extension SelfTest {
         _ = await waitUntil(5) { state.approval != nil && state.approvalCanBeAllowed }
         await snooze(0.4)    // the bar has finished resizing
         // Measured from the bar's bottom right corner. The text field is below them.
-        for (button, place) in [("Allow", CGPoint(x: 58, y: 94)), ("Don't Allow", CGPoint(x: 142, y: 94))] {
+        for (button, place) in [("Allow", CGPoint(x: 58, y: 94)), ("Don’t Allow", CGPoint(x: 142, y: 94))] {
             let before = timesIgnored(button)
             await postClick(at: CGPoint(x: window.frame.width - place.x, y: place.y), in: window)
             check("a click on \(button) reaches it at once, and does not count when Claude made it",
@@ -2074,7 +2074,7 @@ extension SelfTest {
         _ = await listening()
         state.toggleVoice()    // the button again: finished talking
         _ = await waitUntil(3) { state.voiceState == .off }
-        check("if nothing was understood, the bar says so", state.hint == Hint(text: "Claude didn't catch that. Try again, or type instead."))
+        check("if nothing was understood, the bar says so", state.hint == Hint(text: "Claude didn’t catch that. Try again, or type instead."))
         state.toggleVoice()
         check("the remark goes away with the next try", await listening() && state.hint == nil)
         speech.rehearseRefusal()
@@ -2087,12 +2087,12 @@ extension SelfTest {
         state.toggleVoice()
         _ = await listening()
         speech.rehearse(trouble: .nothingHeard)
-        check("silence is not treated as a fault", state.hint?.text.hasPrefix("Claude didn't catch that") == true, state.hint?.text ?? "no remark")
+        check("silence is not treated as a fault", state.hint?.text.hasPrefix("Claude didn’t catch that") == true, state.hint?.text ?? "no remark")
         state.toggleVoice()
         _ = await listening()
         speech.rehearse(trouble: .other("a rehearsed fault"))
         check("a fault in speech recognition is named", state.voiceState == .off
-              && state.hint == Hint(text: "Speech recognition isn't working right now. Try again, or type instead."))
+              && state.hint == Hint(text: "Speech recognition isn’t working right now. Try again, or type instead."))
         check("none of this reached Claude", harness.received.count == received && state.phase == .idle)
 
         // Half a sentence is never sent.
@@ -2148,16 +2148,16 @@ extension SelfTest {
         speech.rehearse(hearing: "old")
         speech.rehearse(hearing: "old pictures")
         check("what was said before is kept", state.draft == "delete the old pictures", state.draft)
-        speech.problemForTesting = "The microphone couldn't be started."
+        speech.problemForTesting = "The microphone couldn’t be started."
         speech.rehearseAnotherMicrophone()
         _ = await waitUntil(2) { state.voiceState == .off }
         check("also if the new microphone does not work", isKept("delete the old pictures"), state.draft)
         speech.problemForTesting = nil
         await listenAgain()
-        speech.problemForTesting = "The microphone couldn't be started."
+        speech.problemForTesting = "The microphone couldn’t be started."
         speech.rehearseAnotherMicrophone()
         _ = await waitUntil(2) { state.voiceState == .off }
-        check("if nothing had been said yet, the bar says what is wrong", state.hint == Hint(text: "The microphone couldn't be started.") && state.draft.isEmpty,
+        check("if nothing had been said yet, the bar says what is wrong", state.hint == Hint(text: "The microphone couldn’t be started.") && state.draft.isEmpty,
               state.hint?.text ?? "no remark")
         speech.problemForTesting = nil
         await listenAgain()

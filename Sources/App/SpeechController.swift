@@ -88,6 +88,8 @@ final class SpeechController {
     /// When what was heard so far is a whole command that is done at once, such as “volume up”, how long a quiet after it
     /// is enough; nil for everything else. Asked after `onPartial`. See `InstantQuiet`.
     var quietForCommand: (() -> CommandQuiet?)?
+    /// Whether it is none yet, but may be the beginning of one that goes at once, such as “volume”. See `InstantBeginnings`.
+    var mayBecomeCommand: (() -> Bool)?
 
     /// Why speech recognition gave up.
     enum Trouble: Equatable, Sendable {
@@ -160,8 +162,10 @@ final class SpeechController {
     /// `stoppedAt`.
     private var command: CommandQuiet?
     private var quickEnd = QuickEnd()
-    /// The user has said that there is more to come, so what was heard before that is no command.
+    /// The user has said that there is more to come, so what was heard before that is no command. When it is all heard again, that
+    /// holds until there are more words than these.
     private var hasMoreToSay = false
+    private var wordsBeforeMore = 0
     private var commandTimer: Task<Void, Never>?
     private var stoppedAt = 0.0
     /// The microphone is off, and recognition has yet to hear what was only kept since it was asked for its last word.
@@ -243,6 +247,8 @@ final class SpeechController {
     private var soundIsComing: Bool { isHearing && (engine != nil || soundIsMadeUpForTesting) }
     /// The self-test makes up the microphone's sound, piece by piece, as the real one would deliver it.
     var soundIsMadeUpForTesting = false
+    /// In the self-test, whether a recognition that takes over hears it all again, or only what comes then.
+    var hearsAgainForTesting = false
 
     /// The microphone goes off, and what was heard is delivered once the last words are worked out.
     private func endListening(cutShort: Bool = false) {
@@ -250,6 +256,7 @@ final class SpeechController {
         stage = .finishing
         wasCutShort = cutShort
         stoppedAt = Self.clock()
+        hasMoreToSay = false    // whatever comes now is all there is
         silenceTimer?.cancel()
         // Between two microphones nobody is working on the last words.
         guard isHearing else { return deliver(isComplete: false) }
@@ -291,6 +298,7 @@ final class SpeechController {
         if lastWordsAt != nil { lastWordsAt = now }
         command = nil
         hasMoreToSay = quickEnd.isAsking
+        wordsBeforeMore = spoken.wordCount
         quickEnd.goOn()
         letGoAt = nil
         checkWhetherDone()
@@ -325,7 +333,7 @@ final class SpeechController {
 
             guard let recognizer = SFSpeechRecognizer(locale: language.locale()) ?? SFSpeechRecognizer(),
                   recognizer.isAvailable else {
-                fail("Speech recognition isn't available right now. Check your internet connection, or try typing.")
+                fail("Speech recognition isn’t available right now. Check your internet connection, or try typing.")
                 return
             }
             self.recognizer = recognizer
@@ -360,7 +368,7 @@ final class SpeechController {
             return problemForTesting
         }
 
-        guard recognizer != nil else { return "Speech recognition isn't available right now." }
+        guard recognizer != nil else { return "Speech recognition isn’t available right now." }
         // Sound is kept from the first moment on, until recognition is there to hear it.
         let relay = SoundRelay<AVAudioPCMBuffer>(keeping: QuickEnd.soundKept)
         relay.hold(keeping: 0)
@@ -384,7 +392,7 @@ final class SpeechController {
             try engine.start()
         } catch {
             inputNode.removeTap(onBus: 0)
-            return "The microphone couldn't be started. \(error.localizedDescription)"
+            return "The microphone couldn’t be started. \(error.localizedDescription)"
         }
 
         self.engine = engine
@@ -401,7 +409,9 @@ final class SpeechController {
     }
 
     /// Starts a recognition, in place of the one before. It hears the sound kept so far, and then what the microphone hears.
-    private func startRecognition() {
+    /// `again`: before that, all the one before heard, too. Whether it does.
+    @discardableResult
+    private func startRecognition(again: Bool = false) -> Bool {
         recognitionID += 1
         let id = recognitionID
         sound?.end()
@@ -409,7 +419,7 @@ final class SpeechController {
         task?.cancel()
         task = nil
         // In the self-test the words come from the test; see `rehearse`.
-        guard !SafeMode.isOn, let recognizer, let relay else { return }
+        guard !SafeMode.isOn, let recognizer, let relay else { return again && hearsAgainForTesting }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
@@ -417,7 +427,8 @@ final class SpeechController {
         // Requiring on-device recognition fails outright on a Mac that has not
         // downloaded the dictation model for the language.
         let sound = RecognitionSound(for: request)
-        relay.send(to: sound.take)
+        let hearsAgain = again && relay.sendAgain(to: sound.take)
+        if !hearsAgain { relay.send(to: sound.take) }
         self.sound = sound
         task = recognizer.recognitionTask(with: request, resultHandler: Self.makeResultHandler { [weak self] text, endsPhrase, isFinal, trouble in
             DispatchQueue.main.async {
@@ -426,6 +437,7 @@ final class SpeechController {
                 }
             }
         })
+        return hearsAgain
     }
 
     /// Recognition gets no more sound, so that it says all it has made out. The microphone stays on, and what it hears is kept.
@@ -435,12 +447,19 @@ final class SpeechController {
         sound = nil
     }
 
-    /// The user goes on talking after all, or may: another recognition hears the sound kept, and goes on from there. What was
-    /// heard before stays in front of it.
+    /// Whether another recognition could hear all of it again now. Only then is it asked before there is a whole command.
+    private var canHearAgain: Bool { spoken.canHearAgain && (SafeMode.isOn ? hearsAgainForTesting : relay?.canSendAgain == true) }
+
+    /// The user goes on talking after all, or may: another recognition hears it all again, and what comes then, so that it is one
+    /// sentence for it, too. If that is too much, it only hears the sound kept, and what was heard before stays in front of it.
     private func goOnListening() {
-        hasMoreToSay = false
-        spoken.goOn()
-        startRecognition()
+        if startRecognition(again: spoken.canHearAgain) {
+            spoken.hearAgain()
+            wordsBeforeMore = spoken.wordCount
+        } else {
+            hasMoreToSay = false
+            spoken.goOn()
+        }
     }
 
     /// The microphone is off. Another recognition hears what was only kept, and that is all it gets.
@@ -544,6 +563,7 @@ final class SpeechController {
         if spoken.text != before {
             lastWordsAt = Self.clock()
             onPartial?(spoken.text)
+            if !quickEnd.isAsking, spoken.wordCount > wordsBeforeMore { hasMoreToSay = false }
             command = hasMoreToSay ? nil : quietForCommand?()
             if stage == .listening {
                 checkWhetherDone()    // a pause after speaking ends the request
@@ -566,11 +586,11 @@ final class SpeechController {
         if spoken.text.isEmpty {
             switch trouble {
             case .dictationIsOff:
-                return fail("To talk to Claude, turn on Dictation in your Mac's Keyboard settings.", remedy: .openDictationSettings)
+                return fail("To talk to Claude, turn on Dictation in your Mac’s Keyboard settings.", remedy: .openDictationSettings)
             case .other(let description):
                 Log.write("Speech recognition ended with \(description)")
                 // After the microphone is off, this is just one way of saying that nothing was understood.
-                if wasListening { return fail("Speech recognition isn't working right now. Try again, or type instead.") }
+                if wasListening { return fail("Speech recognition isn’t working right now. Try again, or type instead.") }
             case .nothingHeard, nil:
                 break
             }
@@ -601,7 +621,7 @@ final class SpeechController {
         // A whole command goes sooner than other words. Once recognition was asked for its last word, that is seen through.
         // Between two microphones, there is nobody to ask.
         if isHearing, quickEnd.isAsking || (timings != nil && letGoAt == nil) {
-            switch quickEnd.next(facts, now: now) {
+            switch quickEnd.next(facts, now: now, mayBecomeCommand: { canHearAgain && mayBecomeCommand?() == true }) {
             case .none: break
             case .wait(let latest): until = min(until, latest)
             case .ask:

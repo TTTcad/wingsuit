@@ -58,6 +58,9 @@ struct SavedRequestsSettingsSection: View {
             }
             HStack {
                 Spacer()
+                Button(TeachWording.title) { later { app.startTeaching() } }
+                    .disabled(saved.isFull || app.isBusy)
+                    .help(TeachWording.help)
                 Button("Add Saved Request…") { later { app.addSavedRequest() } }
                     .disabled(saved.isFull || app.isBusy)
             }
@@ -74,7 +77,7 @@ struct SavedRequestsSettingsSection: View {
         if app.isBusy { return "You can add or edit saved requests once Claude is done." }
         return saved.isFull
             ? "That’s the most Wingsuit keeps: \(SavedRequestList.limit). Delete one to make room for another."
-            : "Run them with one click from Wingsuit in the menu bar, or from the empty chat. To save one you’ve asked for, right-click it in the chat or in History."
+            : "Run them with one click from Wingsuit in the menu bar, or from the empty chat. To save one you’ve asked for, right-click it in the chat or in History. Or teach Wingsuit: do a task once while it watches, and Claude writes the request."
     }
 
     /// Dialogs wait until the click that opens them has been handled.

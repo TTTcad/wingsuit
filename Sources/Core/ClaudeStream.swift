@@ -338,19 +338,19 @@ struct ClaudeFailure: Equatable {
         if mentions("usage policy", "unable to respond to this request", "safeguards flagged", "can't respond to this message",
                     "can't help with this. start a new session") {
             return ClaudeFailure(kind: .refused,
-                                 message: "Claude's safety checks stopped this request, which can happen with harmless ones too. Try asking in a different way, or start a new conversation.")
+                                 message: "Claude’s safety checks stopped this request, which can happen with harmless ones too. Try asking in a different way, or start a new conversation.")
         }
         if mentions("does not have access to claude", "doesn't have access to claude", "can't use your claude subscription") {
             return ClaudeFailure(kind: .noAccess,
-                                 message: "Claude didn't accept this account. Wingsuit needs one with a paid Claude plan, such as Pro or Max.")
+                                 message: "Claude didn’t accept this account. Wingsuit needs one with a paid Claude plan, such as Pro or Max.")
         }
         if mentions("you've hit your"), let model = model(in: lower, followedBy: " limit") {
             if let limitResets {
                 return ClaudeFailure(kind: .usageLimit,
-                                     message: "You've reached your limit for \(model). \(PlanUsageWording.sentence("It resets \(limitResets)")) You can pick another model at the top of this window.")
+                                     message: "You’ve reached your limit for \(model). \(PlanUsageWording.sentence("It resets \(limitResets)")) You can pick another model at the top of this window.")
             }
             return ClaudeFailure(kind: .usageLimit,
-                                 message: "You've reached your limit for \(model). You can pick another model at the top of this window. Claude Code says: “\(shortened(text, limit: 200))”")
+                                 message: "You’ve reached your limit for \(model). You can pick another model at the top of this window. Claude Code says: “\(shortened(text, limit: 200))”")
         }
         if (mentions("you've hit your") && mentions("limit", "budget"))
             || mentions("usage limit", "limit reached", "spend limit", "rate limit", "rate_limit", "too many requests",
@@ -358,16 +358,16 @@ struct ClaudeFailure: Equatable {
             // What is spent on top of the plan has limits of its own, which the plan's don't tell about.
             if let limitResets, !mentions("spend", "budget", "credit", "extra usage") {
                 return ClaudeFailure(kind: .usageLimit,
-                                     message: "You've reached your Claude usage limit for now. \(PlanUsageWording.sentence("It resets \(limitResets)"))")
+                                     message: "You’ve reached your Claude usage limit for now. \(PlanUsageWording.sentence("It resets \(limitResets)"))")
             }
             return ClaudeFailure(kind: .usageLimit,
-                                 message: "You've reached your Claude usage limit for now. Claude Code says: “\(shortened(text, limit: 200))”")
+                                 message: "You’ve reached your Claude usage limit for now. Claude Code says: “\(shortened(text, limit: 200))”")
         }
         if mentions("issue with the selected model", "model_not_found", "not a recognized model",
                     "is not available with the claude")
             || (mentions("model") && mentions("not found", "isn't recognized", "doesn't recognize")) {
             return ClaudeFailure(kind: .model,
-                                 message: "Claude can't use that model. It may not exist, or your plan may not include it.")
+                                 message: "Claude can’t use that model. It may not exist, or your plan may not include it.")
         }
         // The sign-in is fine, but another Claude Code is renewing it at this moment, or was interrupted while it did.
         if mentions("another claude code process") {
@@ -380,20 +380,20 @@ struct ClaudeFailure: Equatable {
         if mentions("failed to authenticate", "not logged in", "/login", "login expired", "oauth token", "oauth session",
                     "invalid api key", "authentication_error", "unauthorized", "please log in", "api error: 401") {
             return ClaudeFailure(kind: .signedOut,
-                                 message: "You're signed out of Claude. Sign in, then try again.")
+                                 message: "You’re signed out of Claude. Sign in, then try again.")
         }
         if mentions("enotfound", "econnrefused", "econnreset", "etimedout", "ehostunreach", "enetunreach",
                     "fetch failed", "network error", "network is unreachable", "connection error", "connection refused",
                     "connection dropped", "unable to connect", "can't reach", "getaddrinfo", "no internet",
                     "request timed out", "check your internet") {
             return ClaudeFailure(kind: .offline,
-                                 message: "Couldn't reach Claude. Check your internet connection and try again.")
+                                 message: "Couldn’t reach Claude. Check your internet connection and try again.")
         }
         if text.isEmpty {
             return ClaudeFailure(kind: .other, message: "Something went wrong. Try again.")
         }
         if lower.hasPrefix("api error") {
-            return ClaudeFailure(kind: .other, message: "Claude couldn't answer. Claude Code says: “\(shortened(text))”")
+            return ClaudeFailure(kind: .other, message: "Claude couldn’t answer. Claude Code says: “\(shortened(text))”")
         }
         return ClaudeFailure(kind: .other, message: shortened(text))
     }

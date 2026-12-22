@@ -37,7 +37,8 @@ extension AppState {
 
     /// The line beside the Stop button.
     var workingLine: String {
-        claudeWaitsForUser && phase == .working ? Self.waitingForYouLine : statusLine.isEmpty ? "Working…" : statusLine
+        if needsScreen { return BackgroundWording.needsScreen + "…" }
+        return claudeWaitsForUser && phase == .working ? Self.waitingForYouLine : statusLine.isEmpty ? "Working…" : statusLine
     }
 
     /// What the chat says Claude is doing now: `usual`, or that it takes in what the user added, until it has.
@@ -175,6 +176,10 @@ extension AppState {
         let row = append(.user(words.shown), attachments: attached.map(\.label), isAddition: true)
         history.requestAddedTo(words.shown, rowID: row, attached: AttachedKinds(attached.map(\.kind)))
         turnWasSpoken = spoken    // whether Wingsuit listens on after the reply goes by what was said last
+        if words.areTheUsers {
+            router.userAdded(words.text)
+            placeSaid = BackgroundWish.place(in: words.text) ?? placeSaid
+        }
         router.talk.additions.add(Addition(rowID: row, text: words.text, attachments: attached, areTheUsersWords: words.areTheUsers,
                                               alreadyDone: alreadyDone))
         showStatus(Self.takingInLine)
@@ -228,8 +233,8 @@ extension AppState {
               let message = router.talk.additions.handOver(messageID: ClaudeStream.newMessageID()) else { return nil }
         // What it says here may never be read, so the next request says it again.
         let waits = WaitPrompts.tag(waiting.waits, now: Date())
-        let content = AdditionQueue.content(message.additions, waiting: waits == conversationNotes.waiting ? nil : waits ?? WaitPrompts.nothingTag,
-                                            done: instant.notes)
+        let content = AdditionQueue.content(message.additions, background: router.mode.mayOperate ? alwaysInBackground(typesOver: router.keysOnlyFor != nil) : nil,
+                                            waiting: waits == conversationNotes.waiting ? nil : waits ?? WaitPrompts.nothingTag, done: instant.notes)
         do {
             try session.send(ClaudeStream.userMessageLine(content: content, id: message.id, whileWorking: true))
         } catch {
@@ -369,13 +374,15 @@ extension AppState {
     // MARK: Typing in the chat while Claude works
 
     /// The user clicked in the chat's text field, or opened the chat with the shortcut to type. Claude gives way before the
-    /// chat gets the keyboard, so that nothing it is typing into the user's app ends up in the chat. `justOpened`: with the
-    /// shortcut, perhaps only to see how it is going.
+    /// chat gets the keyboard, so that nothing it is typing into the user's app ends up in the chat. While it works in the
+    /// background, its keys go to one app alone: then the chat has the keyboard at once, and nothing waits for what is typed
+    /// there (`ToolRouter.leavesUserAlone`). `justOpened`: with the shortcut, perhaps only to see how it is going.
     func typeWhileWorking(justOpened: Bool = false) {
         guard phase == .working, voiceState == .off, panel?.isVisible == true else { return }
         if justOpened { router.talk.opened() } else { router.talk.typed() }
         guard !typesWhileWorking else { return }
         typingSerial += 1
+        guard !leavesScreenToUser else { return giveChatTheKeyboard() }
         let serial = typingSerial
         Task {
             // The key under way, and those that macOS is still passing on.
@@ -383,14 +390,18 @@ extension AppState {
             while self.router.input.isPressingKeys, Date() < deadline { await snooze(0.01) }
             await snooze(0.05)
             // Not if Claude goes on by now, as the user has allowed what it asked, or another request has begun.
-            guard self.typingSerial == serial, self.phase != .stopping, self.router.talk.floor.isInTextField,
-                  let panel = self.panel, panel.isVisible else { return }
-            // To write with their own input method, if that has made way for Claude's keys.
-            self.router.input.restoreInputSource()
-            self.typesWhileWorking = self.phase == .working
-            panel.allowKeyboard()
-            panel.show(focus: true)
+            guard self.typingSerial == serial, self.phase != .stopping, self.router.talk.floor.isInTextField else { return }
+            self.giveChatTheKeyboard()
         }
+    }
+
+    func giveChatTheKeyboard() {
+        guard let panel, panel.isVisible else { return }
+        // To write with their own input method, if that has made way for Claude's keys.
+        router.input.restoreInputSource()
+        typesWhileWorking = phase == .working
+        panel.allowKeyboard()
+        panel.show(focus: true)
     }
 
     /// The chat gives the keyboard back to the user's app, where Claude's keys go; or has lost it.

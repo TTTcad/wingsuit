@@ -240,7 +240,7 @@ extension SelfTest {
                   done && harness.lastAssistantText == "Clicked the other one" && world.clicks == [600] && clickResults.first == ToolRouter.userSpokeMessage && world.alerts == [.done],
                   "clicks \(world.clicks); \(clickResults.map { $0.prefix(60) }); \(harness.summary())")
             check("Claude Code gets the words once, as the user's own, to read as soon as it can",
-                  messages.count == 2 && messages.last?["text"] == "\(Prompts.additionTag)\nno, the other one"
+                  messages.count == 2 && messages.last?["text"] == .string(Prompts.addition(["no, the other one"], background: false))
                       && messages.last?["priority"] == "next" && messages.last?["origin"]?["kind"] == "human"
                       && messages.last?["mid_turn"] == .bool(!leaves) && messages.last?["uuid"]?.stringValue?.isEmpty == false
                       && messages.first?["uuid"]?.stringValue?.isEmpty == false && messages.first?["priority"] == .null,
@@ -420,7 +420,7 @@ extension SelfTest {
         }
         _ = await ended(world)
         check("several are given to Claude together, in order", harness.receivedMessages.last?["text"]
-              == "\(Prompts.additionTag)\nthe blue one\nno, green" && harness.received.count == received + 2, harness.received.last ?? "")
+              == .string(Prompts.addition(["the blue one", "no, green"], background: false)) && harness.received.count == received + 2, harness.received.last ?? "")
 
         // While a tool that isn't Wingsuit's is at work: Claude Code gets them at once.
         await tidyUp(world)
@@ -783,7 +783,7 @@ extension SelfTest {
             let asked = await ask()
             _ = await say(words, world)
             _ = await ended(world)
-            check("“\(words)” answers Claude's question: \(answer == .allowed ? "Allow" : "Don't Allow")", asked
+            check("“\(words)” answers Claude's question: \(answer == .allowed ? "Allow" : "Don’t Allow")", asked
                   && world.rows.contains(.approval(action: "Send it", answer: answer)) && world.additions.isEmpty
                   && (harness.lastAssistantText ?? "").hasPrefix(result), harness.summary())
         }
@@ -826,10 +826,10 @@ extension SelfTest {
         _ = await say("no, send it to Sam instead", world)
         _ = await ended(world)
         let answer = harness.toolResults.last { $0.tool == "request_approval" }?.text ?? ""
-        check("anything else means Don't Allow, and goes to Claude", asked
+        check("anything else means Don’t Allow, and goes to Claude", asked
               && world.rows.contains(.approval(action: "Send it", answer: .denied)) && world.additions == ["no, send it to Sam instead"]
               && answer.hasPrefix("DENIED.") && answer.hasSuffix(ToolRouter.wordsFollowNo)
-              && harness.received.last == "\(Prompts.additionTag)\nno, send it to Sam instead", "\(answer.suffix(120)); \(harness.summary())")
+              && harness.received.last == Prompts.addition(["no, send it to Sam instead"], background: false), "\(answer.suffix(120)); \(harness.summary())")
         check("which can act again once it has read them", world.clicks == [300] && (harness.lastAssistantText ?? "").hasPrefix("RESULT Clicked."),
               harness.lastAssistantText ?? "")
 
@@ -934,7 +934,7 @@ extension SelfTest {
         check("then Claude types on, and not into the chat", typedThem && world.keysInChat == 0 && !panel.isKey && !panel.window.allowsKeyStatus
               && !state.typesWhileWorking, "\(world.keys) keys, \(world.keysInChat) of them in the chat")
         _ = await ended(world)
-        check("having read both", harness.receivedMessages.last?["text"] == "\(Prompts.additionTag)\nin small letters\nand without a full stop"
+        check("having read both", harness.receivedMessages.last?["text"] == .string(Prompts.addition(["in small letters", "and without a full stop"], background: false))
               && (harness.lastAssistantText ?? "").hasPrefix("RESULT Typed the text."), harness.lastAssistantText ?? "")
 
         // Left in the text field: Claude goes on after a while, and takes the keyboard back before it types.
@@ -993,7 +993,7 @@ extension SelfTest {
         let blocks = harness.receivedBlocks.last ?? []
         check("what is attached goes with what is added", state.tray.isEmpty && row?.attachments.count == 1
               && blocks.count == 2 && blocks.first?["text"]?.stringValue?.contains("Buy milk") == true
-              && blocks.last?["text"] == "\(Prompts.additionTag)\nuse these", "\(blocks.map { $0.serializedString().prefix(80) })")
+              && blocks.last?["text"] == .string(Prompts.addition(["use these"], background: false)), "\(blocks.map { $0.serializedString().prefix(80) })")
         check("and counts in the history", state.history.entries.first?.attachments == 1 && state.history.entries.first?.canBeSaved == false)
     }
 

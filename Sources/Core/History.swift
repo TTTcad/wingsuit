@@ -130,6 +130,8 @@ struct HistoryEntry: Equatable, Identifiable {
     var attached: AttachedKinds?
     /// Wingsuit did it itself, at once, without asking Claude: the reply is Wingsuit's own.
     var instant: Bool
+    /// For a task the user taught Wingsuit: the saved request that came of it.
+    var savedID: UUID?
 
     init(id: UUID = UUID(), date: Date, text: String, mode: String, model: String = "",
          outcome: RequestOutcome = .done, reply: String = "", actions: [HistoryAction] = [], moreActions: Int = 0,
@@ -159,7 +161,7 @@ struct HistoryEntry: Equatable, Identifiable {
     /// What "Do Again" comes to for it. `selectionShortcut`: the shortcut for selected text, if it is on.
     func redoPlan(selectionShortcut: String?) -> RedoPlan {
         RedoPlan.forRequest(text: wholeText, origin: origin, attached: attached, attachments: attachments,
-                            selectionShortcut: selectionShortcut)
+                            selectionShortcut: selectionShortcut, savedID: savedID)
     }
 
     /// Whether it can go into the saved requests: only words that are the whole request.
@@ -169,6 +171,7 @@ struct HistoryEntry: Equatable, Identifiable {
 extension HistoryEntry: Codable {
     private enum CodingKeys: String, CodingKey {
         case id, date, text, additions, mode, model, outcome, reply, actions, moreActions, spoken, attachments, origin, attached, instant
+        case savedID = "saved"
     }
 
     /// Forgiving: only the words and the date must be there. Anything else that is
@@ -194,6 +197,7 @@ extension HistoryEntry: Codable {
         let origin = (try? container.decodeIfPresent(String.self, forKey: .origin)) ?? nil
         self.origin = origin.map(WordsOrigin.init(stored:)) ?? WordsOrigin.inferred(text: text, attachments: attachments)
         instant = ((try? container.decodeIfPresent(Bool.self, forKey: .instant)) ?? nil) ?? false
+        savedID = (try? container.decodeIfPresent(UUID.self, forKey: .savedID)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -213,6 +217,7 @@ extension HistoryEntry: Codable {
         try container.encode(origin.storedValue, forKey: .origin)
         if let attached, !attached.isEmpty { try container.encode(attached, forKey: .attached) }
         if instant { try container.encode(instant, forKey: .instant) }
+        try container.encodeIfPresent(savedID, forKey: .savedID)
     }
 }
 
@@ -416,6 +421,12 @@ struct HistoryDraft: Equatable {
         var toolName: String
         var input: JSONValue
     }
+    /// Once it is finished: where the lines are of actions that never reported back, by tool use id. Lists aside. And of those that
+    /// weren't done as far as is known: after Stop, a change to files isn't waited for, and may be made all the same.
+    private(set) var unreported: [String: Int] = [:]
+    private var notDone: [String: Int] = [:]
+    /// Of these, it is known what was really done.
+    private var reworded: Set<String> = []
 
     private struct RunningLine: Equatable {
         var index: Int
@@ -478,6 +489,7 @@ struct HistoryDraft: Equatable {
     /// ended as the list did.
     mutating func actionEnded(id: String, state: HistoryAction.State, progress: ActionBatch.Progress? = nil) {
         guard let lines = running.removeValue(forKey: id) else { return }
+        if state != .done, lines.count == 1, lines[0].step == nil, !reworded.contains(id) { notDone[id] = lines[0].index }
         for line in lines where entry.actions.indices.contains(line.index) {
             guard let step = line.step, let progress else {
                 entry.actions[line.index].state = state
@@ -485,6 +497,14 @@ struct HistoryDraft: Equatable {
             }
             entry.actions[line.index].state = step < progress.done ? .done : step == progress.failedAt ? .failed : .notDone
         }
+    }
+
+    /// Puts what was really done in place of what Claude set out to do, for an action that has started and not yet ended, or whose end
+    /// wasn't waited for.
+    mutating func actionReworded(id: String, text: String) {
+        if let index = notDone.removeValue(forKey: id) { running[id] = [RunningLine(index: index)] }
+        reworded.insert(id)
+        for line in running[id] ?? [] where entry.actions.indices.contains(line.index) { entry.actions[line.index].text = text }
     }
 
     /// Never with the question's words: Wingsuit's own questions quote the text to be typed.
@@ -516,6 +536,7 @@ struct HistoryDraft: Equatable {
         for line in running.values.joined() where entry.actions.indices.contains(line.index) {
             entry.actions[line.index].state = outcome.isDone ? .done : .notDone
         }
+        unreported = running.compactMapValues { $0.count == 1 && $0[0].step == nil ? $0[0].index : nil }.merging(notDone) { index, _ in index }
         running = [:]
         entry.outcome = outcome
         let reply = HistoryWording.shortened(reply, limit: Self.maximumReply)
@@ -599,6 +620,15 @@ enum HistoryWording {
             let host = URLComponents(string: address)?.host ?? ""
             return ("Opened \(host.isEmpty ? "a web page" : ActionDescriber.preview(host, limit: 50))", symbol)
 
+        case .useApp:
+            // Going back to the whole screen does nothing by itself.
+            let name = ActionDescriber.preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
+            return name.isEmpty ? nil : ("Worked in \(name) in the background", symbol)
+
+        case .bringToFront:
+            let name = ActionDescriber.preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
+            return ("Brought \(name.isEmpty ? "the app" : name) to the front", symbol)
+
         case .highlight:
             let items = ((try? arguments.optionalArray("items")) ?? nil) ?? []
             let first = items.first.flatMap { (try? ToolArguments($0).optionalString("label")) ?? nil }
@@ -618,6 +648,16 @@ enum HistoryWording {
 
         case .stopWaiting:
             return ("Stopped waiting", symbol)
+
+        // Files by how many there are, never by name.
+        case .listFiles: return ("Looked through a folder", symbol)
+        case .readFile: return ("Read a file", symbol)
+        case .changeFiles: return ((try? FileChangeInput(input)).map { FileWording.historyLine(FileCounts($0)) } ?? "Changed files", symbol)
+        case .newFile: return ("Made a text file", symbol)
+        case .undoFiles: return ("Undid the last change to files", symbol)
+
+        case .learnTask:
+            return ("Got ready to watch you do a task", symbol)
         }
     }
 
@@ -688,6 +728,8 @@ enum HistoryWording {
 
     /// Said rather than typed, as the History window and a copied request say.
     static let spokenFact = "Spoken"
+    /// Shown to Wingsuit once, rather than asked for.
+    static let taughtFact = "Taught"
 
     /// "With 2 attachments", or nil without any. What they were is never kept.
     static func attachmentsFact(_ count: Int) -> String? {
@@ -702,7 +744,8 @@ enum HistoryWording {
     /// The whole entry as plain text, for the clipboard. `when` is its date, written out.
     static func summary(of entry: HistoryEntry, when: String) -> String {
         var lines = [entry.text] + entry.additions.map(additionLine) + [""]
-        let facts = [modeTitle(entry.mode), when, entry.spoken ? spokenFact : "", attachmentsFact(entry.attachments) ?? "",
+        let facts = [modeTitle(entry.mode), when, entry.spoken ? spokenFact : "", entry.origin == .taught ? taughtFact : "",
+                     attachmentsFact(entry.attachments) ?? "",
                      entry.model, entry.instant && entry.outcome.isDone ? InstantWording.doneInstantly : entry.outcome.title].filter { !$0.isEmpty }
         lines.append(facts.joined(separator: " · "))
         if let reason = entry.outcome.reason { lines.append(reason) }

@@ -29,7 +29,9 @@ final class TalkGate {
 
     /// Nobody is saying anything, and nothing is on its way: Claude simply goes on. Nothing else is looked at then, so
     /// that nothing ever takes longer for this.
-    var isQuiet: Bool { additions.isSettled && !floor.isTaken(at: now()) }
+    var isQuiet: Bool { isQuiet(sharingKeyboard: true) }
+    /// The same for something that may not need the keyboard the user types with: see `Floor.isTaken`.
+    func isQuiet(sharingKeyboard: Bool) -> Bool { additions.isSettled && !floor.isTaken(at: now(), sharesKeyboard: sharingKeyboard) }
     /// Claude has not read something the user said.
     var hasWordsForClaude: Bool { !additions.isSettled }
     /// The user is typing in the chat, or thinking there: the keyboard is not to be taken from them now.
@@ -42,6 +44,7 @@ final class TalkGate {
         floor = Floor()
         additions.begin(messageID: messageID)
         keysWaitSince = nil
+        listWaitsSince = nil
         gaveUpWaiting = false
         userOnlyLooked = false
         setWaiting(0)
@@ -79,18 +82,48 @@ final class TalkGate {
     }
 
     /// Waits while the user is saying or typing something, or until `over`. Returns what becomes of the action that waited.
-    func waitForUser(unless over: () -> Bool) async -> Floor.Verdict {
+    func waitForUser(sharingKeyboard: Bool = true, unless over: () -> Bool) async -> Floor.Verdict {
         let since = now()
-        var verdict = floor.verdict(waitingSince: since, now: since, longest: longestWait)
+        var verdict = floor.verdict(waitingSince: since, now: since, longest: longestWait, sharesKeyboard: sharingKeyboard)
         guard verdict == .wait else { return verdict }
         Log.write("An action waits: the user is saying something")
         waiting += 1
         defer { setWaiting(max(waiting - 1, 0)) }
         while verdict == .wait, !over() {
             await snooze(0.02)
-            verdict = floor.verdict(waitingSince: since, now: now(), longest: longestWait)
+            verdict = floor.verdict(waitingSince: since, now: now(), longest: longestWait, sharesKeyboard: sharingKeyboard)
         }
         return verdict
+    }
+
+    /// Since when a list of changes to files waits, which goes on by itself meanwhile.
+    private var listWaitsSince: Double?
+
+    /// Whether the next change of such a list may begin. Asked all along, until `listEnded`.
+    func nextOfList(sharingKeyboard: Bool) -> Floor.Verdict {
+        guard listWaitsSince != nil || !isQuiet(sharingKeyboard: sharingKeyboard) else { return .goAhead }
+        guard !hasWordsForClaude else {
+            listEnded()
+            return .tellClaude
+        }
+        let now = self.now(), since = listWaitsSince ?? now
+        let verdict = floor.verdict(waitingSince: since, now: now, longest: longestWait, sharesKeyboard: sharingKeyboard)
+        guard verdict == .wait else {
+            listEnded()
+            return verdict
+        }
+        if listWaitsSince == nil {
+            waiting += 1
+            listWaitsSince = since
+        }
+        return .wait
+    }
+
+    /// It is over, perhaps stopped while it waited.
+    func listEnded() {
+        guard listWaitsSince != nil else { return }
+        listWaitsSince = nil
+        setWaiting(max(waiting - 1, 0))
     }
 
     /// Since when typing under way waits.

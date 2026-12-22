@@ -493,7 +493,7 @@ extension SelfTest {
         let resets = hour(3)
         let refusal: JSONValue = ["error": "You've hit your session limit · resets 3:45pm"]
         func problem() -> String { if case .problem(let text)? = harness.kinds.last { return text } else { return harness.summary(last: 2) } }
-        let expected = "You've reached your Claude usage limit for now. " + PlanUsageWording.sentence("It resets \(ResetTime.words(resets, now: Date()))")
+        let expected = "You’ve reached your Claude usage limit for now. " + PlanUsageWording.sentence("It resets \(ResetTime.words(resets, now: Date()))")
 
         // As the server says it with the request itself.
         await turn(harness, "Too much", [["limit": ["status": "rejected", "rateLimitType": "five_hour", "resetsAt": .int(Int(resets.timeIntervalSince1970))]], refusal])

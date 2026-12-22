@@ -146,23 +146,36 @@ extension SelfTest {
             await snooze(0.4)
             return true
         }, hear: { words, isFinal in
-            // The words are in all that the recognition says that heard them.
-            listener.rehearse(hearing: words.map { listener.recognitionsStarted == began ? "Hey Wingsuit, " + $0 : $0 }, isFinal: isFinal)
+            // The words are in all that a recognition says that heard them.
+            listener.rehearse(hearing: words.map { listener.recognitionsStarted == began || listener.hearsAgainForTesting ? "Hey Wingsuit, " + $0 : $0 }, isFinal: isFinal)
         }, isAsking: { listener.isAskingForTesting }, recognition: { listener.recognitionsStarted })
 
         for ear in [shortcut, wake] {
             await testWholeCommands(harness, hands, ear, microphone) { sounds }
             await testGoingOnAfterACommand(harness, hands, ear, microphone) { sounds }
             await testEndingWhileAsked(harness, hands, ear, microphone) { sounds }
+            speech.hearsAgainForTesting = true
+            listener.hearsAgainForTesting = true
+            await testHearingAgain(harness, hands, ear, microphone)
+            speech.hearsAgainForTesting = false
+            listener.hearsAgainForTesting = false
             // The listener goes on listening for the next “Hey Wingsuit”.
             check("\(ear.name): and all is over in the end", state.voiceState == .off && !ear.isAsking())
             microphone.stop()
         }
+        listener.hearsAgainForTesting = true
+        await testOneBreath(harness, hands, microphone) { sounds }
+        await testOthersTalking(harness, microphone) { sounds }
+        listener.hearsAgainForTesting = false
+        microphone.stop()
         state.setListensForWakeWord(false)
         listener.rehearses = false
         state.updateWakeListening()
         await testLettingGo(harness, hands, microphone) { sounds }
         await testTakingOverWhileAsked(harness, hands, microphone)
+        speech.hearsAgainForTesting = true
+        await testTakingOverAndHearingAgain(harness, microphone)
+        speech.hearsAgainForTesting = false
     }
 
     /// On a busy Mac the test may be late. Where it has something to do before a command goes, the listeners wait longer.
@@ -171,7 +184,7 @@ extension SelfTest {
         state.speech.longestWaitForCommand = QuickEnd.usualWait + more
         state.wakeListener.longestWaitForCommand = QuickEnd.usualWait + more
         let quiet: () -> CommandQuiet? = { [weak state] in
-            state?.quietForWhatIsSaid().map { CommandQuiet(seconds: $0.seconds + more, goesAtOnce: $0.goesAtOnce) }
+            state?.quietForWhatIsSaid().map { CommandQuiet(seconds: $0.seconds + more, goesAtOnce: $0.goesAtOnce, atLeast: $0.atLeast) }
         }
         state.speech.quietForCommand = quiet
         state.wakeListener.quietForCommand = quiet
@@ -313,6 +326,208 @@ extension SelfTest {
         ear.hear("Volume up.", true)
         let clicked = await waitUntil(1) { hands.done.count == 1 && state.voiceState == .off }
         check("\(ear.name): the clatter of a keyboard doesn’t hold it back for long", clicked && ear.recognition() - fourth <= 1, otherwise: "\(hands.done)")
+    }
+
+    /// As it is with a real microphone: a recognition that takes over hears all of it again.
+    private func testHearingAgain(_ harness: TestHarness, _ hands: InstantStandIn, _ ear: Ear, _ microphone: MadeUpMicrophone) async {
+        let state = harness.state
+        waitLonger(state)
+        // “Volume” may be the beginning of a command, whose last word isn't written yet.
+        hands.forget()
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts") }
+        var first = ear.recognition()
+        await say("Volume", ear, microphone)
+        check("\(ear.name): after the beginning of a command, recognition is asked for its last word, too", await waitUntil(1) { ear.isAsking() })
+        ear.hear("Volume.", true)
+        check("\(ear.name): with nothing more to it, listening goes on", await waitUntil(1) { ear.recognition() == first + 1 } && state.voiceState == .listening && hands.done.isEmpty,
+              otherwise: "\(state.voiceState), \(hands.done)")
+        check("\(ear.name): and what was said stays", state.draft == "Volume.", otherwise: "“\(state.draft)”")
+        await say("Volume up", ear, microphone)
+        _ = await waitUntil(1) { ear.isAsking() }
+        ear.hear("Volume up.", true)
+        check("\(ear.name): a command with a pause in it is done", await waitUntil(2) { hands.done.count == 1 && state.voiceState == .off }, otherwise: "\(hands.done), “\(state.draft)”")
+
+        // Nothing flickers while the next recognition catches up, and no command goes for that.
+        hands.forget()
+        let asked = harness.received.count
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts again") }
+        first = ear.recognition()
+        await say("Open Safari", ear, microphone)
+        _ = await waitUntil(1) { ear.isAsking() }
+        ear.hear("Open Safari.", true)
+        microphone.sound = .talking
+        _ = await waitUntil(1) { ear.recognition() == first + 1 }
+        ear.hear("Open", false)
+        check("\(ear.name): what was made out before stands until it has caught up", state.draft == "Open Safari.", otherwise: "“\(state.draft)”")
+        ear.hear("Open Safari and find a banana bread recipe", false)
+        check("\(ear.name): then its own words take their place", state.draft == "Open Safari and find a banana bread recipe", otherwise: "“\(state.draft)”")
+        microphone.sound = .quiet
+        _ = await waitUntil(5) { state.voiceState == .finishing }
+        ear.hear(nil, true)
+        check("\(ear.name): and that goes to Claude, once", await waitUntil(3) { harness.received.count > asked }
+              && harness.received.last?.contains("Open Safari and find a banana bread recipe") == true && hands.done.isEmpty,
+              otherwise: "“\(harness.received.last?.prefix(80) ?? "")”, \(hands.done)")
+        _ = await waitUntil(8) { state.phase == .idle }
+    }
+
+    /// “Hey Wingsuit, volume up”, said without a pause: it needs no start sound. That comes as soon as it is clear that listening goes on.
+    private func testOneBreath(_ harness: TestHarness, _ hands: InstantStandIn, _ microphone: MadeUpMicrophone, sounds: @MainActor () -> [ListeningSound]) async {
+        let state = harness.state, listener = state.wakeListener
+        waitLonger(state)
+        /// Calls Wingsuit with a voice that ends as the name is made out, or goes on.
+        func call(_ goesOn: Bool = false) async -> Bool {
+            hands.forget()
+            guard await waitUntil(3, { state.voiceState == .off }) else { return false }
+            // Right after the last words, the name would be more of the same talk.
+            microphone.sound = .quiet
+            await snooze(WakeGate.pauseBetweenTalks + 0.2)
+            listener.rehearses = true
+            state.setListensForWakeWord(true)
+            state.updateWakeListening()
+            guard await waitUntil(3, { listener.isListening }) else { return false }
+            microphone.start(for: listener)
+            await snooze(0.3)
+            microphone.sound = .talking
+            await snooze(0.5)
+            if !goesOn { microphone.sound = .quiet }
+            listener.rehearse(hearing: "Hey Wingsuit")
+            return await waitUntil(3) { state.voiceState == .listening }
+        }
+        var before = sounds()
+        guard await call() else { return cannot("“Hey Wingsuit” in one breath: listening starts") }
+        check("after “Hey Wingsuit”, recognition is asked at once for what was said with it", await waitUntil(1) { listener.isAskingForTesting })
+        check("and the start sound waits for that", sounds() == before, otherwise: "\(sounds().map(\.rawValue))")
+        listener.rehearse(hearing: "Hey Wingsuit, volume up.", isFinal: true)
+        check("a command said in the same breath is done", await waitUntil(1) { hands.done.count == 1 && state.voiceState == .off }, otherwise: "\(hands.done), \(state.voiceState)")
+        check("with the stop sound only", sounds() == before + [.stop], otherwise: "\(sounds().dropFirst(before.count).map(\.rawValue))")
+
+        before = sounds()
+        guard await call() else { return cannot("“Hey Wingsuit” alone: listening starts") }
+        _ = await waitUntil(1) { listener.isAskingForTesting }
+        listener.rehearse(hearing: "Hey Wingsuit.", isFinal: true)
+        check("after the name alone, the start sound comes with the answer", await waitUntil(1) { sounds() == before + [.start] } && state.voiceState == .listening,
+              otherwise: "\(sounds().dropFirst(before.count).map(\.rawValue)), \(state.voiceState)")
+        await snooze(0.5)
+        microphone.sound = .talking
+        await snooze(0.4)
+        microphone.sound = .quiet
+        listener.rehearse(hearing: "Hey Wingsuit, mute")
+        _ = await waitUntil(1) { listener.isAskingForTesting }
+        listener.rehearse(hearing: "Hey Wingsuit, mute.", isFinal: true)
+        check("and what is said after it is heard", await waitUntil(1) { hands.done == ["mute"] && state.voiceState == .off } && sounds() == before + [.start, .stop],
+              otherwise: "\(hands.done), \(sounds().dropFirst(before.count).map(\.rawValue))")
+
+        before = sounds()
+        guard await call(true) else { return cannot("“Hey Wingsuit”, and on: listening starts") }
+        let since = SpeechController.clock()
+        listener.rehearse(hearing: "Hey Wingsuit, find")
+        check("while the user talks on, the start sound comes soon all the same", await waitUntil(2) { sounds() == before + [.start] } && SpeechController.clock() - since > WakeWordListener.startSoundWaits - 0.1,
+              "\(String(format: "%.2f", SpeechController.clock() - since)) s after the name")
+        microphone.sound = .quiet
+        state.cancelVoice()
+
+        // The recognition that heard the name has heard a television for a while before that: too much to hear it all again.
+        listener.hearsAgainForTesting = false
+        defer { listener.hearsAgainForTesting = true }
+        before = sounds()
+        guard await call() else { return cannot("“Hey Wingsuit” after a television: listening starts") }
+        let isAskedAtOnce = listener.isAskingForTesting
+        check("where not everything can be heard again, the start sound comes at once", await waitUntil(1) { sounds() == before + [.start] } && !isAskedAtOnce,
+              otherwise: "\(sounds().dropFirst(before.count).map(\.rawValue)), asked \(isAskedAtOnce)")
+        await snooze(0.5)
+        microphone.sound = .talking
+        await snooze(0.4)
+        microphone.sound = .quiet
+        listener.rehearse(hearing: "Hey Wingsuit, volume")
+        await snooze(0.8)
+        check("and nothing is asked at the beginning of a command", !listener.isAskingForTesting && state.voiceState == .listening && hands.done.isEmpty,
+              otherwise: "\(state.voiceState), \(hands.done)")
+        listener.rehearse(hearing: "Hey Wingsuit, volume up")
+        check("only once it is whole, as ever", await waitUntil(1) { listener.isAskingForTesting })
+        state.cancelVoice()
+        waitLonger(state, false)
+    }
+
+    /// Others go on talking in the room, as on a television.
+    private func testOthersTalking(_ harness: TestHarness, _ microphone: MadeUpMicrophone, sounds: @MainActor () -> [ListeningSound]) async {
+        let state = harness.state, listener = state.wakeListener
+        waitLonger(state)
+        func listens() async -> Bool {
+            state.cancelVoice()
+            guard await waitUntil(3, { state.voiceState == .off }) else { return false }
+            listener.rehearses = true
+            state.setListensForWakeWord(true)
+            state.updateWakeListening()
+            guard await waitUntil(3, { listener.isListening }) else { return false }
+            microphone.start(for: listener)
+            await snooze(WakeGate.pauseBetweenTalks + 0.3)    // somebody begins to talk
+            microphone.sound = .talking
+            await snooze(0.3)
+            return true
+        }
+        guard await listens() else { return cannot("“Hey Wingsuit” while others talk") }
+        let before = sounds()
+        listener.rehearse(hearing: "Hey Wingsuit")
+        let since = SpeechController.clock()
+        _ = await waitUntil(2) { sounds() == before + [.start] }
+        let took = SpeechController.clock() - since
+        check("without a word after the name, the start sound comes within a second, whoever is talking", sounds() == before + [.start] && took > 0.8 && took < WakeWordListener.startSoundWaits - 0.2,
+              "\(String(format: "%.2f", took)) s after the name")
+
+        // What was said to somebody else, a pause, then the name: hearing it all again would bring that back.
+        guard await listens() else { return cannot("“Hey Wingsuit” after something else") }
+        microphone.sound = .quiet
+        listener.rehearse(hearing: "Yeah, I'll send you that by noon", endsPhrase: true)
+        listener.rehearse(hearing: "Hey Wingsuit")
+        _ = await waitUntil(2) { state.voiceState == .listening }
+        await snooze(0.6)
+        let isAsked = listener.isAskingForTesting
+        microphone.sound = .talking
+        await snooze(0.3)
+        microphone.sound = .quiet
+        listener.rehearse(hearing: "Hey Wingsuit, open Safari")
+        _ = await waitUntil(2) { listener.isAskingForTesting }
+        let recognition = listener.recognitionsStarted
+        microphone.sound = .talking
+        await snooze(0.3)
+        listener.rehearse(hearing: "Hey Wingsuit, open Safari.", isFinal: true)
+        microphone.sound = .quiet
+        _ = await waitUntil(2) { listener.recognitionsStarted == recognition + 1 }
+        // The next recognition only hears what is new, so its words are.
+        listener.rehearse(hearing: "And find a recipe")
+        check("what was said to others before a pause and “Hey Wingsuit” never gets into the request", !isAsked && state.draft == "Open Safari and find a recipe", otherwise: "asked \(isAsked), “\(state.draft)”")
+        state.cancelVoice()
+        waitLonger(state, false)
+    }
+
+    /// The user presses the shortcut to add to a question. Heard again, it is first written without its question mark.
+    private func testTakingOverAndHearingAgain(_ harness: TestHarness, _ microphone: MadeUpMicrophone) async {
+        let state = harness.state, speech = state.speech, asked = harness.received.count
+        waitLonger(state)
+        state.setPressOnceToTalk(true)
+        state.startVoice(from: .followUp)
+        guard await waitUntil(3, { state.voiceState == .listening }) else { return cannot("Wingsuit listens on") }
+        microphone.start(for: speech)
+        await snooze(0.5)
+        let first = speech.recognitionForTesting
+        microphone.sound = .talking
+        await snooze(0.3)
+        microphone.sound = .quiet
+        speech.rehearse(hearing: "What time is it?")
+        let isAsked = await waitUntil(1) { speech.isAskingForTesting }
+        state.hotKeyDown()
+        state.hotKeyUp()
+        speech.rehearse(hearing: "What time is it?", isFinal: true)
+        _ = await waitUntil(1) { speech.recognitionForTesting == first + 1 }
+        waitLonger(state, false)
+        for words in ["What", "What time is", "What time is it"] { speech.rehearse(hearing: words) }
+        // Taken for a whole command once more, it would go, or recognition be asked for its last word on it.
+        let isTaken = await waitUntil(0.4) { state.voiceState != .listening || speech.isAskingForTesting }
+        check("a question the user has more to say to isn't answered because it is written without its mark", isAsked && !isTaken && state.draft == "What time is it", otherwise: "asked \(isAsked), \(state.voiceState), “\(state.draft)”")
+        speech.rehearse(hearing: "What time is it in the town where Anna lives")
+        check("with more words, it is what they say by then", state.draft == "What time is it in the town where Anna lives" && state.voiceState == .listening && harness.received.count == asked)
+        state.cancelVoice()
+        microphone.stop()
     }
 
     private func testEndingWhileAsked(_ harness: TestHarness, _ hands: InstantStandIn, _ ear: Ear, _ microphone: MadeUpMicrophone,

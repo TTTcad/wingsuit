@@ -367,7 +367,7 @@ private func testPageLayout() {
     // where there is room, and one below the other on a phone, as wide as it is. In one table for all, they would be side by
     // side there too, each too small to make anything out.
     let tables = MarkdownPage.matches(#"(?s)(<table\b.*?</table>)"#, in: readme.text).filter { $0.contains("<img") }
-    expect(tables.count.isMultiple(of: 2) && (2...12).contains(tables.count), "\(tables.count) things it does: two in a row, and twelve at most")
+    expect(tables.count.isMultiple(of: 2) && (2...14).contains(tables.count), "\(tables.count) things it does: two in a row, and fourteen at most")
     for (index, table) in tables.enumerated() {
         expectEqual(MarkdownPage.matches(#"(<td\b)"#, in: table).count, 1, "one picture in a table: \(table.prefix(120))")
         expectEqual(MarkdownPage.matches(#"^<table align="(\w+)">"#, in: table), [index % 2 == 0 ? "left" : "right"])
@@ -422,8 +422,10 @@ private func testPageFacts() {
     let ways: [ToolName: String] = [
         .screenshot: "looks at your screen", .click: "clicks", .drag: "clicks", .scroll: "clicks", .moveMouse: "clicks", .typeText: "types",
         .pressKey: "types", .chooseMenu: "picks from menus", .openApp: "opens apps", .openURL: "web pages",
+        .useApp: "also in the background while you go on in another app", .bringToFront: "clicks",
+        .listFiles: "folders you choose", .readFile: "folders you choose", .changeFiles: "folders you choose", .newFile: "folders you choose", .undoFiles: "folders you choose",
     ]
-    let harmless: Set<ToolName> = [.wait, .doActions, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting]
+    let harmless: Set<ToolName> = [.wait, .doActions, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask]
     for tool in ToolName.allCases {
         if let words = ways[tool] {
             expect(limits.contains(words), "Claude has a tool for it, \(tool.rawValue), so the README says so: \(words)")
@@ -434,11 +436,16 @@ private func testPageFacts() {
     let managers = OffLimits.passwordManagers.map(\.name)
     expect(limits.contains("password managers are off limits from the start") && managers.contains("1Password") && managers.contains("Passwords"),
            "and so are \(managers)")
+    expect(limits.contains("none at first") && limits.contains("deletes nothing for good") && ToolCatalog.offered(withFolders: false).allSatisfy { ToolName(rawValue: $0.name)?.worksWithFiles == false },
+           "without a folder, Claude has no tools for files")
 
     // What leaves the Mac: also the pictures taken while something is watched for, and what is looked up on the web.
     let goes = paragraph("**What goes to Claude.**")
     for words in ["Your requests", "what you attach", "what Claude remembers about you", "pictures of your screen: while Claude helps you",
-                  "while Wingsuit watches for something you asked about", "So do the words Claude searches the web for", "Apple may do that on its servers"] {
+                  "while Wingsuit watches for something you asked about", "what’s in a window Claude uses in the background",
+                  "the files it reads in folders you choose and the names of the others there",
+                  "the steps of a task you teach it, with small pictures, once you click \(TeachWording.done)",
+                  "So do the words Claude searches the web for", "Apple may do that on its servers"] {
         expect(goes.contains(words), "it says: \(words)")
     }
     var launch = ClaudeLaunchOptions(model: "sonnet", effort: .medium, mcpConfigPath: "", systemPrompt: "")
@@ -467,6 +474,9 @@ private func testPageFacts() {
     let question = "Send this reply to Sam: “I’d love to! What can I bring?”"
     expect(card("It asks first.").contains("Just say yes or no") && SaidWhileWorking.of("Yes", question: question) == .allow
                && SaidWhileWorking.of("No", question: question) == .dontAllow, "a spoken yes or no will do")
+    // Not always with Esc: while Claude works in the background, that key belongs to the app the user is in. The guide has all the ways.
+    expect(card("It asks first.").contains("You can stop it any time") && guide.text.contains("**You can stop it any time.**"), "Claude can be stopped at any time")
+    expect(!card("It asks first.").contains("Esc") || !guide.text.contains("Esc belongs to the app you’re in"), "but not at any time with Esc")
     // And what is done without Claude, which nobody is asked about.
     expect(asks.contains("What Wingsuit does by itself, without Claude, is never one of these"), "none of these happens without a question")
     for text in ["Send it", "Reply to Sam", "Delete this file", "Empty the Trash", "Buy it", "Pay the bill", "Install Zoom", "Turn off the firewall", "Restart"] {
@@ -476,6 +486,23 @@ private func testPageFacts() {
     // What it does.
     expect(card("Make it yours.").contains("one of \(["no", "one", "two", "three", "four", "five"][ChatSize.allCases.count]) chat sizes"), "how many sizes the chat has")
     expect(card("Simple things, instantly.").contains("in English or French") && InstantLanguage.allCases == [.english, .french], "what Wingsuit understands itself")
+    // In the background, only what is asked for that way, unless Settings says so. What can't be done there, Claude asks about.
+    let beside = card("It works beside you."), aside = quotes(in: beside).first ?? ""
+    expect(!aside.isEmpty && BackgroundWish.of("Add milk to my shopping list, \(aside)", always: false) == .asked
+               && BackgroundWish.of("Add milk to my shopping list", always: false) == .none, "“\(aside)” leaves the user their screen")
+    expect(beside.contains("If it needs your screen, it asks") && guide.text.contains("when it can’t go on without your screen, it asks you first"),
+           "and what comes of it, as the guide has it: \(beside)")
+    // In folders: whatever can be done to files is there, and none of it is for good.
+    let tidies = card("It tidies your files.")
+    expect(tidies.contains("sorts, finds and reads them in folders you choose") && tidies.contains("Nothing is deleted for good, and Undo puts things back"),
+           "what Claude does in folders: \(tidies)")
+    expect(FileChangeInput.Action.allCases == [.move, .rename, .copy, .trash, .newFolder] && ToolName.allCases.contains(.undoFiles),
+           "Claude can do something else to files now: is nothing deleted for good, and can all of it be undone?")
+    // Taught: how it begins, and how the request is run that comes of it.
+    let teaches = card("Teach it once."), watch = quotes(in: teaches).first ?? ""
+    expect(TeachPhrase.isMeant(by: watch), "“\(watch)” has Wingsuit watch")
+    expect(teaches.contains("Claude writes it down, and does it again with a click, like any request you save")
+               && [TeachWording.help, TeachWording.savedDetail].allSatisfy { $0.contains("with a click") }, "and a click runs what was taught: \(teaches)")
     let correction = quotes(in: card("Talk to it while it works.")).first ?? ""
     expect(!correction.isEmpty && SaidWhileWorking.of(correction, question: nil) == .addition(correction),
            "“\(correction)” goes to Claude while it works, and doesn’t stop it")
@@ -501,19 +528,21 @@ private func testPageExamples() {
     let examples = quotes(in: part.components(separatedBy: "\n").filter { $0.hasPrefix(">") }.joined(separator: "\n"))
     // What becomes of each, in a few words. Whoever changes the examples says here what they come to.
     let expected = [
-        ("Move the dentist to Thursday and remind me an hour before.", "Claude"),
         ("Find a banana bread recipe and open the best one.", "Claude"),
         ("Open Safari.", "open Safari"),
         ("Volume 40%.", "sound to 40"),
         ("Set a timer for 10 minutes.", "timer 600"),
         ("Tell me when the download finishes.", "Claude"),
+        ("Tidy my Downloads folder.", "Claude"),
+        ("In the background, add milk to my shopping list.", "Claude"),
         ("Show me how to turn on Dark Mode.", "Claude"),
         ("How do I share my screen in this call?", "Claude"),
         ("What does this error mean?", "Claude"),
         ("Will it rain in Paris tomorrow?", "Claude"),
     ]
     expectEqual(examples, expected.map(\.0), "the examples on the page")
-    for (example, comesTo) in expected { expectEqual(InstantTestMac.brief(example), comesTo, "“\(example)”") }
+    for (example, comesTo) in expected { expectEqual(TeachPhrase.isMeant(by: example) ? "teaching" : InstantTestMac.brief(example), comesTo, "“\(example)”") }
+    expect(examples.filter { BackgroundWish.isAsked($0) } == ["In the background, add milk to my shopping list."], "one of them leaves the user their screen")
     expect(part.contains("Simple things happen the moment you ask"), "and it says that some are done at once")
 
     // The ones under the picture as well.

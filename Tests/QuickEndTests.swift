@@ -17,6 +17,10 @@ private struct Listening {
     var log: [String] = []
     var steps: [(step: QuickEnd.Step, at: Double)] = []
     var wentAt: Double?
+    /// What was heard so far, while it is no whole command, may be the beginning of one.
+    var mayBecomeCommand = false
+    /// The start sound waits, as for a command said in the same breath as “Hey Wingsuit”.
+    var isInOneBreath = false
     private var looksAt: Double?
     /// The room is quiet before anybody talks.
     private var activity: VoiceActivity = {
@@ -27,7 +31,7 @@ private struct Listening {
 
     mutating func look(_ now: Double) {
         guard wentAt == nil else { return }
-        let step = quickEnd.next(facts, now: now)
+        let step = quickEnd.next(facts, now: now, mayBecomeCommand: { mayBecomeCommand })
         looksAt = nil
         switch step {
         case .none: break
@@ -36,6 +40,12 @@ private struct Listening {
             looksAt = until
         case .ask, .goOn:
             note(step, now)
+            if step == .goOn, isInOneBreath {
+                // The start sound plays, and nothing was said yet.
+                isInOneBreath = false
+                facts.isInOneBreath = false
+                if facts.command == nil { facts.lastWordsAt = nil }
+            }
             look(now)
         case .go:
             note(step, now)
@@ -80,6 +90,7 @@ private struct Listening {
             facts.voiceEndedAt = activity.voiceEndedAt
             facts.lastSoundAt = activity.lastUserSoundAt
             facts.lastFillerAt = activity.lastFillerAt
+            facts.isInOneBreath = isInOneBreath
             look(now)
             // It answers by itself with what was heard, unless the case has an answer of its own.
             if steps.filter({ $0.step == .ask }).count > asked, let answersAfter, !events.contains(where: { if case .answer = $0.event { return true } else { return false } }) {
@@ -118,6 +129,52 @@ func runQuickEndTests() {
     expectEqual(played(voice(0, 1) + [(0.9, .words(volume)), (1.4, .answer(CommandQuiet(seconds: 0.6, goesAtOnce: true)))]), ["ask 1.35", "go 1.40"],
                 "“volume up” that turns out as “volume up to 30” goes as that")
     expectEqual(played(voice(0, 1) + [(0.9, .words(nil))]), [], "what isn't a command is left alone")
+
+    section("The beginning of a command")
+    /// “Volume up”, of which only “volume” is written when the voice ends.
+    func begun(_ events: [(at: Double, event: Listening.Event)], mayBecome: Bool = true) -> [String] {
+        var listening = Listening()
+        listening.mayBecomeCommand = mayBecome
+        listening.play(events)
+        return listening.log
+    }
+    expectEqual(begun(voice(0, 1) + [(0.8, .words(nil)), (1.4, .answer(volume))]), ["ask 1.35", "go 1.40"], "recognition has its last word at once")
+    expectEqual(begun(voice(0, 1) + [(0.8, .words(nil)), (1.4, .answer(volume))], mayBecome: false), [], "only of what may be the beginning of one")
+    expectEqual(begun(voice(0, 1) + [(0.8, .words(nil))]), ["ask 1.35", "goOn 1.41"], "with nothing more to it, listening goes on")
+    expectEqual(begun(voice(0, 1) + [(0.8, .words(nil))] + voice(2, 3) + [(2.8, .words(nil))]), ["ask 1.35", "goOn 1.41"], "that is asked once, however many pauses there are")
+    expectEqual(begun(voice(0, 1) + [(0.8, .words(nil))] + voice(2, 3) + [(2.9, .words(volume))]), ["ask 1.35", "goOn 1.41", "ask 3.35", "go 3.41"], "a whole command later on is asked about all the same")
+    expectEqual(begun([(1, .words(nil))]), [], "whispered: nobody can say when it has been quiet")
+
+    section("“Turn the volume up… to thirty”")
+    let up = CommandQuiet(seconds: 0.5, goesAtOnce: true, atLeast: 0.6)
+    expectEqual(played(voice(0, 1) + [(0.9, .words(up))]), ["ask 1.35", "go 1.60"], "a moment for how far")
+    expectEqual(played(voice(0, 1) + [(1.6, .words(up))]), ["ask 1.60", "go 1.66"], "which has gone by with words that come late")
+    expect(played(voice(0, 1) + [(0.9, .words(up))] + voice(1.45, 2)).prefix(2).last?.hasPrefix("goOn") == true, "a pause of 0.45 s")
+
+    section("In the same breath as “Hey Wingsuit”")
+    /// The name and what was said with it end at 1, and the name was heard at `calledAt`: until then there are no words at all.
+    func inOneBreath(calledAt: Double, _ events: [(at: Double, event: Listening.Event)]) -> [String] {
+        var listening = Listening()
+        (listening.isInOneBreath, listening.mayBecomeCommand) = (true, true)
+        listening.play(voice(0, 1) + [(calledAt, .words(nil))] + events)
+        return listening.log
+    }
+    expectEqual(inOneBreath(calledAt: 1.1, [(1.27, .answer(volume))]), ["ask 1.20", "go 1.40"], "asked sooner, but it goes no sooner than the voice has been quiet for long enough")
+    expectEqual(inOneBreath(calledAt: 1.4, [(1.47, .answer(volume))]), ["ask 1.40", "go 1.47"], "the name was made out late: it goes with the answer")
+    expectEqual(inOneBreath(calledAt: 1.1, [(1.27, .answer(nil))]), ["ask 1.20", "goOn 1.27"], "only the name was said")
+    expectEqual(inOneBreath(calledAt: 1.1, [(1.27, .answer(safari))]).first, "ask 1.20")
+    expect(inOneBreath(calledAt: 1.1, [(1.27, .answer(safari))]).last == "go 1.75", "what may go on still gets its own quiet")
+    expectEqual(inOneBreath(calledAt: 1.1, [(1.27, .answer(volume))] + voice(1.25, 2)).prefix(2).last?.hasPrefix("goOn"), true, "“volume up… to thirty”: listening goes on")
+    // After the name alone, the start sound plays, and what is said then gets all it would have got without that.
+    var after = Listening()
+    (after.isInOneBreath, after.mayBecomeCommand) = (true, true)
+    after.play(voice(0, 1) + [(1.1, .words(nil)), (1.27, .answer(nil))], quiet: 0.5)
+    after.play(voice(3, 4) + [(3.9, .words(nil)), (4.42, .answer(volume))])
+    expectEqual(after.log, ["ask 1.20", "goOn 1.27", "ask 4.35", "go 4.42"], "\u{201C}Hey Wingsuit\u{2026} volume up\u{201D}: asked at the beginning of that, too")
+    var asks = Listening()
+    asks.isInOneBreath = true
+    asks.play(voice(0, 1) + [(1.1, .words(nil)), (1.27, .answer(safari))])
+    expectEqual(asks.log, ["ask 1.20", "go 1.75"], "whatever is written so far, as hardly any of it is")
 
     section("Commands that may go on")
     expectEqual(played(voice(0, 1) + [(1.2, .words(safari))]), ["ask 1.35", "go 1.75"],
@@ -163,6 +220,7 @@ func runQuickEndTests() {
     expectEqual(voiced.next(facts, now: 1.45), .ask)
     let umm = played(voice(0, 1) + [(0.9, .words(volume)), (1.2, .umm)])
     expect(umm.first == "ask 1.55" && umm.last == "go 2.00", "after an “umm” it isn't as quick: \(umm)")
+    expectEqual(inOneBreath(calledAt: 0.5, [(0.95, .umm), (1.27, .answer(volume))]), ["ask 1.20", "go 1.40"], "nor is a word that is only written with the answer")
     expectEqual(played(voice(0, 0.7) + [(0.8, .umm), (0.9, .umm), (1.3, .words(volume))]), ["ask 1.30", "go 1.36"], "“window”, said with a steady voice, is none")
     // An “s” at the end has no voice, but counts; the noise of a room counts no longer than that.
     expectEqual(played(voice(0, 1) + [(0.9, .words(volume)), (1.1, .noise), (1.2, .noise)]), ["ask 1.55", "go 1.61"], "“close the tabs”")
@@ -220,6 +278,7 @@ func runQuickEndTests() {
     testSentencesThatGoOn()
     testRandomListening(voice: voice)
     testHeldSound()
+    testHearingAgain()
     testLettingGo()
 }
 
@@ -388,6 +447,128 @@ private func testSentencesThatGoOn() {
     transcript?.goOn()
     transcript?.update("And turn the volume up")
     expectEqual(transcript?.request, (before.map { String($0.dropLast()) } ?? "") + " and turn the volume up")
+}
+
+private func testHearingAgain() {
+    section("Another recognition hears it all again")
+    /// What it reads as after each report. “|”: another recognition takes over, which hears everything again.
+    func texts(_ reports: String...) -> [String] {
+        var spoken = SpokenText()
+        return reports.map { report in
+            if report == "|" { spoken.hearAgain() } else { spoken.update(report.replacingOccurrences(of: "*", with: ""), endsPhrase: report.hasSuffix("*")) }
+            return spoken.text
+        }
+    }
+    expectEqual(texts("Volume", "Volume.", "|", "Volume", "Volume up"), ["Volume", "Volume.", "Volume.", "Volume", "Volume up"])
+    // Until it has got as far, what was made out before stands: nothing flickers, and no command comes to nothing meanwhile.
+    expectEqual(texts("Open Safari.", "|", "Open", "Open Safari", "Open Safari and", "Open Safari and find a recipe"),
+                ["Open Safari.", "Open Safari.", "Open Safari.", "Open Safari", "Open Safari and", "Open Safari and find a recipe"])
+    expectEqual(texts("Turn this page.", "|", "Turn", "|", "Turn this", "Turn this page into"), ["Turn this page.", "Turn this page.", "Turn this page.", "Turn this page.", "Turn this page.", "Turn this page into"],
+                "and once more before it has got as far")
+    expectEqual(texts("Mute.", "|"), ["Mute.", "Mute."], "with nothing after it")
+    expectEqual(texts("Take the free files", "|", "Take the three files and"), ["Take the free files", "Take the free files", "Take the three files and"], "with more to go by, it may know better")
+    // What was said before a real pause stays, and another such pause is one, too.
+    expectEqual(texts("Can you open the budget*", "Open Notes"), ["Can you open the budget", "Can you open the budget Open Notes"])
+    var spoken = SpokenText()
+    spoken.update("Can you open the budget", endsPhrase: true)
+    expect(spoken.canHearAgain)
+    spoken.update("Open Notes")
+    expect(!spoken.canHearAgain, "it has begun again from nothing: what it heard before that would come twice")
+    spoken.goOn()
+    expect(spoken.canHearAgain, "the next one hasn't")
+    spoken.update("And Mail.")
+    expectEqual(spoken.text, "Can you open the budget Open Notes and Mail.")
+    spoken.hearAgain()
+    expectEqual(spoken.text, "Can you open the budget Open Notes and Mail.")
+    spoken.update("And Mail and Safari", endsPhrase: true)
+    spoken.update("Now stop")
+    expectEqual(spoken.text, "Can you open the budget Open Notes and Mail and Safari Now stop")
+    // The microphone changes before it has got as far.
+    spoken = SpokenText()
+    spoken.update("Open Safari and find")
+    spoken.hearAgain()
+    spoken.update("Open")
+    spoken.startOver()
+    spoken.update("a recipe")
+    expectEqual(spoken.text, "Open Safari and find a recipe")
+
+    var transcript = WakeTranscript(heard: "Hey Wingsuit, volume.")
+    expect(transcript?.canHearAgain == true)
+    transcript?.hearAgain()
+    for report in ["Hey", "Hey Wingsuit"] {
+        transcript?.update(report)
+        expectEqual(transcript?.request, "volume.", "“\(report)” so far")
+    }
+    transcript?.update("Hey Wingsuit volume up")
+    expectEqual(transcript?.request, "volume up")
+    transcript?.hearAgain()
+    transcript?.update("Oh hey Wingsuit volume up to 30")
+    expectEqual(transcript?.request, "volume up to 30")
+    // The same sound may be written another way. It did call Wingsuit, and that never gets into the request.
+    for (written, request) in [("Hey when suit open Safari and find", "open Safari and find"), ("A wind suit open Safari", "open Safari")] {
+        transcript = WakeTranscript(heard: "Hey Wingsuit open Safari")
+        transcript?.hearAgain()
+        transcript?.update(written)
+        expect(transcript?.request.hasSuffix(request) == true && transcript?.request.contains("Safari open") == false, "“\(written)”: “\(transcript?.request ?? "?")”")
+        transcript?.update(written + " a recipe")
+        expect(transcript?.request.components(separatedBy: "Safari").count == 2, "“\(written) a recipe”: “\(transcript?.request ?? "?")”")
+        // It may still change its mind, and what comes after a pause goes after it.
+        transcript?.update("Hey Wingsuit open Safari and find a recipe", endsPhrase: true)
+        expectEqual(transcript?.request, "open Safari and find a recipe")
+        transcript?.update("Now stop")
+        expectEqual(transcript?.request, "open Safari and find a recipe Now stop")
+    }
+    transcript = WakeTranscript(heard: "Hey Wingsuit open Safari")
+    transcript?.update("Hey Wingsuit, open Safari.", endsPhrase: true)
+    transcript?.update("And Notes.")
+    expect(transcript?.canHearAgain == false, "after a pause in between, it goes on as before")
+
+    section("Sound that is heard again")
+    let relay = SoundRelay<Int>(keeping: 0.5)
+    var heard: [[Int]] = [[], [], [], []]
+    expect(!relay.sendAgain(to: { heard[3].append($0) }), "nothing was heard yet")
+    for piece in 1...3 { relay.take(piece, seconds: 0.1) }
+    relay.send(to: { heard[0].append($0) })
+    for piece in 4...20 { relay.take(piece, seconds: 0.1) }
+    relay.hold(keeping: 0.2)
+    for piece in 21...25 { relay.take(piece, seconds: 0.1) }
+    expect(relay.sendAgain(to: { heard[1].append($0) }))
+    for piece in 26...30 { relay.take(piece, seconds: 0.1) }
+    expectEqual(heard[0], Array(1...20))
+    expectEqual(heard[1], Array(1...30), "all of it, each piece once")
+    relay.hold(keeping: 0.2)
+    relay.take(31, seconds: 0.1)
+    expect(relay.sendAgain(to: { heard[2].append($0) }))
+    expectEqual(heard[2], Array(1...31), "and once more")
+    for piece in 32...120 { relay.take(piece, seconds: 0.1) }
+    relay.hold(keeping: 0.2)
+    expect(!relay.sendAgain(to: { heard[3].append($0) }), "more than ten seconds is too much")
+    relay.take(121, seconds: 0.1)
+    relay.send(to: { heard[3].append($0) })
+    expectEqual(heard[3], [119, 120, 121], "so the last moments have to do")
+
+    // It is told beforehand, with a second to spare for what still comes.
+    func used(for seconds: Double, heldFor held: Double = 0) -> SoundRelay<Int> {
+        let relay = SoundRelay<Int>(keeping: 0.5)
+        relay.send(to: { _ in })
+        for piece in 0..<Int((seconds * 8).rounded()) { relay.take(piece, seconds: 0.125) }    // which adds up without rounding
+        if held > 0 {
+            relay.hold(keeping: 0.25)
+            for piece in 0..<Int((held * 8).rounded()) { relay.take(piece, seconds: 0.125) }
+        }
+        return relay
+    }
+    expect(!SoundRelay<Int>(keeping: 0.5).canSendAgain, "nothing was sent yet")
+    for (seconds, can) in [(0.125, true), (3, true), (8.875, true), (9, true), (9.125, false), (10, false), (10.125, false), (30, false)] {
+        expectEqual(used(for: seconds).canSendAgain, can, "\(seconds) s")
+    }
+    expect(used(for: 8, heldFor: 1).canSendAgain && !used(for: 8, heldFor: 1.125).canSendAgain, "what was only kept since counts, too")
+    // Whoever is told so can rely on it for that second.
+    let last = used(for: 9)
+    last.hold(keeping: 0.25)
+    for piece in 0..<8 { last.take(piece, seconds: 0.125) }
+    var again = 0
+    expect(last.sendAgain(to: { _ in again += 1 }) && again == 80, "\(again) pieces")
 }
 
 private func testHeldSound() {

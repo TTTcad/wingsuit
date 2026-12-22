@@ -693,18 +693,20 @@ extension SelfTest {
               otherwise: String(describing: spokenEntry))
         await stopListening()
 
-        // A reply that asks something, with the done sound off.
+        // A reply that asks something, with the done sound off. The chat comes up for it, but can't be seen, say.
         state.setPlaysDoneSound(false)
+        state.notifier.chatVisibility = { panel.isVisible ? .unseen : .closed }
         count = poster.posted.count
         asked = await askAloud("Tidy my folders", ["say": "I found two folders. Which one should I tidy?"])
         listening = await listensOn()
         _ = await waitUntil(2) { world.listening.contains(.start) }
         notices = await posted(since: count)
         check("a reply that asks something, listening on: the notification asks quietly",
-              asked && listening && world.listening == [.start] && world.alerts.isEmpty
+              asked && listening && panel.isVisible && world.listening == [.start] && world.alerts.isEmpty
                   && notices.first?.kind == .needsAnswer && notices.allSatisfy { !$0.playsSound },
               otherwise: heard(notices))
         await stopListening()
+        state.notifier.chatVisibility = { panel.isVisible ? .seen : .closed }
 
         // Listening on without its sound: the done sound alone.
         state.setPlaysListeningSounds(false)
@@ -793,7 +795,7 @@ extension SelfTest {
         }
         let main = titles(includesShow: true)
         let talk = state.pressOnceTalks ? ["Talk to Wingsuit"] : []
-        let rest = ["Ask About an Area…", "New Conversation", "—", "Saved Requests", "History…", "—",
+        let rest = ["Ask About an Area…", "New Conversation", "—", "Saved Requests", "Teach Wingsuit…", "History…", "—",
                     "Model", "Settings…", "Check for Updates…", "Setup Checklist…", "—", "Wingsuit \(AppState.version)", "Quit Wingsuit"]
         check("the menu bar menu: ways to ask, then requests from before, then how Wingsuit works",
               main == ["Show Wingsuit"] + talk + rest, otherwise: main.joined(separator: " | "))

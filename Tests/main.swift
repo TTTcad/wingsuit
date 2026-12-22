@@ -698,15 +698,15 @@ do {
 
     // The user is told when the limit resets, and which one it is.
     let limit = ClaudeFailure.classify("You've hit your Fable limit · resets Dec 26 at 9pm (America/Toronto). Switch to another model to continue.").message
-    expect(limit.hasPrefix("You've reached your limit for Fable. You can pick another model"), limit)
+    expect(limit.hasPrefix("You’ve reached your limit for Fable. You can pick another model"), limit)
     expect(limit.contains("resets Dec 26 at 9pm") && limit.contains("Fable limit"), limit)
     let session = ClaudeFailure.classify("You've hit your 5-hour limit · resets 11:11pm (America/Toronto)").message
-    expect(session.hasPrefix("You've reached your Claude usage limit for now.") && session.contains("resets 11:11pm"), session)
+    expect(session.hasPrefix("You’ve reached your Claude usage limit for now.") && session.contains("resets 11:11pm"), session)
     expectEqual(ClaudeFailure.classify("Fable is experiencing high load, please use /model to switch to Sonnet").message,
                 "Fable is very busy right now. Wait a minute, or pick another model at the top of this window.")
     // An error nobody foresaw says where it comes from.
     expectEqual(ClaudeFailure.classify("API Error: 402 Your payment method was declined.").message,
-                "Claude couldn't answer. Claude Code says: “API Error: 402 Your payment method was declined.”")
+                "Claude couldn’t answer. Claude Code says: “API Error: 402 Your payment method was declined.”")
     // Trouble with an account is passed on as it was written.
     expectEqual(ClaudeFailure.classify("Your account is on hold and can't use Claude Code.").message, "Your account is on hold and can't use Claude Code.")
     // Instructions meant for a terminal are not.
@@ -1304,15 +1304,22 @@ runRequestsTests()
 runUpdatesTests()
 runVoiceSoundsTests()
 runModelsTests()
+runFoldersTests()
 runUsageTests()
 runWaitingTests()
 runTalkTests()
+runTeachTests()
+runTypingSafeTests()
 runLookupTests()
 runLiveTests()
 runFullscreenTests()
 runInstantTests()
 runQuickEndTests()
 runWholeTests()
+runBackgroundTests()
+runTogether14Tests()
+runWhole14Tests()
+runAgain14Tests()
 runPageTests()
 
 print("\n\(checks) checks, \(failures) failed")

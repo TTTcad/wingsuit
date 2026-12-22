@@ -105,6 +105,11 @@ final class WaitingCenter: ObservableObject {
     var stayAwake: (Awake) -> Void = { _ in }
     /// What the user's hands are doing.
     var hands: () -> Hands = { .away }
+    /// Whether what comes next may need the user's mouse, keyboard or screen, so that it waits for their hands to rest. Not if
+    /// Claude does it in the background: then they can go on with what they are doing.
+    var takesHands: (Wait) -> Bool = { _ in true }
+    /// Whether the user has the keyboard in one of Wingsuit's own windows, which any request takes it from. The self-test says so itself.
+    var keyboardIsOurs: () -> Bool = { !SafeMode.isOn && (NSApp.keyWindow != nil || NSApp.isActive) }
     var now: () -> Date = { Date() }
     var steady: () -> Double = WaitingCenter.steadyNow
     var timings = Timings()
@@ -465,7 +470,7 @@ final class WaitingCenter: ObservableObject {
             }
         }
         guard time - (toldAt[wait.id] ?? time) >= timings.notice else { return true }
-        guard hands().rest else {
+        guard hands().rest || !(takesHands(wait) || keyboardIsOurs()) else {
             if time - (turn?.since ?? time) >= timings.patience {
                 turn = nil
                 leave(wait, .handsBusy)
@@ -720,13 +725,19 @@ final class WaitingCenter: ObservableObject {
             wait.watch = watch
             self.list.update(wait)
             let words = WaitPrompts.question(watch, since: wait.since, now: self.now(), title: picture.title, hasBefore: before != nil, gone: gone)
-            return await self.ask(words, [before, now].compactMap { $0?.jpeg })
+            // Taken in before the next one in turn is asked: with the plan used up, say, that one has to wait.
+            return self.takeIn(await self.ask(words, [before, now].compactMap { $0?.jpeg }), about: id)
         }
         lastQuestion = Task { _ = await question.value }
         // Given up meanwhile, it needs no answer any more.
         let verdict = await withTaskCancellationHandler { await question.value } onCancel: { question.cancel() }
         questionsWaiting -= 1
-        guard let verdict, isWatching(id) else { return nil }
+        return isWatching(id) ? verdict : nil
+    }
+
+    /// What Claude's answer says about the thing watched for, if anything, and whether Claude can be asked at all.
+    private func takeIn(_ verdict: WatchVerdict, about id: String) -> WatchVerdict? {
+        guard isWatching(id) else { return nil }
         if case .failed(let kind) = verdict {
             // Without an answer it took nothing of the user's plan, so it doesn't count. A picture turned away does.
             if kind != .refused, kind != .conversationTooLong, var wait = list[id], var watch = wait.watch {

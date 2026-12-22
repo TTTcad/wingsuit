@@ -126,6 +126,8 @@ struct InstantSettingsSection: View {
                         InstantExamplesView(accent: app.accent, hasTimers: app.instantTimers != nil)
                     }
             }
+        } header: {
+            Text("Simple things")
         }
     }
 }

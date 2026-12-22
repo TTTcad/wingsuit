@@ -73,6 +73,12 @@ struct MenuEntry: Equatable {
     var hasSubmenu = false
     /// The letter of its shortcut, such as "S", or what else stands for its key (`key(_:virtualKey:)`).
     var key: String?
+    /// The keys held with it, as Accessibility counts them (see `isAlternate(key:modifiers:after:)`), and the key itself
+    /// where it is one without a letter, such as an arrow.
+    var modifiers = 0
+    var keyCode: UInt16?
+    /// What it does, by the name macOS has for it, such as "toggleFullScreen:": the same in every language.
+    var action: String?
     /// Takes the place of the item above it only while a key such as Option is held. The user
     /// doesn't see it, and it can do more: “Shut Down” without its “…” doesn't ask first.
     var isAlternate = false

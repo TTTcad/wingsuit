@@ -561,7 +561,7 @@ extension SelfTest {
         answer = .denied
         questions = []
         reply = await list([["action": "click", "x": 300, "y": 200], ["action": "type_text", "text": "hi"]], useID: "denied list")
-        check("Don't Allow stops the whole list", reply.text.hasPrefix("DENIED.") && events.isEmpty && questions.count == 1
+        check("Don’t Allow stops the whole list", reply.text.hasPrefix("DENIED.") && events.isEmpty && questions.count == 1
                 && router.didRefuse("denied list"), otherwise: reply.text)
         reply = await list([["action": "click", "x": 300, "y": 200]])
         check("and anything after it", reply.isError && reply.text.contains("has not allowed something") && events.isEmpty, otherwise: reply.text)

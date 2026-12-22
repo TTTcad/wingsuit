@@ -14,6 +14,11 @@ struct QuickEnd: Equatable {
     /// Recognition is asked once the voice has been quiet for this long. In 167 of 168 recordings, sound that ended then was
     /// understood as well as with quiet after it.
     static let quietBeforeAsking = 0.35
+    /// Right after “Hey Wingsuit”, while the start sound waits for it, it is asked sooner: a command said in the same breath is over
+    /// by then as a rule, and asking too soon costs nothing. It doesn't go sooner for that: only after this long, which is about when
+    /// the answer comes otherwise.
+    static let quietInOneBreath = 0.2
+    static let quietToGoInOneBreath = 0.4
     /// It is given this long to answer. In recordings it took 0.11 seconds at most on this Mac, and 0.28 at Apple's servers.
     static let usualWait = 0.5
     /// It is given longer once the user has ended listening themselves, as nothing more can come then, and their last word may still
@@ -52,8 +57,9 @@ struct QuickEnd: Equatable {
 
     init(longestWait: Double = QuickEnd.usualWait) { self.longestWait = longestWait }
 
-    /// How often it was asked since listening began.
+    /// How often it was asked since listening began, and whether it was right after “Hey Wingsuit”, which is once at most.
     private(set) var times = 0
+    private var wasAskedInOneBreath = false
     /// Listening goes on whatever the answer is.
     private var goesOn = false
 
@@ -72,6 +78,8 @@ struct QuickEnd: Equatable {
         var voicedSince: Double?
         /// Sound until then was passed over, as Wingsuit's own was playing: see `VoiceActivity.ignoredUntil`.
         var ignoredUntil: Double?
+        /// “Hey Wingsuit” was just heard, and the start sound waits: what was said in the same breath may be all there is.
+        var isInOneBreath = false
 
         fileprivate func hasVoice(since time: Double) -> Bool { lastVoiceAt.map { $0 > time } == true }
     }
@@ -101,23 +109,27 @@ struct QuickEnd: Equatable {
         }
     }
 
-    /// What to do now. After `.ask` and `.goOn` it counts as done.
-    mutating func next(_ facts: Facts, now: Double) -> Step {
+    /// What to do now. After `.ask` and `.goOn` it counts as done. `mayBecomeCommand`: whether what was heard so far, which is no whole
+    /// command, may be the beginning of one that goes at once (`InstantBeginnings`). Only asked when it matters.
+    mutating func next(_ facts: Facts, now: Double, mayBecomeCommand: () -> Bool = { false }) -> Step {
         switch state {
         case .listening:
-            guard let command = facts.command, let lastWordsAt = facts.lastWordsAt else { return .none }
+            guard let lastWordsAt = facts.lastWordsAt else { return .none }
+            guard let command = facts.command else {
+                // “Volume”: “up” may have been said, and only not be written yet. That is asked once, as somebody who thinks about
+                // the rest of a request makes many a pause.
+                let isInOneBreath = facts.isInOneBreath && !wasAskedInOneBreath
+                guard isInOneBreath || times == 0, let asksAt = asksAt(facts, lastWordsAt, now) else { return .none }
+                guard now >= asksAt else { return .wait(until: asksAt) }
+                // In one breath with “Hey Wingsuit”, hardly any of it is written yet, whatever it is.
+                guard isInOneBreath || mayBecomeCommand() else { return .none }
+                return ask(facts, lastWordsAt, now)
+            }
             let latest = command.end(facts, lastWordsAt: lastWordsAt, now: now)
             guard now < latest else { return .go }
-            guard times < Self.mostTimes, let voiceEndedAt = facts.voiceEndedAt, voiceEndedAt > lastWordsAt - Self.longestForWords
-            else { return .wait(until: latest) }
-            var asksAt = voiceEndedAt + Self.quietBeforeAsking
-            if let ignoredUntil = facts.ignoredUntil, ignoredUntil > voiceEndedAt { asksAt = max(asksAt, ignoredUntil + Self.clearAfterSound) }
-            if facts.voicedSince != nil { asksAt = max(asksAt, now + Self.momentToTell) }
+            guard times < Self.mostTimes, let asksAt = asksAt(facts, lastWordsAt, now) else { return .wait(until: latest) }
             guard now >= asksAt else { return .wait(until: min(asksAt, latest)) }
-            state = .asked(at: now)
-            wordsBeforeAt = lastWordsAt
-            times += 1
-            return .ask
+            return ask(facts, lastWordsAt, now)
 
         case .asked(let askedAt):
             guard !goesOn, let command = facts.command, let lastWordsAt = facts.lastWordsAt, !facts.hasVoice(since: askedAt) else {
@@ -135,8 +147,8 @@ struct QuickEnd: Equatable {
                 startOver()
                 return .goOn
             }
-            var end = answeredAt
-            if !isCertain || endsWithFiller(facts) {
+            var end = max(answeredAt, (facts.voiceEndedAt ?? lastWordsAt) + (facts.isInOneBreath ? max(command.atLeast, Self.quietToGoInOneBreath) : command.atLeast))
+            if !isCertain || endsWithFiller(facts, askedAt: askedAt) {
                 end = max(end, command.end(facts, lastWordsAt: lastWordsAt, now: now))
             } else if !command.goesAtOnce {
                 // The words are certain, so the quiet counts from the voice, not from when they came in.
@@ -151,10 +163,29 @@ struct QuickEnd: Equatable {
         }
     }
 
+    /// When recognition may be asked: once the voice has been quiet for long enough. Nil if nobody can say when that was.
+    private func asksAt(_ facts: Facts, _ lastWordsAt: Double, _ now: Double) -> Double? {
+        guard let voiceEndedAt = facts.voiceEndedAt, voiceEndedAt > lastWordsAt - Self.longestForWords else { return nil }
+        var asksAt = voiceEndedAt + (facts.isInOneBreath ? Self.quietInOneBreath : Self.quietBeforeAsking)
+        if let ignoredUntil = facts.ignoredUntil, ignoredUntil > voiceEndedAt { asksAt = max(asksAt, ignoredUntil + Self.clearAfterSound) }
+        if facts.voicedSince != nil { asksAt = max(asksAt, now + Self.momentToTell) }
+        return asksAt
+    }
+
+    private mutating func ask(_ facts: Facts, _ lastWordsAt: Double, _ now: Double) -> Step {
+        state = .asked(at: now)
+        wordsBeforeAt = lastWordsAt
+        // Right after “Hey Wingsuit” it doesn't count: often nothing was said yet, and what comes then is only beginning.
+        if facts.isInOneBreath, !wasAskedInOneBreath { wasAskedInOneBreath = true } else { times += 1 }
+        return .ask
+    }
+
     /// The last that was heard of the user was an “umm”: more is to come. It came after the words, as they were known when recognition
-    /// was asked: a word said with a steady voice, such as “window”, can sound like an “umm” too, but is only written after that.
-    private func endsWithFiller(_ facts: Facts) -> Bool {
-        guard let lastFillerAt = facts.lastFillerAt, let lastVoiceAt = facts.lastVoiceAt, let wordsBeforeAt else { return false }
+    /// was asked: a word said with a steady voice, such as “window”, can sound like an “umm” too, but is only written after that. So with
+    /// the answer, as often as not: whatever sounded like that then was a word.
+    private func endsWithFiller(_ facts: Facts, askedAt: Double) -> Bool {
+        guard let lastFillerAt = facts.lastFillerAt, let lastVoiceAt = facts.lastVoiceAt, let wordsBeforeAt,
+              facts.lastWordsAt.map({ $0 <= askedAt }) == true else { return false }
         return lastFillerAt > lastVoiceAt - Self.momentToTell && lastFillerAt > wordsBeforeAt
     }
 
@@ -187,6 +218,8 @@ struct CommandQuiet: Equatable {
     var seconds: Double
     /// Nothing is likely to follow it: once it is certain that this is all that was said, it needs no quiet of its own.
     var goesAtOnce = false
+    /// It still goes no sooner than this many seconds after the voice, as with “turn the volume up… to thirty”.
+    var atLeast = 0.0
 
     /// When it goes by the words that came in, while recognition may still make out more.
     fileprivate func end(_ facts: QuickEnd.Facts, lastWordsAt: Double, now: Double) -> Double {

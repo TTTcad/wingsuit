@@ -240,10 +240,10 @@ extension Prompts {
     /// Starts what the user said or typed while Claude was working on their request.
     static let additionTag = "[added while you work]"
 
-    /// Several, said one after another, are joined in order.
-    static func addition(_ texts: [String]) -> String {
+    /// Several, said one after another, are joined in order. `background`: as with the request itself, see `userMessage`.
+    static func addition(_ texts: [String], background: Bool? = nil) -> String {
         let texts = texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        return ([additionTag] + texts).joined(separator: "\n")
+        return ([additionTag + (background.map { " " + backgroundTag($0) } ?? "")] + texts).joined(separator: "\n")
     }
 
     /// How Claude takes them in.
@@ -256,10 +256,11 @@ extension Prompts {
 
 extension AdditionQueue {
     /// The content of a message with these additions: what was attached to them first, then the words. As with a request,
-    /// lines after the tag say what Claude can't know: `waiting`, the tag for what Wingsuit waits for, if Claude has heard
+    /// a tag says whether the user wants it in the `background` whenever it can be, in case they have just switched that, and
+    /// lines after the tags what Claude can't know: `waiting`, the tag for what Wingsuit waits for, if Claude has heard
     /// otherwise, and `done`, what was done instantly since the request was sent.
-    static func content(_ additions: [Addition], waiting: String? = nil, done: InstantNotes = InstantNotes(), now: Date = Date()) -> [JSONValue] {
-        AttachmentMessage.content(additions.flatMap(\.attachments), request: words(additions, waiting: waiting, done: done, now: now))
+    static func content(_ additions: [Addition], background: Bool? = nil, waiting: String? = nil, done: InstantNotes = InstantNotes(), now: Date = Date()) -> [JSONValue] {
+        AttachmentMessage.content(additions.flatMap(\.attachments), request: words(additions, background: background, waiting: waiting, done: done, now: now))
     }
 
     /// The request's own message, with what the user added before it was sent.
@@ -267,10 +268,10 @@ extension AdditionQueue {
         additions.isEmpty ? message : message + "\n\n" + words(additions, now: now)
     }
 
-    private static func words(_ additions: [Addition], waiting: String? = nil, done: InstantNotes = InstantNotes(), now: Date) -> String {
+    private static func words(_ additions: [Addition], background: Bool? = nil, waiting: String? = nil, done: InstantNotes = InstantNotes(), now: Date) -> String {
         var done = done
         for thing in additions.compactMap(\.alreadyDone) { done.add(thing) }
         let lines = [waiting, done.line(now: now)].compactMap { $0 }.joined(separator: "\n")
-        return ConversationNotes.inserting(lines, into: Prompts.addition(additions.map(\.text)))
+        return ConversationNotes.inserting(lines, into: Prompts.addition(additions.map(\.text), background: background))
     }
 }

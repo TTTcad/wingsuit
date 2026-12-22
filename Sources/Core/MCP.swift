@@ -7,9 +7,15 @@ struct MCPTool: Equatable {
     let name: String
     let description: String
     let inputSchema: JSONValue
+    /// The longest text it may answer with, in characters, for one that can say a great deal. Without this, Claude Code puts
+    /// an answer of more than 50,000 into a file, and gives Claude only the start of it: Claude can't open that file here, and
+    /// what was read would stay on the disk.
+    var longestAnswer: Int?
 
     var json: JSONValue {
-        ["name": .string(name), "description": .string(description), "inputSchema": inputSchema]
+        var members: [String: JSONValue] = ["name": .string(name), "description": .string(description), "inputSchema": inputSchema]
+        if let longestAnswer { members["_meta"] = ["anthropic/maxResultSizeChars": .int(longestAnswer)] }
+        return .object(members)
     }
 }
 
@@ -70,15 +76,26 @@ final class MCPServerCore {
 
     let name: String
     let version: String
-    let tools: [MCPTool]
     private let handler: ToolHandler
+    private let lock = NSLock()
+    private var offered: [MCPTool]
+
+    /// The tools on offer. They can change while a client is connected, which then has to be told
+    /// (`toolsChangedNotification`). Read and set from any thread.
+    var tools: [MCPTool] {
+        get { lock.withLock { offered } }
+        set { lock.withLock { offered = newValue } }
+    }
 
     init(name: String, version: String, tools: [MCPTool], handler: @escaping ToolHandler) {
         self.name = name
         self.version = version
-        self.tools = tools
+        offered = tools
         self.handler = handler
     }
+
+    /// Tells a client that the tools are others now: it then asks for the list again.
+    static let toolsChangedNotification: JSONValue = ["jsonrpc": "2.0", "method": "notifications/tools/list_changed"]
 
     // MARK: Decoding
 
@@ -134,7 +151,7 @@ final class MCPServerCore {
             }
             return Self.resultReply(id: id, result: [
                 "protocolVersion": .string(agreed),
-                "capabilities": ["tools": [:]],
+                "capabilities": ["tools": ["listChanged": true]],
                 "serverInfo": ["name": .string(name), "version": .string(version)],
             ])
 

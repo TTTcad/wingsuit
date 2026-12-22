@@ -767,6 +767,24 @@ private func testInstantQuiet() {
         expect(quiet(text) < 2 && !goesAtOnce(text), "“\(text)” may go on: \(quiet(text)) s")
     }
 
+    // “Turn the volume up… to thirty”: how far may still come.
+    func atLeast(_ text: String) -> Double? {
+        InstantParser.parse(text, knowing: InstantTestMac.context()).map { InstantQuiet.quiet(for: $0, words: text.split(separator: " ").count).atLeast }
+    }
+    for text in ["turn the volume up", "turn the volume down", "turn the brightness up", "monte le son"] { expectEqual(atLeast(text), 0.6, text) }
+    for text in ["volume up", "louder", "mute", "volume 40%", "a bit louder", "next song", "pause", "close the window", "open Safari"] { expectEqual(atLeast(text), 0, text) }
+
+    // The beginning of one that goes at once, whose last word isn't written yet.
+    let context = InstantTestMac.context()
+    for text in ["", "volume", "Volume.", "turn", "turn the", "turn the volume", "turn the volume up to", "turn the brightness", "close", "close the", "open a", "open a new",
+                 "take a", "mute the", "scroll", "next", "pause the", "monte", "monte le", "ferme la", "ouvre un nouvel"] {
+        expect(InstantBeginnings.isOne(text, knowing: context), "“\(text)” may be the beginning of a command that goes at once")
+    }
+    for text in ["write", "write a mail to", "what is the best", "search my mail", "tell me", "summarize this", "remind me", "look at", "what time is", "set a timer for",
+                 "how", "send this to", "I think that", "open the letter from Anna and read it"] {
+        expect(!InstantBeginnings.isOne(text, knowing: context), "“\(text)” isn't, or has time")
+    }
+
     // “Cause” may go on with “I said so”.
     let guess = InstantRequest(commands: [.sound(.mute)], language: .english, mayGoOn: true, isGuess: true)
     expect(InstantQuiet.seconds(for: guess, words: 1) >= 1.1 && !InstantQuiet.goesAtOnce(guess, words: 1) && !InstantQuiet.goesAtOnce(guess, words: 4))

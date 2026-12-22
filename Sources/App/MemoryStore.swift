@@ -93,7 +93,7 @@ final class MemoryStore: ObservableObject {
         } catch let problem as MemoryBook.Problem {
             return Self.explanation(problem)
         } catch {
-            return "That couldn't be added."
+            return "That couldn’t be added."
         }
     }
 
@@ -110,7 +110,7 @@ final class MemoryStore: ObservableObject {
         } catch let problem as MemoryBook.Problem {
             return Self.explanation(problem)
         } catch {
-            return "That couldn't be changed."
+            return "That couldn’t be changed."
         }
     }
 
@@ -153,7 +153,7 @@ final class MemoryStore: ObservableObject {
     static func explanation(_ problem: MemoryBook.Problem) -> String {
         switch problem {
         case .empty: return "Write something first."
-        case .tooLong: return "That's too long. Keep it under \(MemoryBook.maximumLength) characters."
+        case .tooLong: return "That’s too long. Keep it under \(MemoryBook.maximumLength) characters."
         case .full: return "Memory is full. Delete something first."
         case .unknownID: return "That has already been deleted."
         }

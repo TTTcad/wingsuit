@@ -282,7 +282,7 @@ struct HistoryView: View {
         Button("Save Request…") { save(entry) }
             .disabled(app.isBusy || !entry.canBeSaved)
         if !entry.canBeSaved {
-            Text(RedoWording.cantSaveShort)
+            Text(entry.origin == .taught ? RedoWording.savedAlready : RedoWording.cantSaveShort)
         }
         Button("Copy") { app.copyHistoryEntry(entry) }
         Divider()
@@ -341,6 +341,10 @@ struct HistoryRow: View {
                     .lineLimit(2)
                 HStack(spacing: 5) {
                     Text(entry.date, style: .time)
+                    if entry.origin == .taught {
+                        Text("·")
+                        Text(HistoryWording.taughtFact)
+                    }
                     if !entry.outcome.isDone {
                         Text("·")
                         Text(entry.outcome.title)
@@ -453,7 +457,7 @@ struct HistoryDetail: View {
                 .help(RedoWording.doAgainHelp(redo))
                 Button("Save Request…", action: save)
                     .disabled(!canSave || !redo.canBeSaved)
-                    .help(!redo.canBeSaved ? RedoWording.cantSave
+                    .help(!redo.canBeSaved ? RedoWording.whyNotSaved(redo)
                           : canSave ? "Keep it in your saved requests, to run with one click"
                           : "You can save it once Claude is done.")
                 Button("Copy", action: copy)
@@ -481,6 +485,9 @@ struct HistoryDetail: View {
                 fact(AppState.historyDate(entry.date), symbol: "calendar")
                 if entry.spoken {
                     fact(HistoryWording.spokenFact, symbol: "mic")
+                }
+                if entry.origin == .taught {
+                    fact(HistoryWording.taughtFact, symbol: TeachWording.symbol)
                 }
                 if let attached = HistoryWording.attachmentsFact(entry.attachments) {
                     fact(attached, symbol: "paperclip")

@@ -78,7 +78,7 @@ extension SelfTest {
         }
         let missedTheEnd = Hint(text: "Claude may have missed the end. Check the text, then press Return.")
         var gotReply = false
-        let didNotCatchThat = Hint(text: "Claude didn't catch that. Try again, or type instead.")
+        let didNotCatchThat = Hint(text: "Claude didn’t catch that. Try again, or type instead.")
 
         func hear(_ words: String?, endsPhrase: Bool = false, isFinal: Bool = false) { listener.rehearse(hearing: words, endsPhrase: endsPhrase, isFinal: isFinal) }
         func press() {

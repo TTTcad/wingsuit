@@ -38,6 +38,10 @@ final class ToolRouter {
 
     /// Shows the request to the user and returns their answer.
     var requestApproval: (String) async -> ApprovalAnswer = { _ in .cancelled }
+    /// The same for a change to files, with a list of every one of them to look at.
+    var requestFileApproval: (String, FilePreview) async -> ApprovalAnswer = { _, _ in .cancelled }
+    /// Works with the files in the folders the user chose. Supplied by the app. See ToolRouter+Files.swift.
+    var files: FileDesk?
     /// Whether the floating bar covers a point on the screen.
     var isUnderBar: (CGPoint) -> Bool = { _ in false }
     /// Whether another of Wingsuit's own windows, such as Settings or History, is in front at a
@@ -76,6 +80,8 @@ final class ToolRouter {
     var carryOutWaiting: (_ tool: ToolName, _ arguments: ToolArguments, _ stopped: @escaping () -> Bool) async -> MCPToolResult = { _, _, _ in
         .failure("Waiting isn't available.")
     }
+    /// Carries out the learn_task tool (AppState+Teach.swift). Supplied by the app.
+    var learnTask: () -> MCPToolResult = { .failure("Teaching isn't available.") }
     /// Counts the user's own clicks and key presses while Claude works.
     let userInput = UserInputWatch()
     /// What the user says or types while Claude works, which Claude gives way to (ToolRouter+Talking.swift).
@@ -83,6 +89,8 @@ final class ToolRouter {
     /// How many times the user has clicked or pressed a key by their own hand, so far: what an
     /// action brings about while it stays the same is Claude's doing.
     var userInputCount: () -> Int = { 0 }
+    /// The same without keys such as ⌘ and ⌥ by themselves: while it stays the same, they haven't begun to work anywhere.
+    var userTouchCount: () -> Int = { 0 }
     /// Hides an app, as ⌘H would, and says whether that could be asked for. Never in the self-test's safe mode.
     var hideApp: (AppIdentity) -> Bool = { app in
         guard !SafeMode.isOn else { return false }
@@ -103,6 +111,17 @@ final class ToolRouter {
     /// during this request.
     var frontBeforeAction: pid_t?
     var toldOfFullScreen: pid_t?
+    /// Working in one app's window while the user goes on in another (ToolRouter+Background.swift).
+    let background = BackgroundWork()
+    var backgroundHooks = BackgroundHooks.current
+    /// Called when Claude begins to work in an app in the background, and with nil once it no longer does.
+    var onBackgroundChanged: (MenuApp?) -> Void = { _ in }
+    /// Called with true as Claude is about to do something with the pointer, the keyboard or what is in front, and with
+    /// false as it leaves all that to the user.
+    var onTakingScreen: (Bool) -> Void = { _ in }
+    /// Called with true just before Claude takes over the screen without a question, for the user to know, and with false once
+    /// that has been long enough.
+    var onNeedingScreen: (Bool) -> Void = { _ in }
     /// How things stood once Claude's last action of this request was over: an off-limits app
     /// it opened may only come to the front after that (ToolRouter+OffLimits.swift).
     var afterLastAction: AppsInFront?
@@ -155,6 +174,7 @@ final class ToolRouter {
         self.input = input
         self.overlay = overlay
         userInputCount = { [weak self] in self?.userInput.count ?? 0 }
+        userTouchCount = { [weak self] in self?.userInput.touches ?? 0 }
         keyboardFocus = { [weak input] in KeyboardFocus.current(clicks: input?.mouse.presses.countOffChat ?? 0) }
         input.mouse.windowInFront = { [weak self] point in self?.windowsInFront(at: [point]).first??.number }
         // However long the pointer rested somewhere, the cursor stays for a while after that.
@@ -192,6 +212,7 @@ final class ToolRouter {
         afterLastAction = nil
         frontBeforeAction = nil
         toldOfFullScreen = nil
+        beginBackground()
         userInput.start()
         // The screen may have changed since the last request, so coordinates
         // must come from a screenshot taken during this one.
@@ -244,9 +265,23 @@ final class ToolRouter {
             + "Rewrite if they want it replaced, and end your turn."
     }
 
+    /// The user answered a question of Wingsuit's own: what Claude decided on before that is out of date.
+    func noteAnswered() { hasAnswered = true }
+    /// They didn't answer one that nothing more can be done without.
+    func refuseTheRest() { wasRefused = true }
+
+    /// What Claude saw last no longer says where anything is, as it looks at something else now.
+    func forgetPicture() {
+        lastMapping = nil
+        lastPicture = nil
+    }
+    /// The latest picture of the window Claude works in in the background, to tell when an action has shown.
+    func notePicture(_ image: CGImage) { lastPicture = image }
+
     /// The user pressed Stop: whatever is running ends, and nothing further is carried out.
     func cancelTurn() {
         isCancelled = true
+        background.brake.pull()
         putPointersAway()
     }
 
@@ -255,6 +290,17 @@ final class ToolRouter {
     func userSaidMore() {
         wasRefused = false
         approvalCoversNextAction = false
+        background.claudeHasRead()
+    }
+
+    /// The user has just said something more, on its way to Claude. It can say where they want it done: “do it here instead”, or
+    /// “in the background, please”. Then they keep the screen from this moment on. Not for a Rewrite, which types over the
+    /// selection in front.
+    func userAdded(_ words: String) {
+        guard isTurnActive, mode.mayOperate, keysOnlyFor == nil else { return }
+        let wasBeside = background.isBeside
+        background.hears(words)
+        if background.isBeside, !wasBeside { onTakingScreen(false) }
     }
 
     /// Claude Code has announced an action. If Claude sent it in one go with a
@@ -272,9 +318,10 @@ final class ToolRouter {
         return announced[useID] ?? false
     }
 
-    /// Called when a new Claude Code process starts with an empty conversation.
-    func resetImageCount() {
+    /// Called when a new Claude Code process starts with an empty conversation, or shortens a long one.
+    func resetImageCount(isNewConversation: Bool = true) {
         imagesReturned = 0
+        background.forgetConversation(isNew: isNewConversation)
     }
 
     /// Pictures the user attached to a request count towards what the conversation holds.
@@ -290,6 +337,7 @@ final class ToolRouter {
         userInput.stop()
         input.mouse.stop()
         input.hand.stop()
+        endBackground()
         letThroughBar(false)
         putPointersAway()
         input.restoreInputSource()
@@ -334,13 +382,35 @@ final class ToolRouter {
             if stopped() {
                 return .failure(Self.stoppedMessage)
             }
-            // An off-limits app that Claude's last action opened may only have come to the front since.
-            if let late = await offLimitsAppOpenedLate() { return .failure(late) }
+            // An off-limits app that Claude's last action opened may only have come to the front since. (While Claude works
+            // in the background, what is in front is the user's doing, and working with files touches nothing on the screen.)
+            if !background.isOn, tool.usesScreen, let late = await offLimitsAppOpenedLate() { return .failure(late) }
             // The actions of a list count one by one, as each is done.
             if tool != .doActions, let limit = countAction() { return limit }
         }
+        // In the background, everything goes a way of its own, which leaves the pointer, the keyboard and what is in
+        // front to the user.
+        if goesToBackground(tool) {
+            let covered = operates && approvalCoversNextAction
+            if operates { approvalCoversNextAction = false }
+            Log.write("Tool: \(name), in the background")
+            let result = await callInBackground(tool, arguments, coveredByApproval: covered, useID: useID, stopped: stopped)
+            if wasRefused, let useID { refusedActions.insert(useID) }
+            if result.isError { Log.write("Tool \(name) reported a problem") }
+            return result
+        }
+        if operates, tool.usesScreen {
+            if let refusal = refusalToTakeScreen(tool, arguments) { return .failure(refusal) }
+            if let notNow = await whyNotSeenNow(tool, useID: useID, stopped: stopped) { return notNow }
+            takeScreen(for: tool)
+        }
         // Kept for the next action, to notice an off-limits app that this one opened late.
-        defer { if operates { afterLastAction = appsInFront() } }
+        defer {
+            if operates, tool.usesScreen {
+                afterLastAction = appsInFront()
+                background.touchesAfterAction = userTouchCount()
+            }
+        }
 
         Log.write("Tool: \(name)")
         // What is carried out. Asked first, the user allows the very menu item they were shown.
@@ -361,6 +431,13 @@ final class ToolRouter {
                     // (see `act`), and the list ends should it bring one forward (ToolRouterBatch.swift).
                     let result = await doActions(arguments, coveredByApproval: covered, useID: useID, stopped: stopped)
                     if wasRefused, let useID { refusedActions.insert(useID) }
+                    return result
+                }
+                if tool.worksWithFiles {
+                    // Asks by itself, about every file at once, also when Claude has asked about it already.
+                    let result = await changeFiles(tool, arguments, useID: useID, stopped: stopped)
+                    if wasRefused, let useID { refusedActions.insert(useID) }
+                    if result.isError { Log.write("Tool \(name) reported a problem") }
                     return result
                 }
                 if askLevel == .everyAction, !covered {
@@ -391,6 +468,8 @@ final class ToolRouter {
             let before = operates && Self.mayBringAppsForward(tool) ? appsInFront() : nil
             var result = try await perform(tool, ToolArguments(toDo), useID: useID, stopped: stopped)
             if let before { result = await tellingOfOffLimitsApp(broughtForwardSince: before, result, stopped: stopped) }
+            // From the picture of the whole screen, Claude knows that it no longer works in a window of its own.
+            if !result.isError, [.screenshot, .wait, .openApp, .openURL].contains(tool) { background.windowWasLeft = false }
             if result.isError { Log.write("Tool \(name) reported a problem") }
             return result
         } catch let error as ToolFailure {
@@ -410,8 +489,8 @@ final class ToolRouter {
 
     // MARK: Tools
 
-    private func perform(_ tool: ToolName, _ arguments: ToolArguments, useID: String?,
-                         stopped: @escaping () -> Bool) async throws -> MCPToolResult {
+    func perform(_ tool: ToolName, _ arguments: ToolArguments, useID: String?,
+                 stopped: @escaping () -> Bool) async throws -> MCPToolResult {
         switch tool {
         case .screenshot:
             if let number = try arguments.optionalInt("display") {
@@ -478,6 +557,9 @@ final class ToolRouter {
             }
             return await afterAction("Opened \(host).", settle: .openedPage, stopped: stopped)
 
+        case .useApp, .bringToFront:
+            throw ToolFailure("That can't be done here.")    // every call of theirs goes to ToolRouter+Background.swift
+
         case .highlight:
             let entries = try arguments.array("items")
             guard !entries.isEmpty else { throw ToolFailure("items must contain at least one circle.") }
@@ -509,7 +591,7 @@ final class ToolRouter {
                 return .text("APPROVED. The user chose in Wingsuit's settings never to be asked first, so go ahead with “\(action)” without waiting for an answer. Do not call request_approval again during this request.")
             }
             putPointersAway()    // it is the user's turn
-            let answer = await requestApproval(action)
+            let answer = await askUser(action)
             Log.write("Approval: \(answer)")
             if stopped() { return .failure(Self.stoppedMessage) }
             hasAnswered = true
@@ -540,6 +622,14 @@ final class ToolRouter {
                 return .failure(Self.refusedMessage)
             }
             return await carryOutWaiting(tool, arguments, stopped)
+        case .listFiles, .readFile:
+            return await lookAtFiles(tool, arguments, stopped: stopped)
+
+        case .changeFiles, .newFile, .undoFiles:
+            // Carried out where the user is asked.
+            return await changeFiles(tool, .object(arguments.members), useID: useID, stopped: stopped)
+        case .learnTask:
+            return learnTask()
         }
     }
 
@@ -601,6 +691,14 @@ final class ToolRouter {
         return circles
     }
 
+    /// Shows a question to the user. Once they have allowed it, their click on Allow is none of their own moves in the window behind.
+    func askUser(_ question: String, about files: FilePreview? = nil) async -> ApprovalAnswer {
+        let answer: ApprovalAnswer
+        if let files { answer = await requestFileApproval(question, files) } else { answer = await requestApproval(question) }
+        if answer == .allowed { background.front.moves.answered() }
+        return answer
+    }
+
     /// Asks the user about an action, or a list of them, with the spots it works on
     /// circled meanwhile. Returns what to tell Claude if it is not to be done.
     ///
@@ -608,7 +706,9 @@ final class ToolRouter {
     /// circled spots look as they did while the question was up: a list may have moved down a
     /// row, or another window come over a spot. Otherwise Claude gets a new screenshot instead,
     /// to do it again with new positions, which the user is asked about again.
-    func ask(_ question: String, circling spots: [CGPoint], watchingKeys: Bool, before what: String, useID: String?,
+    ///
+    /// `about`: for a change to files, all of them, for the user to look at.
+    func ask(_ question: String, about files: FilePreview? = nil, circling spots: [CGPoint], watchingKeys: Bool, before what: String, useID: String?,
              stopped: @escaping () -> Bool) async -> MCPToolResult? {
         // Keys go wherever the keyboard is when they are pressed. Should the user go to
         // another app, or click somewhere, while deciding, they would land somewhere else.
@@ -632,7 +732,7 @@ final class ToolRouter {
         // How things look at the circled spots while the user decides, to compare with once they allow it.
         let answered = AnswerFlag()
         let spotsWatch = spots.isEmpty ? nil : watchingSpots(spots, answered: answered, stopped: stopped)
-        let answer = await requestApproval(question)
+        let answer = await askUser(question, about: files)
         answered.set()
         focusWatch?.cancel()
         let movedMeanwhile = await focusWatch?.value ?? false
@@ -753,7 +853,7 @@ final class ToolRouter {
     }
 
     /// Makes a display the one Claude sees, clicks and draws on.
-    private func workOn(_ display: CGDirectDisplayID) {
+    func workOn(_ display: CGDirectDisplayID) {
         if displayID != display {
             displayID = display
             // Coordinates from a picture of the other display mean nothing here.
@@ -765,7 +865,7 @@ final class ToolRouter {
         if hadCircles, !overlay.hasHighlights { onHighlightsChanged() }
     }
 
-    private func capture(stopped: @escaping () -> Bool) async throws -> Screenshot {
+    func capture(stopped: @escaping () -> Bool) async throws -> Screenshot {
         do {
             let shot = try await standingStill(displayID, stopped: stopped) {
                 try await self.capturer.capture(displayID: self.displayID, shouldAbort: stopped)
@@ -802,12 +902,12 @@ final class ToolRouter {
         return shot
     }
 
-    func screenshotResult(_ lead: String, _ shot: Screenshot) throws -> MCPToolResult {
+    func screenshotResult(_ lead: String, _ shot: Screenshot, counts: Bool = true) throws -> MCPToolResult {
         guard let jpeg = shot.jpegData() else {
             throw ToolFailure("The screenshot could not be encoded.")
         }
         let size = "\(shot.mapping.imageWidth)×\(shot.mapping.imageHeight)"
-        imagesReturned += 1
+        if counts { imagesReturned += 1 }
         var caption = "\(lead), \(size) pixels. Coordinates are pixels in this image, from its top-left corner."
         let displays = Displays.all()
         if displays.count > 1, let index = displays.firstIndex(of: shot.displayID) {
@@ -824,6 +924,8 @@ final class ToolRouter {
 
     /// Lets the screen settle after an action, then reports it with a fresh screenshot.
     func afterAction(_ summary: String, settle: SettleRule, stopped: @escaping () -> Bool) async -> MCPToolResult {
+        // Claude sees the window it works in, and nothing else of the screen.
+        if background.isOn { return await afterBackgroundAction(summary, settle: settle, stopped: stopped) }
         do {
             let shot = try await settledPicture(settle, stopped: stopped)
             let summary = summary + noteOnDisturbedHover()
@@ -932,10 +1034,11 @@ final class ToolRouter {
             _ = try webAddress(arguments)
         case .wait:
             _ = try arguments.optionalDouble("seconds")
-        case .screenshot, .highlight, .clearHighlights, .requestApproval, .doActions, .remember, .forget,
-             .watchFor, .setTimer, .stopWaiting:
+        case .screenshot, .highlight, .clearHighlights, .requestApproval, .useApp, .bringToFront, .doActions, .remember, .forget,
+             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
             break
         }
+        if !background.isOn, arguments.has("control") { throw ToolFailure(BackgroundWording.noControls) }
     }
 
     private func mouseButton(_ arguments: ToolArguments) throws -> MouseButton {
@@ -952,7 +1055,7 @@ final class ToolRouter {
         return min(seconds, HandTiming.longestDrag)
     }
 
-    private func scrollDirection(_ arguments: ToolArguments) throws -> String {
+    func scrollDirection(_ arguments: ToolArguments) throws -> String {
         let direction = try arguments.string("direction").lowercased()
         guard ToolCatalog.scrollDirections.contains(direction) else {
             throw ToolFailure("direction must be up, down, left or right.")
@@ -960,7 +1063,7 @@ final class ToolRouter {
         return direction
     }
 
-    private func textToType(_ arguments: ToolArguments) throws -> String {
+    func textToType(_ arguments: ToolArguments) throws -> String {
         let text = try arguments.string("text")
         guard !text.isEmpty else { throw ToolFailure("text is empty.") }
         guard text.count <= Self.maximumTextLength else {
@@ -978,7 +1081,7 @@ final class ToolRouter {
         return text
     }
 
-    private func appName(_ arguments: ToolArguments) throws -> String {
+    func appName(_ arguments: ToolArguments) throws -> String {
         var name = try arguments.string("name").trimmed
         if name.lowercased().hasSuffix(".app") { name = String(name.dropLast(4)) }
         guard !name.isEmpty, name.count <= 100, !name.hasPrefix("-"),
@@ -988,7 +1091,7 @@ final class ToolRouter {
         return name
     }
 
-    private func webAddress(_ arguments: ToolArguments) throws -> (url: URL, host: String) {
+    func webAddress(_ arguments: ToolArguments) throws -> (url: URL, host: String) {
         var address = try arguments.string("url").trimmed
         if !address.contains("://") { address = "https://" + address }
         guard let components = URLComponents(string: address),
@@ -1262,7 +1365,7 @@ extension ToolRouter {
             } else if seconds > Self.shortWait {
                 // Nothing to point out, but in a list the chat would go on saying what the action before it was. In the words it
                 // has for a wait by itself.
-                onActing(ActionDescriber.describe(toolName: tool.rawValue, input: .object(arguments.members)).title)
+                onActing(ActionLabel.words(tool, arguments))
             }
             let deadline = Date().addingTimeInterval(seconds)
             // Not any longer once the user has said something: Claude is to hear it.
@@ -1271,8 +1374,8 @@ extension ToolRouter {
             }
             return await then(.done("Waited.", settle: .none), stopped)
 
-        case .screenshot, .openApp, .openURL, .doActions, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
-             .watchFor, .setTimer, .stopWaiting:
+        case .screenshot, .openApp, .openURL, .useApp, .bringToFront, .doActions, .highlight, .clearHighlights, .requestApproval,
+             .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
             throw ToolFailure("\(tool.rawValue) cannot be part of a list.")
         }
     }
@@ -1297,7 +1400,8 @@ extension ToolRouter {
         if let refusal = mode.refusal(for: tool) {
             return .failure(refusal)
         }
-        guard input.isAvailable else {
+        // Changing files takes no leave to control the Mac.
+        guard tool.worksWithFiles || input.isAvailable else {
             onPermissionProblem()
             return .failure("Wingsuit is not allowed to control this Mac yet. The user needs to turn on Accessibility for Wingsuit in the setup checklist. Tell them, then end your turn.")
         }

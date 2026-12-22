@@ -277,7 +277,7 @@ extension SelfTest {
         let launches = harness.launches.count
         _ = await turn(harness, "Plan a trip", [["say": "Never said"]])
         check("once Claude has turned it down, Wingsuit goes back to Auto", state.modelID == ModelCatalog.autoID && harness.kinds.last
-              == .problem("Claude can't use Sonnet 56. It may not exist, or your plan may not include it. You're back on Auto."), harness.summary(last: 1))
+              == .problem("Claude can’t use Sonnet 56. It may not exist, or your plan may not include it. You’re back on Auto."), harness.summary(last: 1))
         // The list still has it as this one starts: Auto must not take it for the newest Sonnet, now or ever after.
         let back = await waitUntil(8) { harness.launches.count == launches + 1 && state.listedModels == listed }
         let answered = await askFully(harness, "Plan it again")
@@ -294,7 +294,7 @@ extension SelfTest {
         harness.setRefusedModel("claude-sonnet-5-6")
         _ = await turn(harness, "Compare two flights", [["say": "Never said"]])
         check("when Claude can’t use Auto’s stronger model, the chat says which one Auto uses instead, and Settings that it skips one",
-              harness.kinds.last == .problem("Claude can't use Sonnet 5.6. It may not exist, or your plan may not include it. For now, Auto uses Sonnet 5.5 instead.")
+              harness.kinds.last == .problem("Claude can’t use Sonnet 5.6. It may not exist, or your plan may not include it. For now, Auto uses Sonnet 5.5 instead.")
                   && state.modelID == ModelCatalog.autoID && state.autoModels.full == "claude-sonnet-5-5" && state.autoSkippedTitle == "Sonnet 5.6",
               otherwise: "\(harness.summary(last: 1)); \(state.autoModels.summary)")
         let launches = harness.launches.count

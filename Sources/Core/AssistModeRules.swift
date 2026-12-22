@@ -30,8 +30,8 @@ extension AssistMode {
     func refusal(for tool: ToolName) -> String? {
         if tool.operatesComputer, !mayOperate {
             return self == .guide
-                ? "The user chose \"Show me how\" for this request, so you must not operate the computer. Use highlight to circle what they should click, and explain the step."
-                : "The user chose \"Just answer\" for this request, so you must not operate the computer. Take a screenshot if you need to see the screen, and answer in words."
+                ? "The user chose \"Show me how\" for this request, so you must not operate the computer\(tool.worksWithFiles ? " or change files" : ""). Use highlight to circle what they should click, and explain the step."
+                : "The user chose \"Just answer\" for this request, so you must not operate the computer\(tool.worksWithFiles ? " or change files" : ""). Take a screenshot if you need to see the screen, and answer in words."
         }
         if tool == .highlight, !mayCircle {
             return "The user chose \"Just answer\" for this request, so you must not circle anything. Answer in words, and say where on the screen to look if that helps."

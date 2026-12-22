@@ -117,7 +117,7 @@ extension SelfTest {
         if SafeMode.isOn {
             state.router.capturer.pictureForTesting = practicePicture()
             rows = state.items.count
-            done = await turn(harness, "What's on my screen?", [["tool": "screenshot", "echo": true], ["say": "A practice page. [step 1/2]"]],
+            done = await turn(harness, "What’s on my screen?", [["tool": "screenshot", "echo": true], ["say": "A practice page. [step 1/2]"]],
                               mode: .answer)
             check("in Just answer, Claude can still look at the screen",
                   done && saidSince(state, rows).first?.hasPrefix("RESULT Screenshot, ") == true

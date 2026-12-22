@@ -73,7 +73,7 @@ final class QuickChecker {
     func ask(_ text: String, jpegImages images: [Data]) async -> Reply {
         finish(.failed("A newer check took its place.", .other))
         if spare != nil, spareModel != model { dropSpare() }
-        guard let session = spare ?? launch() else { return .failed("Claude Code isn't available.", .other) }
+        guard let session = spare ?? launch() else { return .failed("Claude Code isn’t available.", .other) }
         spare = nil
         active = session
         serial += 1

@@ -12,6 +12,8 @@ enum ToolName: String, CaseIterable {
     case moveMouse = "move_mouse"
     case openApp = "open_app"
     case openURL = "open_url"
+    case useApp = "use_app"
+    case bringToFront = "bring_to_front"
     case wait
     case doActions = "do_actions"
     case highlight
@@ -22,6 +24,12 @@ enum ToolName: String, CaseIterable {
     case watchFor = "watch_for"
     case setTimer = "set_timer"
     case stopWaiting = "stop_waiting"
+    case listFiles = "list_files"
+    case readFile = "read_file"
+    case changeFiles = "change_files"
+    case newFile = "new_file"
+    case undoFiles = "undo_files"
+    case learnTask = "learn_task"
 
     /// From the name Claude Code gives it, e.g. "mcp__wingsuit__click".
     init?(qualifiedName: String) {
@@ -32,11 +40,32 @@ enum ToolName: String, CaseIterable {
     /// Tools that operate the Mac. They are refused in "Show me how" mode.
     var operatesComputer: Bool {
         switch self {
-        case .click, .drag, .scroll, .typeText, .pressKey, .chooseMenu, .moveMouse, .openApp, .openURL, .doActions:
+        case .click, .drag, .scroll, .typeText, .pressKey, .chooseMenu, .moveMouse, .openApp, .openURL, .useApp, .bringToFront, .doActions,
+             .changeFiles, .newFile, .undoFiles:
             return true
         case .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
-             .watchFor, .setTimer, .stopWaiting:
+             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile:
             return false
+        }
+    }
+
+    /// Tools that work with files in the folders the user chose (FolderDisk.swift). Offered only once there is one.
+    var worksWithFiles: Bool {
+        switch self {
+        case .listFiles, .readFile, .changeFiles, .newFile, .undoFiles: return true
+        default: return false
+        }
+    }
+
+    /// Tools that do something with the screen, the pointer or the keyboard, or in a window in the background. Working with
+    /// files changes things on the Mac as well, and is left out in the same modes, but needs none of these.
+    var usesScreen: Bool { operatesComputer && !worksWithFiles }
+
+    /// Tools that only look at something, or wait: they do nothing on the Mac, and nothing comes of doing them once more.
+    var onlyLooks: Bool {
+        switch self {
+        case .screenshot, .wait, .listFiles, .readFile: return true
+        default: return false
         }
     }
 
@@ -112,8 +141,14 @@ enum ToolCatalog {
         "type": "array", "minItems": 1, "maxItems": .int(MenuPath.deepest), "items": ["type": "string"],
         "description": "The titles from the menu bar down, as the app has them, such as [\"File\", \"Export As…\"].",
     ]
+    private static let controlProperty: JSONValue = [
+        "type": "integer", "minimum": 1, "description": "Only in a window chosen with use_app: the number of a control in its list, instead of x and y. Surer than a place in the picture.",
+    ]
+    private static let menuControlProperty: JSONValue = [
+        "type": "integer", "minimum": 1, "description": "Only in a window chosen with use_app: the number of a pop-up menu in its list, or of a button that opened a menu. path then has just the title of the item.",
+    ]
     private static let menuAppProperty: JSONValue = [
-        "type": "string", "description": "Only for another app than the one in front: its name. It must be open, and comes to the front.",
+        "type": "string", "description": "Only for another app than the one in front: its name. It must be open, and comes to the front. Not in a window chosen with use_app.",
     ]
 
     // For the tools that have Wingsuit wait for something.
@@ -126,6 +161,8 @@ enum ToolCatalog {
     private static let thenProperty: JSONValue = [
         "type": "string", "description": "Only if the user themselves also asked for something to be done then: what to do, as a complete request in their words that makes sense on its own later, for example \"Open report.pdf in my Downloads folder\". It starts as a new request in Do it for me.",
     ]
+
+    private static let asInWatchFor: JSONValue = ["type": "string", "description": "As in watch_for."]
 
     /// The arguments of the actions in a list, without saying again what they are: each tool says so of its own.
     private static func inList(_ properties: [String: JSONValue]) -> [String: JSONValue] {
@@ -140,20 +177,30 @@ enum ToolCatalog {
         ["type": "object", "properties": .object(properties), "required": .array(required.map { .string($0) })]
     }
 
+    /// More than a list of files (`FileListing.mostText`) or the text of one (`FileReading.mostText`) can come to.
+    static let longestAnswerAboutFiles = 200_000
+
+    /// The tools Claude is given: those for files only if there is a folder for them to work in.
+    static func offered(withFolders: Bool) -> [MCPTool] {
+        withFolders ? tools : tools.filter { ToolName(rawValue: $0.name)?.worksWithFiles != true }
+    }
+
+    /// Every tool there is.
     static let tools: [MCPTool] = [
         MCPTool(
             name: ToolName.screenshot.rawValue,
-            description: "Capture the user's screen as an image. Coordinates used by every other tool are pixels in the most recent screenshot, measured from its top-left corner.",
+            description: "Capture the user's screen as an image.",
             inputSchema: schema([
                 "display": ["type": "integer", "minimum": 1, "description": "Only when the user has several displays: the number of the one to look at. The tools then work on that display. Leave it out to stay on the current one."],
             ])
         ),
         MCPTool(
             name: ToolName.click.rawValue,
-            description: "Click at a point on the screen. Give x and y, unless in_place is true. Returns a new screenshot taken after the click.",
+            description: "Click at a point on the screen. Give x and y, or control in a window chosen with use_app, unless in_place is true. Returns a new screenshot taken after the click.",
             inputSchema: schema([
                 "x": xProperty,
                 "y": yProperty,
+                "control": controlProperty,
                 "button": buttonProperty,
                 "clicks": clicksProperty,
                 "modifiers": modifiersProperty,
@@ -172,17 +219,18 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.scroll.rawValue,
-            description: "Scroll with the pointer over a point. The direction is where you want to go in the content: \"down\" reveals what is further down the page. Returns a new screenshot.",
+            description: "Scroll with the pointer over a point, or over a control in a window chosen with use_app. The direction is where you want to go in the content: \"down\" reveals what is further down the page. Returns a new screenshot.",
             inputSchema: schema([
                 "x": xProperty,
                 "y": yProperty,
+                "control": controlProperty,
                 "direction": directionProperty,
                 "amount": amountProperty,
-            ], required: ["x", "y", "direction"])
+            ], required: ["direction"])
         ),
         MCPTool(
             name: ToolName.typeText.rawValue,
-            description: "Type text into whatever has keyboard focus, exactly as written. Click the field first if it is not focused. A line break in the text presses Return, and in a chat or message box Return sends the message: there, type one line at a time and press shift+return between them. Returns a new screenshot.",
+            description: "Type text into whatever has keyboard focus, exactly as written. Click the field first if it is not focused. A line break in the text presses Return, and in a chat or message box Return sends the message: there, type one line at a time and press shift+return between them. In a window chosen with use_app, text goes to the field that the list marks, and a line break is usually put into a longer text as it is. Returns a new screenshot.",
             inputSchema: schema([
                 "text": textProperty,
                 "press_enter": pressEnterProperty,
@@ -200,10 +248,11 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.chooseMenu.rawValue,
-            description: "Choose an item from the menus of the app in front, such as [\"File\", \"Export As…\"], without opening them. Quicker and surer than clicking through menus, and it works in full screen too, where the menu bar is hidden. If the title isn't there, nothing is done and you get the titles that are. Returns a new screenshot.",
+            description: "Choose an item from the menus of the app in front, or of the one chosen with use_app, such as [\"File\", \"Export As…\"], without opening them. It works in full screen too, where the menu bar is hidden. If the title isn't there, nothing is done and you get the titles that are. Returns a new screenshot.",
             inputSchema: schema([
                 "path": pathProperty,
                 "app": menuAppProperty,
+                "control": menuControlProperty,
             ], required: ["path"])
         ),
         MCPTool(
@@ -213,7 +262,7 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.openApp.rawValue,
-            description: "Open an application, or switch to it if it is already open, by name: for example Safari, Notes or System Settings. Faster and more reliable than clicking the Dock. Returns a new screenshot.",
+            description: "Open an application, or switch to it if it is already open, by name: for example Safari, Notes or System Settings. Returns a new screenshot.",
             inputSchema: schema([
                 "name": ["type": "string", "description": "The application's name as shown in Finder."],
             ], required: ["name"])
@@ -226,6 +275,24 @@ enum ToolCatalog {
             ], required: ["url"])
         ),
         MCPTool(
+            name: ToolName.useApp.rawValue,
+            description: "Work in one app's window in the background, while the user goes on in another app: nothing comes to the front, and the pointer and the keyboard stay theirs. Opens the app if needed. Returns a picture of that window alone, and a numbered list of its controls. Until your turn ends, screenshot, click, type_text, press_key, scroll, choose_menu, open_url, wait and do_actions work in that window, with places in its picture or the numbers of controls. Call it without app to go back to the whole screen.",
+            inputSchema: schema([
+                "app": ["type": "string", "description": "The application's name as shown in Finder. Leave it out to go back to the whole screen."],
+                "window": ["type": "string", "description": "Only when the app has several windows: the title of the one to work in, or a part of it. Without it, the one in use, or another if the user is in that themselves."],
+            ])
+        ),
+        MCPTool(
+            name: ToolName.bringToFront.rawValue,
+            description: "For what can't be done in the background: bring the app forward and go on with the whole screen, the ordinary way. It interrupts the user, so Wingsuit asks them first and waits for the answer; don't ask yourself as well. Once your turn ends, they are back where they were, unless user_wants_to_see. Returns a screenshot.",
+            inputSchema: schema([
+                "app": ["type": "string", "description": "The application's name. Leave it out for the one you are working in."],
+                "why": ["type": "string", "description": "Why it can't be done in the background, in a few words for the user, in their language, such as \"the photo has to be dragged into the album\"."],
+                "user_agreed": ["type": "boolean", "description": "True only if the user has said themselves, in their request or in what they added to it since, that you may take over the screen, or means what is in front of them. Then they aren't asked."],
+                "user_wants_to_see": ["type": "boolean", "description": "True only if the user has said that they want to see it on their screen, as with \"I want to read it\". Then it stays there, and they aren't asked."],
+            ], required: ["why"])
+        ),
+        MCPTool(
             name: ToolName.wait.rawValue,
             description: "Pause, then take a new screenshot. Use this while something is loading.",
             inputSchema: schema([
@@ -234,7 +301,7 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.doActions.rawValue,
-            description: "Do a few actions in one go, in order, with one screenshot at the end. Use it when you are sure of the next steps from the latest screenshot, such as clicking a field, typing into it and pressing Return. Do not use it when a step depends on seeing what the one before did. Each action takes the same arguments as the tool of that name, with all coordinates from the latest screenshot. Wingsuit waits between actions only as long as the screen needs, stops at the first one that cannot be done, and says how far it got. If any action is not right, none is done.",
+            description: "Do a few actions in one go, in order, with one screenshot at the end. Each action takes the same arguments as the tool of that name, with all coordinates from the latest screenshot. Wingsuit waits between actions only as long as the screen needs, stops at the first one that cannot be done, and says how far it got. If any action is not right, none is done.",
             inputSchema: schema([
                 "actions": [
                     "type": "array",
@@ -244,7 +311,7 @@ enum ToolCatalog {
                     "items": [
                         "type": "object",
                         "properties": .object(inList([
-                            "x": xProperty, "y": yProperty,
+                            "x": xProperty, "y": yProperty, "control": controlProperty,
                             "button": buttonProperty, "clicks": clicksProperty, "modifiers": modifiersProperty, "in_place": inPlaceProperty,
                             "from_x": xProperty, "from_y": yProperty, "to_x": xProperty, "to_y": yProperty,
                             "direction": directionProperty, "amount": amountProperty,
@@ -264,7 +331,7 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.highlight.rawValue,
-            description: "Draw circles on the user's screen to show them where to click or look. Each item is a point and a short label such as \"Click here\". Replaces any circles already showing. When the user clicks inside one of them, all of them go away. The circles never appear in screenshots.",
+            description: "Draw circles on the user's screen to show them where to click or look. Each item is a point and a short label such as \"Click here\". Replaces any circles already showing. When the user clicks inside one of them, all of them go away.",
             inputSchema: schema([
                 "items": [
                     "type": "array",
@@ -290,14 +357,14 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.requestApproval.rawValue,
-            description: "Ask the user for permission before an action that is risky or hard to undo. Describe exactly what you are about to do in one plain sentence. Waits for the user's answer and returns whether they approved. Call it by itself, never together with the action. After an approval you get a new screenshot, because the screen may have changed while the user was deciding: use that one for the next step.",
+            description: "Ask the user whether you may do something, and wait for their answer. Say exactly what you are about to do in one plain sentence. Call it by itself, never together with the action. After an approval you get a new screenshot, as the screen may have changed meanwhile.",
             inputSchema: schema([
                 "action": ["type": "string", "description": "What you are about to do, for example \"Send the email to Sam Lee\"."],
             ], required: ["action"])
         ),
         MCPTool(
             name: ToolName.remember.rawValue,
-            description: "Save something about the user to remember in future conversations: a lasting fact or preference they told you or showed you, such as the apps they use, where they keep their files, how they like replies, or the names of their things. One short sentence. Not details that only matter for the task at hand, and never passwords, codes, card, account or ID numbers, or health details unless the user explicitly asks. To change something already remembered, pass its id instead of saving it again. Returns the id.",
+            description: "Save a lasting fact about the user or a preference of theirs, in one short sentence, to remember in future conversations. To change something already remembered, pass its id instead of saving it again. Returns the id.",
             inputSchema: schema([
                 "text": ["type": "string", "maxLength": .int(MemoryBook.maximumLength), "description": "What to remember, for example \"Uses Chrome as their main browser.\""],
                 "id": ["type": "string", "description": "Only to update something already remembered: its id from the memory list, such as m3."],
@@ -305,18 +372,18 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.forget.rawValue,
-            description: "Delete something you remember about the user, by its id from the memory list, for example when the user asks you to forget it or it is no longer true.",
+            description: "Delete something you remember about the user, when they ask you to or it is no longer true.",
             inputSchema: schema([
                 "id": ["type": "string", "description": "The id from the memory list, such as m3."],
             ], required: ["id"])
         ),
         MCPTool(
             name: ToolName.watchFor.rawValue,
-            description: "Have Wingsuit watch the screen for something to happen, and tell the user once it has, while they do other things. For an app's window, returns a picture of what Wingsuit watches: check that what matters is in it.",
+            description: "Have Wingsuit watch the screen for something to happen, and tell the user once it has, while they do other things. For an app's window, returns a picture of what Wingsuit watches: check that what matters is in it. For a file that is to arrive in a folder, watch that folder's window in the Finder.",
             inputSchema: schema([
                 "condition": ["type": "string", "description": "One plain sentence that is true once it has happened, going only by what can be seen, for example \"The download of report.pdf has finished: its progress bar is gone, or it says Completed\"."],
                 "app": ["type": "string", "description": "The app whose window to watch, by name, for example Safari. It must be open. Leave it out to watch the whole screen, for something that isn't in one window."],
-                "window": ["type": "string", "description": "Only when the app has several windows: part of the title of the one to watch. Without it, the front one."],
+                "window": ["type": "string", "description": "Only when the app has several windows: part of the title of the one to watch. Without it, the one you work in with use_app, or else the front one."],
                 "name": nameProperty,
                 "say": sayProperty,
                 "then": thenProperty,
@@ -329,9 +396,8 @@ enum ToolCatalog {
             inputSchema: schema([
                 "seconds": ["type": "number", "minimum": 1, "maximum": .int(Int(WaitTime.longest)), "description": "How long from now, in seconds."],
                 "at": ["type": "string", "description": "The local time instead: HH:MM in 24 hours, for the next time it is that time, or YYYY-MM-DD HH:MM, up to 7 days ahead."],
-                "name": nameProperty,
-                "say": sayProperty,
-                "then": thenProperty,
+                // What each of them is, watch_for says.
+                "name": asInWatchFor, "say": asInWatchFor, "then": asInWatchFor,
             ], required: ["name", "say"])
         ),
         MCPTool(
@@ -340,6 +406,68 @@ enum ToolCatalog {
             inputSchema: schema([
                 "id": ["type": "string", "description": "Its id, such as w2, or \"all\"."],
             ], required: ["id"])
+        ),
+        MCPTool(
+            name: ToolName.listFiles.rawValue,
+            description: "List what is in a folder the user chose for you, or in a folder in it: names, kinds, sizes and dates. Hidden files are left out, and an app or another package counts as one file.",
+            inputSchema: schema([
+                "folder": ["type": "string", "description": "The folder, such as Downloads or Downloads/Invoices."],
+                "inside": ["type": "boolean", "description": "Also list what is in the folders in it. Defaults to false."],
+                "limit": ["type": "integer", "minimum": 1, "maximum": .int(FileListRequest.most),
+                          "description": "The most to list. Defaults to \(FileListRequest.usual)."],
+                "skip": ["type": "integer", "minimum": 0, "description": "How many to leave out at the start, for the rest of a long list."],
+            ], required: ["folder"]),
+            longestAnswer: longestAnswerAboutFiles
+        ),
+        MCPTool(
+            name: ToolName.readFile.rawValue,
+            description: "Read a file in a folder the user chose for you: a text, the text of a PDF or another document, or a picture. Nothing is opened in an app or run.",
+            inputSchema: schema([
+                "path": ["type": "string", "description": "The file, such as Downloads/Invoices/a.pdf."],
+            ], required: ["path"]),
+            longestAnswer: longestAnswerAboutFiles
+        ),
+        MCPTool(
+            name: ToolName.changeFiles.rawValue,
+            description: "Move, rename and copy files and folders, make folders, and put things in the Trash, in the folders the user chose for you. Give all that belongs together in one call, up to \(FileChangeInput.most) files. The whole list is checked first: if anything in it is not right, nothing is done, and you hear what. Then it is done in order. Folders that are missing on the way are made. Nothing is ever overwritten: where a name is taken, the file gets a number, such as \"a 2.pdf\".",
+            inputSchema: schema([
+                "summary": ["type": "string", "description": "What it is for, in a few words for the user and in their language, such as \"Sort Downloads by kind\"."],
+                "folder": ["type": "string", "description": "Where the paths in the list start from, such as Downloads, so that they can be short. A path into another folder then starts with ~ or /, such as ~/Documents. Leave this out to give whole paths."],
+                "changes": [
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": .int(FileChangeInput.most),
+                    "description": "The changes, in the order to do them.",
+                    "items": [
+                        "type": "object",
+                        "properties": [
+                            "do": ["type": "string", "enum": .array(FileChangeInput.Action.allCases.map { .string($0.rawValue) })],
+                            "from": ["type": "array", "items": ["type": "string"],
+                                     "description": "What it is done to. Several at once for move, copy and trash: put all that go to the same place together."],
+                            "to": ["type": "string", "description": "move, copy: the folder it goes into, or for one file its whole new path. A folder whose name could be a file's gets a slash at the end, such as Claude.ai/. rename: just the new name. new_folder: the folder to make."],
+                        ],
+                        "required": ["do"],
+                    ],
+                ],
+            ], required: ["summary", "changes"])
+        ),
+        MCPTool(
+            name: ToolName.newFile.rawValue,
+            description: "Make a new text file in a folder the user chose for you, such as a note, a list or a table. It never replaces another: if the name is taken, it gets a number.",
+            inputSchema: schema([
+                "path": ["type": "string", "description": "Where it goes and what it is called, such as Downloads/Shopping list.txt. Only text files, such as .txt, .md or .csv."],
+                "text": ["type": "string", "description": "What is in it."],
+            ], required: ["path", "text"])
+        ),
+        MCPTool(
+            name: ToolName.undoFiles.rawValue,
+            description: "Take back your last change to files, made with change_files or new_file. Call it again for the one before that. Use it when the user asks you to, or when your change was a mistake.",
+            inputSchema: schema([:])
+        ),
+        MCPTool(
+            name: ToolName.learnTask.rawValue,
+            description: "Have Wingsuit watch the user do a task by hand, and save it as a request they can run again with a click. Call it when the user wants to show you how they do something so that you can do it for them later, such as \"watch me do this\" or \"let me show you how I file these\". Wingsuit starts to watch once your turn is over: end your turn right after this, saying in one short sentence that they can start, and click Done when they have finished.",
+            inputSchema: schema([:])
         ),
     ]
 }

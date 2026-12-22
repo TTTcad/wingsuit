@@ -51,15 +51,18 @@ extension Pictures {
     static let question = "Send this reply to Sam: “\(reply)”"
     static let game = "You’re black. Your move!", moving: JSONValue = ["label": "Moving the knight"]
 
+    // What Claude does about two of the requests. A picture of the screen has gone along with those, so it needn't look first, and
+    // the chat doesn't say that it does.
+    static let answering = [step(.click, ["label": "Opening Sam’s message"]), step(.click, ["label": "Starting a reply"]), step(.typeText, typing, .running)]
+    static let playing = [step(.drag, moving, .running)]
+
     // MARK: At the top of the page
 
     /// Claude answers a message: once in light, once in dark.
     static func drawHero(_ studio: Studio) {
         let chat = PicturedChat(studio)
         defer { chat.close() }
-        chat.app.setStateForPreview(items: [
-            .user(invitation), step(.screenshot), step(.click, ["label": "Opening Sam’s message"]), step(.typeText, typing, .running),
-        ], phase: .working, statusLine: status(.typeText, typing))
+        chat.app.setStateForPreview(items: [.user(invitation)] + answering, phase: .working, statusLine: status(.typeText, typing))
         let picture = chat.picture(at: 0.3), chatHeight = CGFloat(picture?.height ?? 0) / 2
 
         // The chat lies over a corner of the message, but not over the answer in it.
@@ -85,27 +88,27 @@ extension Pictures {
     // MARK: What it can do
 
     /// How big the small pictures are, in points.
-    private static let small = CGSize(width: 400, height: 250)
+    static let small = CGSize(width: 400, height: 250)
 
-    private static func smallStage(_ light: Wallpaper.Light, disc: CGPoint? = nil) -> Stage {
+    static func smallStage(_ light: Wallpaper.Light, disc: CGPoint? = nil) -> Stage {
         let stage = Stage(small)
         stage.draw(Wallpaper(light: light, disc: disc).image(small, scale: 2), in: CGRect(origin: .zero, size: small))
         return stage
     }
 
-    private static func finish(_ stage: Stage, _ studio: Studio, _ name: String) {
+    static func finish(_ stage: Stage, _ studio: Studio, _ name: String) {
         stage.roundCorners(10)
         studio.keep(stage, as: name)
     }
 
     /// A piece of the chat on its own.
-    private static func piece<Content: View>(_ studio: Studio, width: CGFloat = 360, scale: CGFloat = 0.92, _ content: Content) -> CGImage? {
+    static func piece<Content: View>(_ studio: Studio, width: CGFloat = 360, scale: CGFloat = 0.92, _ content: Content) -> CGImage? {
         studio.picture(ChatPiece(width: width, scale: scale, content: content), at: 0.3)
     }
 
     /// Puts it in the middle, or so far from the bottom, and tells where that is.
     @discardableResult
-    private static func place(_ image: CGImage?, on stage: Stage, bottom: CGFloat? = nil) -> CGRect {
+    static func place(_ image: CGImage?, on stage: Stage, bottom: CGFloat? = nil) -> CGRect {
         let size = CGSize(width: CGFloat(image?.width ?? 0) / 2, height: CGFloat(image?.height ?? 0) / 2)
         let y = bottom.map { stage.size.height - $0 - size.height } ?? ((stage.size.height - size.height) / 2).rounded()
         let corner = CGPoint(x: ((stage.size.width - size.width) / 2).rounded(), y: y)
@@ -219,8 +222,7 @@ extension Pictures {
         stage.draw(studio.scenery(ChessGame(), isDark: true), in: whole)
         let chat = PicturedChat(studio, size: .small)
         defer { chat.close() }
-        chat.app.setStateForPreview(items: [.user(game), step(.screenshot), step(.drag, moving, .running)],
-                                    phase: .working, statusLine: status(.drag, moving))
+        chat.app.setStateForPreview(items: [.user(game)] + playing, phase: .working, statusLine: status(.drag, moving))
         let picture = chat.picture(at: 0.3)
         stage.chat(picture, at: CGPoint(x: screen.width - 30 - CGFloat(picture?.width ?? 0) / 2, y: screen.height - 30 - CGFloat(picture?.height ?? 0) / 2))
         stage.draw(glow(studio, screen), in: whole)
@@ -302,22 +304,6 @@ extension Pictures {
             ForEach(Array(rows.enumerated()), id: \.offset) { TranscriptRow(item: TranscriptItem(kind: $0.element, toolUseID: nil)) }
         }.padding(17)), on: stage)
         finish(stage, studio, "memory")
-    }
-
-    /// Requests saved to run again with a click.
-    static func drawSaved(_ studio: Studio) {
-        let stage = smallStage(.dusk)
-        let app = AppState(defaults: studio.defaults)
-        Snapshots.ready(app)
-        app.savedRequests.setItemsForPreview([
-            SavedRequest(name: "Tidy my Downloads", text: "Tidy my Downloads folder", mode: AssistMode.act.rawValue),
-            SavedRequest(name: "Start my focus playlist", text: "Start my focus playlist", mode: AssistMode.act.rawValue),
-            SavedRequest(name: "What’s on today?", text: "What’s on today?", mode: AssistMode.answer.rawValue),
-            SavedRequest(name: "Share my screen", text: "Show me how to share my screen", mode: AssistMode.guide.rawValue),
-        ])
-        place(piece(studio, WelcomeView(app: app).padding(.bottom, 14)), on: stage)
-        app.savedRequests.setItemsForPreview([])
-        finish(stage, studio, "saved")
     }
 
     /// The same screen in other colours, with each kind of glow and each size of the chat.

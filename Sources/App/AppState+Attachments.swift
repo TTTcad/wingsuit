@@ -248,7 +248,7 @@ extension AppState: AttachmentReceiving {
     /// Lets the user drag a box around part of the screen, and attaches a picture of it.
     /// The chat then opens, ready for the question.
     func askAboutArea() {
-        guard !areaPicker.isShowing else { return }
+        guard !areaPicker.isShowing, !teachingIsInTheWay() else { return }
         // While Claude works, the chat shows what it is doing, and says why there is no picker.
         guard phase == .idle else {
             showPanel(focus: false)
@@ -349,7 +349,7 @@ extension AppState: AttachmentReceiving {
     /// The shortcut for selected text: reads what is selected in the app in front, attaches it,
     /// and opens the chat with what Claude can do with it.
     func askAboutSelection() {
-        guard !areaPicker.isShowing else { return }
+        guard !areaPicker.isShowing, !teachingIsInTheWay() else { return }
         let shortcut = selectionHotKey?.title ?? "the shortcut"
         guard phase == .idle else {
             // Nothing is read meanwhile: a copy could get in the way of what Claude is doing.

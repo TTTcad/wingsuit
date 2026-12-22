@@ -93,6 +93,8 @@ enum ActionBatch {
         let arguments = ToolArguments(step.arguments)
         switch step.tool {
         case .click where ClickHow(arguments).inPlace: return 0
+        // By its number, in a window Claude works in in the background.
+        case .click where arguments.has("control"), .scroll where arguments.has("control"): return 0
         case .moveMouse where MouseMove.isByAmount(arguments): return 0
         default: return spotCount(step.tool)
         }

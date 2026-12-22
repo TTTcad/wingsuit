@@ -74,7 +74,7 @@ extension AppState {
         // Its exact name, as a family's name may stand for a newer model later, which Claude hasn't turned down.
         let refused = ModelCatalog.exactName(claudeProcess?.settings.model ?? before.full, listed: listedModels)
         let name = ModelCatalog.title(for: refused, listed: listedModels)
-        let refusal = "Claude can't use \(name). It may not exist, or your plan may not include it."
+        let refusal = "Claude can’t use \(name). It may not exist, or your plan may not include it."
         guard let now = AutoModels.pick(from: listedModels, avoiding: autoSkipped, andNow: refused) else {
             return "\(refusal) You can pick another model at the top of this window."
         }

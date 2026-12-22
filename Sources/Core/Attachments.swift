@@ -617,12 +617,15 @@ struct RequestWords: Equatable, Sendable {
     /// A tag for Claude that comes before the words, which the user never sees: why something they asked for
     /// earlier comes only now (`WaitPrompts.goingOnNote`).
     var context: String?
+    /// Made again from a saved request or the history: they are no answer to what Claude has just asked.
+    var areMadeAgain = false
 
     /// The user's own words.
-    init(_ text: String) {
+    init(_ text: String, madeAgain: Bool = false) {
         self.text = text
         shown = text
         areTheUsers = true
+        areMadeAgain = madeAgain
     }
 
     /// Words Wingsuit made up. `shown`: what the chat shows instead, if the request is long.

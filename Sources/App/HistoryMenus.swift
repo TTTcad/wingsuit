@@ -12,6 +12,7 @@ extension MenuController {
         fillSavedRequestsMenu(submenu, app: app, openSettings: openSettings)
         saved.submenu = submenu
         menu.addItem(saved)
+        menu.addItem(ActionMenuItem(TeachWording.title, enabled: !app.isBusy && !app.teaching.isInUse) { [app] in app.startTeaching() })
         menu.addItem(ActionMenuItem("History…") { [app] in app.historyUI.openHistory() })
         menu.addItem(.separator())
     }
@@ -103,6 +104,7 @@ struct SavedRequestChips<Examples: View>: View {
                 .help(request.name == request.text ? HistoryWording.modeTitle(request.mode)
                       : "\(HistoryWording.modeTitle(request.mode)): \(ActionDescriber.preview(request.text, limit: 200))")
             }
+            TeachChip { app.startTeaching() }
         }
     }
 }

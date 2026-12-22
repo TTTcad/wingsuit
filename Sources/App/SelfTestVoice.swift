@@ -26,7 +26,7 @@ extension SelfTest {
         }
         let usualTimings = state.pressOnceTimings
         let missedTheEnd = Hint(text: "Claude may have missed the end. Check the text, then press Return.")
-        let didNotCatchThat = Hint(text: "Claude didn't catch that. Try again, or type instead.")
+        let didNotCatchThat = Hint(text: "Claude didn’t catch that. Try again, or type instead.")
         defer {
             state.playListeningSound = playsSounds
             state.pressOnceTimings = usualTimings

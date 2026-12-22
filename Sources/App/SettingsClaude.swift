@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Settings › Claude: how Claude asks and helps, looking things up on the web, the model, how much it
-// thinks, and how much of the user's plan is used (PlanUsageViews.swift).
+// Settings › Claude: how Claude asks and helps, in the background too, and looks things up on the web; what Wingsuit does
+// without it (InstantViews.swift); the model, how much it thinks, and how much of the user's plan is used (PlanUsageViews.swift).
 
 struct ClaudeSettingsTab: View {
     @ObservedObject var app: AppState
@@ -24,15 +24,19 @@ struct ClaudeSettingsTab: View {
                     .settingsFootnote()
             }
 
-            InstantSettingsSection(app: app)
-
             Section {
+                Toggle(isOn: Binding(get: { app.worksInBackground }, set: { app.setWorksInBackground($0) })) {
+                    Text("Work in the background when possible")
+                    Text(Self.backgroundDetail)
+                }
                 Toggle(isOn: Binding(get: { app.advancesStepsByItself }, set: { app.setAdvancesStepsByItself($0) })) {
                     Text("Show me how: move on by itself")
                     Text(Self.movesOnDetail)
                 }
                 WebLookupToggle(app: app)
             }
+
+            InstantSettingsSection(app: app)
 
             Section {
                 LabeledContent("Model") {
@@ -78,6 +82,11 @@ struct ClaudeSettingsTab: View {
         }
         .modifier(ShowsPlanUsage(app: app))
     }
+
+    /// What “Work in the background when possible” does, under it.
+    static let backgroundDetail = "Claude uses one app while you go on in another. Not every app lets it: then Claude asks before it takes over "
+        + "your screen, or just says so if you chose Never above. Esc stays with your app then: stop Claude from the menu bar icon or in the chat. "
+        + "With this off, say “in the background” when you want it."
 
     /// What “Show me how: move on by itself” does, under it.
     static let movesOnDetail = "Wingsuit watches what you do. Once a quick check with Claude shows you’ve done the step, "

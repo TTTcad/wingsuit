@@ -17,11 +17,15 @@ struct SpokenText: Equatable {
     private var settled = ""
     private var current = ""
     /// The last report was marked as the end of a phrase.
-    private var phraseEnded = false
+    private(set) var phraseEnded = false
     /// What is being said now may be the rest of the sentence before: see `goOn`.
     private var mayBeRestOfSentence = false
     /// That sentence is a single word, such as “stop” or “pause”.
     private var isAfterSingleWord = false
+    /// What the recognition before had made out of what the next one hears once more: see `hearAgain`.
+    private var standIn: String?
+    /// The recognition whose reports come has begun again from nothing since it took over.
+    private var hasBegunAgain = false
     /// What goes between what was said before such a pause and after it.
     let pause: String
 
@@ -36,10 +40,14 @@ struct SpokenText: Equatable {
 
     /// The same, with the line breaks at its ends, which count once something more is said.
     var withEnds: String {
+        let current = isBehind ? standIn ?? "" : self.current
         guard mayBeRestOfSentence, !settled.isEmpty, let rest = Self.restOfSentence(current, afterSingleWord: isAfterSingleWord)
         else { return Self.joined(settled, current, by: pause) }
         return Self.joined(Self.withoutEnd(settled), rest, by: pause)
     }
+
+    /// How many words that is.
+    var wordCount: Int { Self.words(text).count }
 
     /// `endsPhrase`: the report is marked as the end of a phrase.
     mutating func update(_ report: String, endsPhrase: Bool = false) {
@@ -50,16 +58,35 @@ struct SpokenText: Equatable {
         } else if phraseEnded ? !Self.isSame(report, as: current) : Self.isNewStart(report, after: current) {
             settled = withEnds
             mayBeRestOfSentence = false
+            standIn = nil
+            hasBegunAgain = true
         }
         current = report
         phraseEnded = endsPhrase
+        if !isBehind { standIn = nil }
     }
+
+    /// Whether another recognition can hear all the sound again that the one before heard: not once that has begun again from
+    /// nothing, as what it heard before a pause can't be told from the rest then.
+    var canHearAgain: Bool { !hasBegunAgain }
+
+    /// It does, and its reports take the place of what the one before made out, once they have got as far.
+    mutating func hearAgain() {
+        if !isBehind { standIn = current }
+        current = ""
+        phraseEnded = false
+    }
+
+    /// It hears the sound again, and hasn't got as far yet.
+    private var isBehind: Bool { standIn.map { Self.words(current).count < Self.words($0).count } ?? false }
 
     /// Another microphone has taken over: the reports to come hold only what is
     /// said from now on.
     mutating func startOver() {
         settled = withEnds
         current = ""
+        standIn = nil
+        hasBegunAgain = false
         phraseEnded = false
         mayBeRestOfSentence = false
     }
@@ -107,7 +134,7 @@ struct SpokenText: Equatable {
 
     /// Once a phrase has ended, what comes next is a new one, however short either is. Only the very last report
     /// says the phrase once more; whether it does is told by its words, most of which are there again, in order.
-    private static func isSame(_ report: String, as phrase: String) -> Bool {
+    static func isSame(_ report: String, as phrase: String) -> Bool {
         let old = words(phrase), new = words(report)
         /// How many words of the phrase so far are found in the report up to each place, in order.
         var found = Array(repeating: 0, count: new.count + 1)

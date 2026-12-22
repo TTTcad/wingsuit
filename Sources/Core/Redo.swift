@@ -13,6 +13,8 @@ enum WordsOrigin: Equatable {
     case quickAction(QuickAction)
     /// Made up by Wingsuit for attachments sent without any words.
     case attachmentsAlone
+    /// The name of a saved request the user taught Wingsuit by doing the task once.
+    case taught
 
     /// As the history keeps it.
     var storedValue: String {
@@ -20,6 +22,7 @@ enum WordsOrigin: Equatable {
         case .user: return "user"
         case .quickAction(let action): return action.rawValue
         case .attachmentsAlone: return "attachments"
+        case .taught: return "taught"
         }
     }
 
@@ -28,6 +31,8 @@ enum WordsOrigin: Equatable {
     init(stored: String) {
         if stored == "user" {
             self = .user
+        } else if stored == "taught" {
+            self = .taught
         } else if let action = QuickAction(rawValue: stored) {
             self = .quickAction(action)
         } else {
@@ -137,17 +142,22 @@ enum RedoPlan: Equatable {
     /// One of the buttons for selected text. The chat opens with `hint` saying how to use it again:
     /// only the button itself makes sure the text to rewrite is still selected, and types nowhere else.
     case selectAgain(QuickAction, hint: String)
+    /// A task the user taught Wingsuit: the saved request that came of it runs, if it is still there. Known by its id or,
+    /// without one, by its name.
+    case runSaved(String, id: UUID?)
 
     /// `attached`: what went with it, if known; `attachments`: how many things, which is all an older
     /// history knows. `selectionShortcut`: the shortcut that asks about selected text, as the
     /// chat shows it, such as "⌃⌥S"; nil while it is off.
     static func forRequest(text: String, origin: WordsOrigin, attached: AttachedKinds?, attachments: Int,
-                           selectionShortcut: String?) -> RedoPlan {
+                           selectionShortcut: String?, savedID: UUID? = nil) -> RedoPlan {
         switch origin {
         case .quickAction(let action):
             return .selectAgain(action, hint: RedoWording.useButtonAgain(action, selectionShortcut: selectionShortcut))
         case .attachmentsAlone:
             return .attachAgain(words: nil, hint: RedoWording.attachAgain(attached, count: attachments, selectionShortcut: selectionShortcut))
+        case .taught:
+            return .runSaved(text, id: savedID)
         case .user:
             let count = max(attachments, attached?.total ?? 0)
             guard count > 0 else { return .send }
@@ -173,6 +183,16 @@ enum RedoWording {
     static let cantSave = "Attachments and selected text aren’t kept, so this request can’t be saved."
     /// The same, shorter, under the menu item it is about.
     static let cantSaveShort = "Attachments and selected text aren’t kept"
+    /// For a task the user taught Wingsuit, which was saved then.
+    static let savedAlready = "You taught Wingsuit this, and saved it"
+    /// When Do Again finds that saved request gone.
+    static let savedIsGone = "That saved request is gone. You can teach Wingsuit again, or just ask for it."
+
+    /// Why "Save Request…" is off for a request in the history.
+    static func whyNotSaved(_ plan: RedoPlan) -> String {
+        if case .runSaved = plan { return savedAlready + "." }
+        return cantSave
+    }
 
     /// What to do so the request can be sent again: "Wingsuit doesn’t keep attachments. Attach the
     /// file again, then press Return." `attached`: nil if not known, as for an older history.
@@ -226,6 +246,8 @@ enum RedoWording {
                 + (words == nil ? "opens the chat and says what to add again." : "puts its words in the chat and says what to add again.")
         case .selectAgain(let action, _):
             return "The selected text isn’t kept, so this request can’t be saved. Do Again says how to use \(action.title) again."
+        case .runSaved:
+            return "\(savedAlready). Do Again runs the saved request."
         }
     }
 
@@ -238,6 +260,8 @@ enum RedoWording {
                 : "Put the request in the chat, so you can attach what went with it again"
         case .selectAgain(let action, _):
             return "Open the chat, so you can select the text again and click \(action.title)"
+        case .runSaved:
+            return "Run the saved request you taught Wingsuit"
         }
     }
 }

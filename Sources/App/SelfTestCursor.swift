@@ -805,7 +805,7 @@ extension SelfTest {
             return .allowed
         }
         _ = await rig.call("request_approval", ["action": "Send it"])
-        check("it takes them while Allow and Don't Allow are up, too", whileAsked)
+        check("it takes them while Allow and Don’t Allow are up, too", whileAsked)
     }
 
     /// Where the keys go after a click of Claude's own. macOS hands that click to Wingsuit's own listeners as well,

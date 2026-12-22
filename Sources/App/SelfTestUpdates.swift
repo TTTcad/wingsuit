@@ -386,8 +386,9 @@ extension SelfTest {
             state.hidePanel()
         }
         state.draft = ""
+        state.startNewConversation()
         state.showPanel(focus: true)
-        guard await waitUntil(3, { state.panel?.isKey == true }) else {
+        guard await waitUntil(3, { state.panel?.isKey == true && state.items.isEmpty }) else {
             check("the chat opens with the keyboard in it", false)
             return
         }
@@ -397,6 +398,11 @@ extension SelfTest {
         state.waiting.hands = { Hands(sinceKey: 700, sinceClick: 650) }
         check("but not once nobody has touched the Mac for ten minutes", state.isIdleForUpdate(automatic: true, now: hour),
               otherwise: "phase \(state.phase), voice \(state.voiceState), news \(state.newsWaitsForTheUser)")
+        let row = state.addInstantRow(.note("An answer"))
+        check("an answer in it is kept for longer", !state.isIdleForUpdate(automatic: true, now: hour))
+        state.waiting.hands = { Hands(sinceKey: 90_000, sinceClick: 90_000) }
+        check("for a day at most", state.isIdleForUpdate(automatic: true, now: hour))
+        if let row { state.changeInstantRow(row, to: nil) }
         state.draft = "Half a request"
         check("nor does it ever take away something half written there", !state.isIdleForUpdate(automatic: true, now: hour))
     }

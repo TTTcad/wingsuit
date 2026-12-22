@@ -65,6 +65,14 @@ enum ActionDescriber {
             let host = URLComponents(string: address)?.host ?? address
             return ActionDescription(title: "Opening \(preview(host.isEmpty ? "a web page" : host, limit: 50))", symbol: "globe")
 
+        case .useApp:
+            let name = preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
+            return ActionDescription(title: name.isEmpty ? "Going back to the whole screen" : "Working in \(name)", symbol: "macwindow.on.rectangle")
+
+        case .bringToFront:
+            let name = preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
+            return ActionDescription(title: "Bringing \(name.isEmpty ? "the app" : name) to the front", symbol: "macwindow")
+
         case .wait:
             return ActionDescription(title: "Waiting a moment", symbol: "hourglass")
 
@@ -114,7 +122,33 @@ enum ActionDescriber {
 
         case .stopWaiting:
             return ActionDescription(title: "Stopping the wait", symbol: "eye.slash")
+
+        case .listFiles:
+            let folder = lastName(arguments, "folder")
+            return ActionDescription(title: folder.map { "Looking through \($0)" } ?? "Looking through a folder", symbol: "folder")
+
+        case .readFile:
+            return ActionDescription(title: "Reading \(lastName(arguments, "path") ?? "a file")", symbol: "doc.text")
+
+        case .changeFiles:
+            guard let list = try? FileChangeInput(input) else { return ActionDescription(title: "Changing files", symbol: "folder.badge.gearshape") }
+            return ActionDescription(title: FileWording.sentence(FileCounts(list), .doing), symbol: "folder.badge.gearshape")
+
+        case .newFile:
+            return ActionDescription(title: "Making \(lastName(arguments, "path") ?? "a text file")", symbol: "doc.badge.plus")
+
+        case .undoFiles:
+            return ActionDescription(title: "Undoing the last change to files", symbol: "arrow.uturn.backward")
+
+        case .learnTask:
+            return ActionDescription(title: "Getting ready to watch you", symbol: "eye")
         }
+    }
+
+    /// What a path leads to, by its name in quotes.
+    private static func lastName(_ arguments: ToolArguments, _ key: String) -> String? {
+        let path = ((try? arguments.optionalString(key)) ?? nil) ?? ""
+        return FolderRules.parts(of: path).last.map { FileWording.quoted($0, limit: 48) }
     }
 
     /// "Clicking", "Right-clicking" and so on.
@@ -225,6 +259,12 @@ enum ActionDescriber {
         case .openURL:
             let address = preview(((try? arguments.optionalString("url")) ?? nil) ?? "", limit: 160)
             return "Open \(address.isEmpty ? "a web page" : address)"
+        case .useApp:
+            let name = preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 60)
+            return name.isEmpty ? "Go back to the whole screen" : "Work in \(name), in the background"
+        case .bringToFront:
+            let name = preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 60)
+            return "Bring \(name.isEmpty ? "the app" : name) to the front"
         case .wait:
             let seconds = min(max(((try? arguments.optionalDouble("seconds")) ?? nil) ?? 1, 0.2), 10)
             if abs(seconds - 1) < 0.05 { return "Wait a second" }
@@ -232,7 +272,8 @@ enum ActionDescriber {
             return "Wait \(shown) seconds"
         case .doActions:
             return listQuestion(input)
-        case .screenshot, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting:
+        case .screenshot, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask,
+             .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
             return describe(toolName: tool.rawValue, input: input).title
         }
     }

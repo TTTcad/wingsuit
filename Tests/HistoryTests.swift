@@ -89,8 +89,8 @@ private func testHistoryWording() {
     expectEqual(RequestOutcome.done.title, "Done")
     expectEqual(RequestOutcome.stopped.title, "Stopped")
     expectEqual(RequestOutcome.didNotFinish("Stopped, because your Mac was locked.").title, "Didn’t finish")
-    expectEqual(RequestOutcome.failed("Couldn't reach Claude.").title, "Failed")
-    expectEqual(RequestOutcome.failed("Couldn't reach Claude.").reason, "Couldn't reach Claude.")
+    expectEqual(RequestOutcome.failed("Couldn’t reach Claude.").title, "Failed")
+    expectEqual(RequestOutcome.failed("Couldn’t reach Claude.").reason, "Couldn’t reach Claude.")
     expectEqual(RequestOutcome.didNotFinish("").reason, nil)
     expectEqual(RequestOutcome.stopped.reason, nil)
 }
@@ -141,10 +141,10 @@ private func testHistoryDraft() {
     expectEqual(continued.reply, "I opened Safari.", "a next step with nothing new to say keeps the last words")
     expectEqual(continued.model, "Sonnet 5.5")
     var again = HistoryDraft(continuing: continued)
-    let failedStep = again.finish(outcome: .failed("Couldn't reach Claude."), reply: "Now click Search.", model: "Opus 5.5")
+    let failedStep = again.finish(outcome: .failed("Couldn’t reach Claude."), reply: "Now click Search.", model: "Opus 5.5")
     expectEqual(failedStep.reply, "Now click Search.")
     expectEqual(failedStep.model, "Opus 5.5")
-    expectEqual(failedStep.outcome, .failed("Couldn't reach Claude."))
+    expectEqual(failedStep.outcome, .failed("Couldn’t reach Claude."))
 
     // Very long requests stay a reasonable size.
     var busy = HistoryDraft(text: "Lots", mode: "act", date: start)
@@ -282,7 +282,7 @@ private func testHistoryKeeping() {
         HistoryEntry(date: base.addingTimeInterval(-60), text: "How do I share?", mode: "guide", outcome: .stopped),
         HistoryEntry(date: base.addingTimeInterval(-120), text: "Lock", mode: "act",
                      outcome: .didNotFinish("Stopped, because your Mac was locked.")),
-        HistoryEntry(date: base.addingTimeInterval(-180), text: "Fail", mode: "answer", outcome: .failed("Couldn't reach Claude."),
+        HistoryEntry(date: base.addingTimeInterval(-180), text: "Fail", mode: "answer", outcome: .failed("Couldn’t reach Claude."),
                      moreActions: 4),
     ])
     let reread = HistoryLog.decoded(from: original.encoded())
@@ -464,7 +464,7 @@ private func testDoneNotices() {
                                         showsStep: true)?.playsSound, false, "silent when the done sound plays")
     expect(DoneNotice.afterRequest(.done, reply: "Click it", request: "x", chatIsSeen: true, isOn: true, doneSoundPlays: false,
                                    showsStep: true) == nil, "none while the chat can be seen")
-    expectEqual(DoneNotice.afterRequest(.failed("Couldn't reach Claude."), reply: "", request: "x", chatIsSeen: false, isOn: true,
+    expectEqual(DoneNotice.afterRequest(.failed("Couldn’t reach Claude."), reply: "", request: "x", chatIsSeen: false, isOn: true,
                                         doneSoundPlays: false, showsStep: true)?.kind, .didNotFinish, "a step that failed didn't finish")
 
     let stopped = DoneNotice.afterRequest(.stopped, reply: "", request: "Tidy my Downloads", chatIsSeen: false, isOn: true, doneSoundPlays: true)
@@ -475,8 +475,8 @@ private func testDoneNotices() {
                                          chatIsSeen: false, isOn: true, doneSoundPlays: true)
     expectEqual(locked, DoneNotice(kind: .didNotFinish, title: "Didn’t finish", subtitle: "Tidy",
                                    body: "Stopped, because your Mac was locked.", playsSound: true), "with the reason")
-    expectEqual(DoneNotice.afterRequest(.failed("Couldn't reach Claude."), reply: "", request: "Tidy", chatIsSeen: false, isOn: true,
-                                        doneSoundPlays: false)?.body, "Couldn't reach Claude.")
+    expectEqual(DoneNotice.afterRequest(.failed("Couldn’t reach Claude."), reply: "", request: "Tidy", chatIsSeen: false, isOn: true,
+                                        doneSoundPlays: false)?.body, "Couldn’t reach Claude.")
     expectEqual(DoneNotice.afterRequest(.failed(""), reply: "", request: "", chatIsSeen: false, isOn: true, doneSoundPlays: false)?.body,
                 "Claude couldn’t finish your request.")
     let approval = DoneNotice.forApproval(request: "Email Sam", chatIsSeen: false, isOn: true, approvalSoundPlays: true)

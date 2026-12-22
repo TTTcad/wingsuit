@@ -269,7 +269,7 @@ extension SelfTest {
         await turn(harness, "Limit", [["tool": "clear_highlights"], ["error": "You've hit your session limit · resets 3pm (America/Toronto)"]])
         if case .failed(let reason)? = state.history.entries.first?.outcome {
             check("one that failed is kept as Failed, with the reason in plain words",
-                  reason.hasPrefix("You've reached your Claude usage limit for now."), reason)
+                  reason.hasPrefix("You’ve reached your Claude usage limit for now."), reason)
         } else {
             check("one that failed is kept as Failed, with the reason in plain words", false,
                   "\(String(describing: state.history.entries.first?.outcome))")
@@ -701,7 +701,16 @@ extension SelfTest {
         await snooze(0.8)
         check("no notification while the chat is open and seen", poster.posted.count == posted)
 
+        // A question waits for the user, so the chat comes up for it, as it does when Claude needs their OK.
         state.hidePanel()
+        sent = state.sendWithChatClosed(TestHarness.request("Which one", [["say": "I found two folders. Which one should I tidy?"]]), mode: .act)
+        _ = await waitUntil(10) { state.phase == .idle }
+        await snooze(0.8)
+        check("a reply that asks something opens the chat, without the keyboard, and needs no notification then", sent && panel.isVisible && !panel.isKey
+              && !state.replyWaiting && poster.posted.count == posted, otherwise: "\(poster.posted.count - posted) posted, visible \(panel.isVisible)")
+        // Should it not be seen all the same, a notification says so.
+        state.hidePanel()
+        state.notifier.chatVisibility = { panel.isVisible ? .unseen : .closed }
         sent = state.sendWithChatClosed(TestHarness.request("Which one", [["say": "I found two folders. Which one should I tidy?"]]), mode: .act)
         _ = await waitUntil(10) { state.phase == .idle }
         _ = await waitUntil(3) { poster.posted.count == posted + 1 }
@@ -709,6 +718,8 @@ extension SelfTest {
         check("a reply that asks something says Claude needs your answer", sent && poster.posted.count == posted + 1
               && question?.kind == .needsAnswer && question?.title == "Claude needs your answer"
               && question?.body == "I found two folders. Which one should I tidy?", otherwise: "\(String(describing: question))")
+        state.notifier.chatVisibility = { panel.isVisible ? .seen : .closed }
+        state.hidePanel()
 
         posted = poster.posted.count
         state.setPlaysDoneSound(true)

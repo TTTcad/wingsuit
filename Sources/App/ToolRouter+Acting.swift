@@ -81,6 +81,8 @@ final class KeysWatch {
 @MainActor
 final class UserInputWatch {
     private(set) var count = 0
+    /// The same without ⌘, ⌥, ⌃, ⇧ and fn by themselves, one of which may only be the shortcut held down to talk.
+    private(set) var touches = 0
     private var monitor: Any?
 
     /// Starts counting. Only once Wingsuit may control the Mac: without that permission
@@ -96,6 +98,7 @@ final class UserInputWatch {
         ) { [weak self] event in
             guard let self, !InputController.isSynthetic(event) else { return }
             self.count &+= 1
+            if event.type != .flagsChanged { self.touches &+= 1 }
         }
     }
 

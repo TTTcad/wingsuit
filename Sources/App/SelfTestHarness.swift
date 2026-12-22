@@ -40,6 +40,8 @@ final class TestHarness {
         state.setKeepsListeningAfterReplies(false)
         // Nor do they expect “open Safari” to be done without Claude: the "instant" group tries that.
         state.setDoesSimpleThingsInstantly(false)
+        // Nor a picture of the screen with what is asked for: the "together14" group tries that.
+        state.sendsFirstLook = false
         panel = PanelController(defaults: defaults)
         state.panel = panel
         panel.setContent(PanelRootView(app: state, setup: state.setup, menus: MenuActions()))
@@ -149,6 +151,11 @@ final class TestHarness {
         put(seconds.map { String($0) }, into: "slow-usage")
     }
 
+    /// What the one that writes up a taught task does with it: steps, as in a request. Nil: it writes a short request.
+    func setTeachScript(_ steps: JSONValue?) {
+        put(steps?.serializedString(), into: "teach-script.json")
+    }
+
     /// From now on, it switches models when asked, but answers with its fixed error, which names the new model.
     func setFailsAfterSwitch(_ fails: Bool) {
         put(fails ? "" : nil, into: "fail-after-switch")
@@ -205,6 +212,11 @@ final class TestHarness {
     }
     /// The processes asked how they run, once for each time.
     var readBacks: [Int] { records("readbacks.jsonl").compactMap { $0["pid"]?.intValue } }
+    /// What the ones that wrote up a taught task were told, with the content blocks, the model and the process.
+    var teachMessages: [(text: String, blocks: [JSONValue], model: String, pid: Int)] {
+        records("teach.jsonl").map { ($0["text"]?.stringValue ?? "", $0["blocks"]?.arrayValue ?? [], $0["model"]?.stringValue ?? "?",
+                                      $0["pid"]?.intValue ?? 0) }
+    }
     /// When each control request was answered, and what it was (such as “set_model”), in order.
     var controlAnswers: [(subtype: String, at: Double)] {
         records("answers.jsonl").map { ($0["subtype"]?.stringValue ?? "?", $0["at"]?.doubleValue ?? 0) }
@@ -222,6 +234,8 @@ final class TestHarness {
     var receivedPIDs: [Int] { records("received.jsonl").map { $0["pid"]?.intValue ?? 0 } }
     /// The content blocks of every request that reached it: the text of each, and what each picture was.
     var receivedBlocks: [[JSONValue]] { records("received.jsonl").map { $0["blocks"]?.arrayValue ?? [] } }
+    /// The tools it had when each request reached it.
+    var receivedTools: [[String]] { records("received.jsonl").map { ($0["tools"]?.arrayValue ?? []).compactMap(\.stringValue) } }
     /// What each tool it called answered, in order: the tool, the text, and whether it was an error.
     var toolResults: [(tool: String, text: String, isError: Bool)] {
         records("results.jsonl").map { ($0["tool"]?.stringValue ?? "?", $0["text"]?.stringValue ?? "", $0["error"]?.boolValue ?? false) }
@@ -263,6 +277,8 @@ final class TestHarness {
             case .memory(let text): return "memory(\(text))"
             case .told(let text, _, _, let offer): return "told(\(text.prefix(80))\(offer == nil ? "" : ", with a button"))"
             case .instant(let row): return "instant(\(row.text))"
+            case .fileChange(let line): return "files(\(line.text), \(line.state))"
+            case .chooseFolder(let wish): return "choose folder(\(wish.path ?? "any"))"
             }
         }.joined(separator: " · ")
     }
@@ -346,6 +362,9 @@ enum StandInClaude {
             self.names = []
             self.next_id = 0
             self.process = None
+            self.lock = threading.Lock()
+            self.waiting = {}
+            self.longest = {}
             if os.path.exists(os.path.join(here, "tools-fail")):
                 return
             try:
@@ -356,34 +375,60 @@ enum StandInClaude {
                 environment.update(server.get("env", {}))
                 self.process = subprocess.Popen([server["command"]] + server.get("args", []),
                                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
+                threading.Thread(target=self.read, daemon=True).start()
                 hello = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                                     "clientInfo": {"name": "stand-in", "version": "9.9.9"}})
                 if hello and "result" in hello:
                     self.write({"jsonrpc": "2.0", "method": "notifications/initialized"})
-                    listed = self.request("tools/list", {})
-                    self.names = [tool["name"] for tool in listed["result"]["tools"]]
+                    self.list_tools()
                     self.status = "connected"
             except Exception as error:
                 sys.stderr.write("stand-in: tool server: %s\n" % error)
+
+        def list_tools(self):
+            listed = self.request("tools/list", {})
+            self.longest = {tool["name"]: tool.get("_meta", {}).get("anthropic/maxResultSizeChars") for tool in listed["result"]["tools"]}
+            self.names = [tool["name"] for tool in listed["result"]["tools"]]
+
+        def shortened(self, tool, text):
+            # Claude Code puts a longer text into a file, and gives Claude only the start of it, unless the tool says how long its answers can be.
+            longest = min(self.longest.get(tool) or 50000, 500000)
+            if len(text.encode("utf-16-le")) // 2 <= longest:
+                return text
+            return "<persisted-output>\nOutput too large. Full output saved to: /stand-in/%s.txt\nPreview (first 2000 characters):\n%s" % (tool, text[:2000])
+
+        def read(self):
+            # Each reply goes to whoever waits for it. Told that the tools are others now, it asks for them again, as Claude Code does.
+            for line in self.process.stdout:
+                try:
+                    reply = json.loads(line)
+                except ValueError:
+                    continue
+                if reply.get("method") == "notifications/tools/list_changed":
+                    threading.Thread(target=self.list_tools, daemon=True).start()
+                    continue
+                with self.lock:
+                    waiting = self.waiting.pop(reply.get("id"), None)
+                if waiting:
+                    waiting.put(reply)
+            with self.lock:
+                left, self.waiting = self.waiting, None
+            for waiting in left.values():
+                waiting.put(None)
 
         def write(self, message):
             self.process.stdin.write((json.dumps(message) + "\n").encode())
             self.process.stdin.flush()
 
         def request(self, method, params):
-            self.next_id += 1
-            ident = self.next_id
-            self.write({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
-            while True:
-                line = self.process.stdout.readline()
-                if not line:
+            waiting = queue.Queue()
+            with self.lock:
+                if self.waiting is None:
                     return None
-                try:
-                    reply = json.loads(line)
-                except ValueError:
-                    continue
-                if reply.get("id") == ident:
-                    return reply
+                self.next_id += 1
+                self.waiting[self.next_id] = waiting
+                self.write({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
+            return waiting.get()
 
     offered = json.loads(contents("models.json", "null")) or [
         {"value": "default", "resolvedModel": "claude-opus-5-5[1m]", "displayName": "Default (recommended)",
@@ -602,7 +647,13 @@ enum StandInClaude {
                 described.append({"type": kind, "text": block.get("text", "")})
         return described
 
+    # Started to write up a task the user has shown Wingsuit (TeachWriter.swift), it does that and nothing else.
+    writes_up = (value_after("--system-prompt") or "").startswith("You turn notes of a task")
+
     def script_for(text):
+        if writes_up:
+            return json.loads(contents("teach-script.json", "null")) or [
+                {"say": "<name>Taught task</name>\n<request>Do the task I showed you.\n1. Open the app.</request>"}]
         marker = text.find("FAKE:")
         if marker >= 0:
             # Something the user added to it can follow.
@@ -646,6 +697,8 @@ enum StandInClaude {
         else:
             failed = bool(result.get("isError"))
             said = " ".join(block.get("text", "") for block in result.get("content", []) if block.get("type") == "text")
+            if not failed and all(block.get("type") == "text" for block in result.get("content", [])):
+                said = tools.shortened(step["tool"], said)
         note("results.jsonl", {"tool": step["tool"], "text": said, "error": failed, "at": time.time()})
         content = [{"type": "text", "text": said}]
         if step.get("pad"):
@@ -679,9 +732,10 @@ enum StandInClaude {
 
     def record_message(message, mid_turn):
         answered.append(message.get("uuid"))
-        note("received.jsonl", {"text": text_of(message), "pid": os.getpid(), "model": model, "effort": state["effort"],
+        note("teach.jsonl" if writes_up else "received.jsonl", {"text": text_of(message), "pid": os.getpid(), "model": model, "effort": state["effort"],
                                 "at": time.time(), "blocks": blocks_of(message), "uuid": message.get("uuid"),
-                                "priority": message.get("priority"), "origin": message.get("origin"), "mid_turn": mid_turn})
+                                "priority": message.get("priority"), "origin": message.get("origin"), "mid_turn": mid_turn,
+                                "tools": tools.names})
 
     def take_in(steps):
         # The tools asked for are done: what was sent meanwhile goes to Claude along with their results. Its own

@@ -162,10 +162,11 @@ struct WindowColors {
     static let button = Color(red: 0.27, green: 0.52, blue: 0.96)
 }
 
-/// A window with its three buttons and a title.
+/// A window with its three buttons and a title. Those of a window behind the one in use are grey, as macOS has it.
 struct ExampleWindow<Content: View>: View {
     let title: String
     let colors: WindowColors
+    var isInFront = true
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -173,13 +174,14 @@ struct ExampleWindow<Content: View>: View {
             ZStack {
                 HStack(spacing: 8) {
                     ForEach([0xFF5F57, 0xFEBC2E, 0x28C840], id: \.self) { button in
-                        Circle().fill(Color(red: Double(button >> 16) / 255, green: Double(button >> 8 & 0xFF) / 255, blue: Double(button & 0xFF) / 255))
+                        Circle().fill(isInFront ? Color(red: Double(button >> 16) / 255, green: Double(button >> 8 & 0xFF) / 255, blue: Double(button & 0xFF) / 255)
+                            : colors.faint.opacity(0.42))
                             .frame(width: 11, height: 11)
                     }
                     Spacer()
                 }
                 .padding(.leading, 13)
-                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(colors.text)
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(isInFront ? colors.text : colors.faint)
             }
             .frame(height: ExampleWindowMetrics.barHeight - 1)
             .background(colors.bar)

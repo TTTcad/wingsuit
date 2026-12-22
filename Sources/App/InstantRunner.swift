@@ -67,6 +67,9 @@ final class InstantRunner {
     var letGoOfKeyboard: () async -> Bool = { true }
     /// The chat has the keyboard back, if it had it and what was done doesn't go on in the app.
     var keyboardIsFree: (_ goesOnInTheApp: Bool) -> Void = { _ in }
+    /// Something in front changes now because the user has asked for it, and the app that comes forward, if one does. Claude may
+    /// be at work in the background, where the user's app is kept in front.
+    var frontChanges: (_ bundleID: String?) -> Void = { _ in }
     /// Takes the chat out of a picture of the screen that is about to be taken, and puts it back.
     var chatIsInPictures: (Bool) -> Void = { _ in }
     var carryOutOwn: (InstantOwnAction) -> Void = { _ in }
@@ -236,8 +239,25 @@ final class InstantRunner {
 
     private func isOffLimits(_ bundleID: String) -> Bool { OffLimits.contains(offLimitsApps(), bundleID) }
 
+    /// The app that will come to the front.
+    private func appToCome(for command: InstantCommand, _ expected: InstantApp?) -> String? {
+        let front = expected ?? hands.appInFront.map { InstantApp(bundleID: $0.bundleID, name: $0.name) }
+        switch command {
+        case .app(.open, let app): return app.bundleID
+        case .browser: return hands.usualBrowser?.bundleID
+        case .website(_, let browser): return app(for: browser, front)?.bundleID
+        case .search(let search, let browser):
+            let isSpotifys = browser == .usual && search.addressInApp != nil && hands.isInstalled(InstantMediaApps.spotifyID)
+            return isSpotifys ? InstantMediaApps.spotifyID : app(for: browser, front)?.bundleID
+        case .folder: return InstantApp.finderID
+        case .settingsPage: return InstantApp.systemSettingsID
+        default: return nil
+        }
+    }
+
     private func carryOut(_ command: InstantCommand, _ language: InstantLanguage, id: Int, expected: inout InstantApp?,
                           needsItNext: Bool) async -> Outcome {
+        if command.needsTheAppInFront || command.bringsSomethingForward || command.kind == .app { frontChanges(appToCome(for: command, expected)) }
         switch command {
         case .app(.open, let app):
             let outcome = await open(app, id: id, waits: needsItNext)

@@ -16,6 +16,10 @@ enum Wording {
     /// Settings at Voice, where the shortcut is recorded.
     static let changeShortcut = "Change Shortcut…"
 
+    /// Picks a folder for Claude to work in: the button in Settings, and the one under a reply in which Claude asks for one.
+    static let chooseFolder = "Choose Folder…"
+    /// Under a reply in which Claude asked for a folder that the user has added in Settings since.
+    static let goAhead = "Go Ahead"
     /// What a new version of Wingsuit brought, on its page on GitHub: in the chat after an update, and in Settings.
     static let whatsNew = "What’s New"
 }

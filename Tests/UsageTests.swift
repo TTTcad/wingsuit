@@ -464,14 +464,14 @@ private func testLimitReachedWords() {
         return failure.message
     }
     let session = "You've hit your session limit · resets 3:45pm (America/New_York)"
-    expectEqual(message(session, "at 3:45 PM"), "You've reached your Claude usage limit for now. It resets at 3:45 PM.")
-    expectEqual(message(session, "Friday at 10 a.m."), "You've reached your Claude usage limit for now. It resets Friday at 10 a.m.")
-    expectEqual(message(session, nil), "You've reached your Claude usage limit for now. Claude Code says: “\(session)”", "its own words say when")
+    expectEqual(message(session, "at 3:45 PM"), "You’ve reached your Claude usage limit for now. It resets at 3:45 PM.")
+    expectEqual(message(session, "Friday at 10 a.m."), "You’ve reached your Claude usage limit for now. It resets Friday at 10 a.m.")
+    expectEqual(message(session, nil), "You’ve reached your Claude usage limit for now. Claude Code says: “\(session)”", "its own words say when")
     let fable = "You've hit your Fable limit · resets Dec 25 at 10am. Switch to another model to continue."
     expectEqual(message(fable, "Friday at 10 AM"),
-                "You've reached your limit for Fable. It resets Friday at 10 AM. You can pick another model at the top of this window.")
+                "You’ve reached your limit for Fable. It resets Friday at 10 AM. You can pick another model at the top of this window.")
     expect(message(fable, nil).hasSuffix("Claude Code says: “\(fable)”"))
-    expectEqual(message("Claude usage limit reached. Your limit will reset at 5pm.", "at 5 PM"), "You've reached your Claude usage limit for now. It resets at 5 PM.")
+    expectEqual(message("Claude usage limit reached. Your limit will reset at 5pm.", "at 5 PM"), "You’ve reached your Claude usage limit for now. It resets at 5 PM.")
     // Limits on what is paid on top of the plan are others.
     for paid in ["You've hit your monthly spend limit · raise it at claude.ai/settings/usage", "Credit balance is too low",
                  "You've hit your team's shared budget · ask your admin for more", "spend limit reached · resets Dec 1",

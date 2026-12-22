@@ -131,6 +131,11 @@ extension ToolRouter {
                 Log.write("Not done: opening an off-limits app")
                 return OffLimits.refusal(app.name)
             }
+        case .useApp, .bringToFront:
+            if let name = try arguments.optionalString("app"), !name.trimmed.isEmpty, let app = offLimitsApp(named: name) {
+                Log.write("Not done: working in an off-limits app")
+                return OffLimits.refusal(app.name)
+            }
         case .openURL:
             let address = try arguments.string("url").trimmed
             if let url = URL(string: address.contains("://") ? address : "https://" + address),
@@ -200,8 +205,8 @@ extension ToolRouter {
     static func mayBringAppsForward(_ tool: ToolName) -> Bool {
         switch tool {
         case .click, .drag, .scroll, .typeText, .pressKey, .chooseMenu, .moveMouse, .openURL, .doActions: return true
-        case .openApp, .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
-             .watchFor, .setTimer, .stopWaiting: return false
+        case .openApp, .useApp, .bringToFront, .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
+             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles: return false
         }
     }
 

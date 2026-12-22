@@ -87,6 +87,12 @@ final class ClaudeSession {
         options = nil
     }
 
+    /// Starts a process that writes up a task the user has shown Wingsuit (TeachWriter.swift): `arguments` say what it may do.
+    func startWriter(executable: String, arguments: [String], workingDirectory: URL) throws {
+        try launch(executable: executable, arguments: arguments, workingDirectory: workingDirectory)
+        options = nil
+    }
+
     private func launch(executable: String, arguments: [String], workingDirectory: URL) throws {
         guard process == nil else {
             throw LaunchError(description: "Claude Code is already running.")

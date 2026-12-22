@@ -699,8 +699,9 @@ private func testWhatClaudeIsOffered() {
     section("The tools for all this")
     func tool(_ name: ToolName) -> MCPTool? { ToolCatalog.tools.first { $0.name == name.rawValue } }
     func properties(_ name: ToolName) -> Set<String> { Set((tool(name)?.inputSchema["properties"]?.objectValue ?? [:]).keys) }
-    // Claude names its clicks and drags. The words for everything else, such as “Pressing ⌘Z”, are worked out here.
-    for name in ToolName.allCases where name.operatesComputer && name != .doActions {
+    // Claude names its clicks and drags. The words for everything else, such as “Pressing ⌘Z”, are worked out here, and working
+    // with files has nothing to do with its cursor.
+    for name in ToolName.allCases where name.usesScreen && name != .doActions {
         expectEqual(properties(name).contains(ActionLabel.argument), [.click, .drag].contains(name), "\(name.rawValue): whether Claude is to give a label")
         expect(!(tool(name)?.inputSchema["required"]?.arrayValue ?? []).contains(.string(ActionLabel.argument)), "it does without")
     }

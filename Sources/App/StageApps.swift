@@ -210,6 +210,21 @@ final class StageBrowser: StageApp {
         }
     }
 
+    override var controls: [StageControl] {
+        guard let tab else { return [] }
+        switch tab.page {
+        case .form:
+            return Self.order.map { StageControl(place: $0, role: "AXTextField", title: $0 == "Team" ? "Team (optional)" : $0, field: fields[$0], hasKeyboard: keyboard == $0) }
+                + [StageControl(place: "T-shirt size", role: "AXPopUpButton", title: "T-shirt size: \(size ?? "Choose…")"), StageControl(place: "lunch", role: "AXCheckBox", title: "Vegetarian lunch, please", isOn: wantsLunch),
+                   StageControl(place: "Sign Up", role: "AXButton", title: "Sign Up"), StageControl(place: "Clear Form", role: "AXButton", title: "Clear Form")]
+        case .text(let heading, let lines): return [StageControl(place: "page", role: "AXStaticText", title: ([heading] + lines).joined(separator: "\n"))]
+        case .signedUp: return [StageControl(place: "page", role: "AXStaticText", title: "You’re signed up!")]
+        case .download: return []
+        }
+    }
+
+    override func filled(_ place: String, with text: String) { if fields[place] != nil { fields[place] = StageField(text: text) } }
+
     override func clicked(_ place: String, _ press: StagePress) {
         let wasChoosing = choosesSize
         choosesSize = false
@@ -376,7 +391,8 @@ final class StageMail: StageApp {
         canvas.text(message.address, x + 50, top + 40, size: 12, color: .stageSoft)
         canvas.text(message.time, x + wide - 90, top + 22, size: 12, color: .stageSoft, width: 90, align: .right)
         canvas.text(message.subject, x, top + 78, size: 18, weight: .bold, width: wide)
-        canvas.text(message.body, x, top + 114, size: 14, width: wide)
+        let body = canvas.text(message.body, x, top + 114, size: 14, width: wide)
+        canvas.place("the message", CGRect(x: x, y: top + 114, width: wide, height: max(body.height, 20)))
         if let reply {
             let box = CGRect(x: x, y: frame.maxY - 268, width: wide, height: 200)
             canvas.text("Reply to \(message.from)", x, box.minY - 24, size: 12, weight: .medium, color: .stageSoft)
@@ -387,6 +403,26 @@ final class StageMail: StageApp {
             canvas.text("You replied just now:", x, frame.maxY - 150, size: 12, color: .stageSoft)
             canvas.text(last.text, x, frame.maxY - 128, size: 13, color: .stageSoft, width: wide, lines: 4)
         }
+    }
+
+    override var controls: [StageControl] {
+        var found = ["Archive", "Move to Trash", "Reply", "Forward", "New Message"].map { StageControl(place: $0, role: "AXButton", title: $0, isEnabled: $0 == "New Message" || !picked.isEmpty) }
+        found += messages.enumerated().map { index, message in
+            StageControl(id: "row \(message.subject)", place: "message \(index + 1)", role: "AXRow", title: "\(message.from), \(message.subject)", isPicked: picked.contains(index))
+        }
+        guard let message = shown else { return found }
+        found.append(StageControl(place: "the message", role: "AXStaticText", title: "\(message.from) <\(message.address)>: \(message.subject)\n\(message.body)"))
+        if let reply {
+            found += [StageControl(place: "the reply", role: "AXTextArea", title: "Reply to \(message.from)", field: reply, hasKeyboard: hasKeyboard), StageControl(place: "Send", role: "AXButton", title: "Send", isEnabled: !reply.text.isEmpty),
+                      StageControl(place: "Discard", role: "AXButton", title: "Discard")]
+        } else if let last = sent.last, last.to == message.from {
+            found.append(StageControl(id: "sent", place: "the message", role: "AXStaticText", title: "You replied just now: \(last.text)"))
+        }
+        return found
+    }
+
+    override func filled(_ place: String, with text: String) {
+        if place == "the reply" { reply = StageField(text: text) }
     }
 
     private func send() {
@@ -451,6 +487,94 @@ final class StageMail: StageApp {
         case "Archive": takeAway(&archived)
         case "Move to Trash": takeAway(&trashed)
         case "Select All": pressed("cmd+a")
+        default: break
+        }
+    }
+}
+
+/// A message in a window of its own, beside the list: the user is in Mail themselves.
+final class StageMailMessage: StageApp {
+    private let message: StageMail.Message
+
+    init(_ message: StageMail.Message, frame: CGRect = CGRect(x: 470, y: 300, width: 640, height: 430)) {
+        self.message = message
+        super.init("Mail", "com.apple.mail", 402, icon: ("envelope.fill", .stageBlue), frame: frame)
+        window = 1
+    }
+
+    override var title: String { message.subject }
+    override var menus: [StageMenuItem] { StageMail([message]).menus }
+    override var controls: [StageControl] { [StageControl(place: "the message", role: "AXStaticText", title: message.body)] }
+
+    override func draw(_ canvas: StageCanvas, isInFront: Bool) {
+        drawWindow(canvas, isInFront: isInFront, title: title)
+        canvas.text(message.from, frame.minX + 36, frame.minY + 80, size: 14, weight: .semibold)
+        canvas.text(message.body, frame.minX + 36, frame.minY + 116, size: 14, width: frame.width - 72)
+        canvas.place("the message", CGRect(x: frame.minX + 36, y: frame.minY + 116, width: frame.width - 72, height: 200))
+    }
+}
+
+// MARK: - Reminders
+
+final class StageReminders: StageApp {
+    private(set) var reminders = ["Water the plants", "Return the library books"]
+    /// The one being written.
+    private var draft: StageField?
+
+    init(isOpen: Bool = false, frame: CGRect = CGRect(x: 300, y: 150, width: 700, height: 460)) {
+        super.init("Reminders", "com.apple.reminders", 409, icon: ("checklist", .stageSoft), frame: frame)
+        self.isOpen = isOpen
+    }
+
+    /// Everything on the list, what is being written included.
+    var all: [String] { reminders + (draft.map { $0.text.isEmpty ? [] : [$0.text] } ?? []) }
+    override var title: String { "Reminders" }
+    override var menus: [StageMenuItem] {
+        [StageMenuItem(title: "File", items: [StageMenuItem(title: "New Reminder", keys: "⌘N"), StageMenuItem(title: "New List", keys: "⇧⌘N"), StageMenuItem(title: "Close", keys: "⌘W")]), Self.editMenu, Self.windowMenu, Self.helpMenu]
+    }
+
+    private func finish() {
+        if let text = draft?.text.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { reminders.append(text) }
+        draft = nil
+    }
+
+    private func begin() {
+        finish()
+        draft = StageField()
+    }
+
+    override func draw(_ canvas: StageCanvas, isInFront: Bool) {
+        drawWindow(canvas, isInFront: isInFront, title: title)
+        let plus = CGRect(x: frame.maxX - 50, y: frame.minY + 10, width: 32, height: 32)
+        canvas.symbol("plus", plus.midX, plus.midY, size: 16)
+        canvas.place("New Reminder", plus)
+        for (index, name) in reminders.enumerated() {
+            let y = frame.minY + 76 + CGFloat(index) * 38
+            canvas.outline(CGRect(x: frame.minX + 36, y: y, width: 18, height: 18), .stageFaint, radius: 9)
+            canvas.text(name, frame.minX + 68, y, size: 14)
+            canvas.place("reminder \(index + 1)", CGRect(x: frame.minX + 30, y: y - 8, width: frame.width - 60, height: 34))
+        }
+        guard let draft else { return }
+        canvas.field(draft, CGRect(x: frame.minX + 60, y: frame.minY + 68 + CGFloat(reminders.count) * 38, width: frame.width - 100, height: 32), "the new reminder", hasKeyboard: true, hint: "New reminder", size: 14)
+    }
+
+    override var controls: [StageControl] {
+        [StageControl(place: "New Reminder", role: "AXButton", title: "New Reminder")]
+            + reminders.enumerated().map { StageControl(id: "row \($1)", place: "reminder \($0 + 1)", role: "AXRow", title: $1, isPicked: false) }
+            + (draft.map { [StageControl(place: "the new reminder", role: "AXTextField", title: "Title of the new reminder", field: $0, hasKeyboard: true)] } ?? [])
+    }
+
+    override func filled(_ place: String, with text: String) { if draft != nil { draft = StageField(text: text) } }
+    override func clicked(_ place: String, _ press: StagePress) { if place == "New Reminder" { begin() } else if place != "the new reminder" { finish() } }
+    override func typed(_ text: String) { draft?.type(text) }
+    override func chose(_ path: [String]) { if path.last == "New Reminder" { begin() } else if path.last == "Close" { isOpen = false } }
+    override func pressed(_ keys: String) {
+        switch keys {
+        case "cmd+n": begin()
+        case "return", "escape": finish()
+        case "backspace": draft?.erase()
+        case "cmd+a": draft?.isSelected = true
+        case "cmd+w": isOpen = false
         default: break
         }
     }
@@ -627,6 +751,11 @@ final class StageFinder: StageApp {
         }
         canvas.fill(CGRect(x: frame.minX + side, y: frame.maxY - 28, width: frame.width - side, height: 1), .stageLine)
         canvas.text(picked.isEmpty ? "\(rows.count) items" : "\(picked.count) of \(rows.count) selected", x, frame.maxY - 22, size: 11, color: .stageSoft, width: wide, align: .center)
+    }
+
+    override var controls: [StageControl] {
+        ["Desktop", "Documents", "Downloads", "Pictures"].map { StageControl(place: "sidebar \($0)", role: "AXButton", title: $0) }
+            + rows.map { StageControl(place: "“\($0.name)”", role: "AXRow", title: "\($0.name), \($0.kind.rawValue)", isPicked: picked.contains($0.name)) }
     }
 
     private func name(_ place: String) -> String? {
@@ -827,6 +956,11 @@ final class StageEditor: StageApp {
         canvas.button("OK", CGRect(x: box.maxX - 144, y: box.maxY - 48, width: 128, height: 32), "OK", .main)
     }
 
+    override var controls: [StageControl] {
+        [StageControl(place: "the text", role: "AXTextArea", title: title, field: StageField(text: ([heading] + lines).joined(separator: "\n")))]
+            + (isAsking ? ["OK", "Cancel"].map { StageControl(place: $0, role: "AXButton", title: $0) } : [])
+    }
+
     override func clicked(_ place: String, _ press: StagePress) {
         guard isAsking, place == "OK" || place == "Cancel" else { return }
         isAsking = false
@@ -999,24 +1133,31 @@ final class StageGame: StageApp {
     private func use() { if distance <= 2.5, abs(angle) < 25 { isDoorOpen = true } }
 }
 
-/// A simple board game in full screen, which leaves the mouse alone.
+/// A simple board game, in full screen or in a window, which leaves the mouse alone.
 final class StageBoard: StageApp {
     private(set) var marks = [String](repeating: "", count: 9)
+    private let fillsScreen: Bool
 
-    init() {
-        super.init("Noughts", "com.example.noughts", 408, icon: ("number", .systemPurple), frame: CGRect(origin: .zero, size: StageCanvas.size))
+    init(fillsScreen: Bool = true) {
+        self.fillsScreen = fillsScreen
+        super.init("Noughts", "com.example.noughts", 408, icon: ("number", .systemPurple),
+                   frame: fillsScreen ? CGRect(origin: .zero, size: StageCanvas.size) : CGRect(x: 820, y: 110, width: 560, height: 620))
         marks[0] = "O"
     }
 
     override var title: String { "Noughts" }
-    override var isFullScreen: Bool { true }
+    override var isFullScreen: Bool { fillsScreen }
     override var menus: [StageMenuItem] { [StageMenuItem(title: "Game", items: [StageMenuItem(title: "New Game", keys: "⌘N"), StageMenuItem(title: "Take Back Move", isEnabled: false)]), Self.windowMenu, Self.helpMenu] }
 
     override func draw(_ canvas: StageCanvas, isInFront: Bool) {
-        canvas.fill(frame, NSColor(srgbRed: 0.93, green: 0.90, blue: 0.84, alpha: 1))
-        canvas.text(marks.filter { $0 == "X" }.isEmpty ? "Your turn: X" : "Your turn: X, again", 0, 70, size: 26, weight: .semibold, width: frame.width, align: .center)
+        let table = NSColor(srgbRed: 0.93, green: 0.90, blue: 0.84, alpha: 1)
+        if fillsScreen { canvas.fill(frame, table) } else {
+            drawWindow(canvas, isInFront: isInFront, title: title)
+            canvas.fill(CGRect(x: frame.minX + 1, y: frame.minY + 53, width: frame.width - 2, height: frame.height - 65), table)
+        }
+        canvas.text(marks.filter { $0 == "X" }.isEmpty ? "Your turn: X" : "Your turn: X, again", frame.minX, frame.minY + 70, size: 26, weight: .semibold, width: frame.width, align: .center)
         for index in 0..<9 {
-            let square = CGRect(x: 495 + CGFloat(index % 3) * 154, y: 190 + CGFloat(index / 3) * 154, width: 142, height: 142)
+            let square = CGRect(x: frame.midX - 225 + CGFloat(index % 3) * 154, y: frame.minY + (fillsScreen ? 190 : 125) + CGFloat(index / 3) * 154, width: 142, height: 142)
             canvas.fill(square, .white, radius: 14)
             canvas.text(marks[index], square.minX, square.minY + 22, size: 74, weight: .bold, color: marks[index] == "X" ? .stageBlue : .stageRed, width: square.width, align: .center)
             canvas.place("square \(index + 1)", square)

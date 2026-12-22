@@ -45,7 +45,7 @@ extension SelfTest {
         ])
         let first = harness.received.last ?? ""
         check("a new conversation with nothing remembered carries nothing about memory",
-              done && first.hasPrefix("[mode: do] [ask: important] [time: ") && !first.contains("[memory") && !first.contains("[off-limits"),
+              done && first.hasPrefix("[mode: do] [ask: important] [background: if asked] [time: ") && !first.contains("[memory") && !first.contains("[off-limits"),
               otherwise: String(first.prefix(200)))
         check("Claude saves a memory with its remember tool, and is told its id",
               state.memory.items.map(\.text) == ["Uses Chrome as their main browser, \(Self.secretWords)"]
@@ -671,7 +671,7 @@ extension SelfTest {
             WindowFacts(windowID: 9003, bundleID: Bundle.main.bundleIdentifier, appName: "Wingsuit",
                         processID: me, frame: CGRect(x: bounds.midX, y: bounds.midY, width: 300, height: 200), layer: 0),
         ]
-        done = await turn(harness, "What's on my screen?", [["tool": "screenshot", "echo": true]])
+        done = await turn(harness, "What’s on my screen?", [["tool": "screenshot", "echo": true]])
         let exclusions = state.router.capturer.lastExclusions
         let filter = state.router.capturer.lastFilter
         check("a picture leaves the off-limits app out whole, and Wingsuit's own windows as before",

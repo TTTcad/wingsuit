@@ -1036,7 +1036,7 @@ enum InstantPhraseTable {
     hide everything | show my calendar for tomorrow | what's on my calendar | what's the weather | how many days are in March
     quit Finder | close the Finder window | quit Wingsuit | hey | hello | thanks | yes | ok
     open the App Store and update everything | update all my apps | settings | open Safari settings | turn off wifi
-    turn on bluetooth | turn on do not disturb | open and close | Open Safari and. | What's on my screen?
+    turn on bluetooth | turn on do not disturb | open and close | Open Safari and. | What’s on my screen?
     Find a banana bread recipe | Show me how to turn on Dark Mode | Email Sam that I'll be ten minutes late
     Reply to Sam that I'm running late | Search my mail for the hotel booking | Find a banana bread recipe and open the best one
     Now save it to my reading list | Go through the photos in my Downloads folder and put the ski ones in a new folder

@@ -42,6 +42,8 @@ final class RequestHistory: ObservableObject {
     private var draftContinues = false
     /// The entry of the last request in the user's words, which its next steps go on.
     private var lastEntryID: UUID?
+    /// Actions of the requests kept last that had not reported back when those ended: where their lines are.
+    private var unreported: [(entry: UUID, lines: [String: Int])] = []
     /// The words of the request in progress, or the last one, whether it is kept or not.
     private(set) var currentText = ""
 
@@ -129,6 +131,23 @@ final class RequestHistory: ObservableObject {
         }
     }
 
+    /// What was really done, in place of what was set out to be. Before the action's end is noted.
+    func actionReworded(id: String, text: String) {
+        draft?.actionReworded(id: id, text: text)
+    }
+
+    /// A change to files that was under way when the user pressed Stop has come to its end since. The request is kept
+    /// by then, and says now how far that got.
+    func actionEndedLate(id: String, text: String) {
+        guard let unreported = unreported.last(where: { $0.lines[id] != nil }), let index = unreported.lines[id], var entry = log.entry(id: unreported.entry),
+              entry.actions.indices.contains(index) else { return }
+        let before = entry
+        entry.actions[index].text = text
+        entry.actions[index].state = .done
+        guard entry != before, log.update(entry) else { return }
+        save()
+    }
+
     func approvalAnswered(_ answer: ApprovalAnswer) {
         switch answer {
         case .allowed: draft?.approvalAnswered(.allowed)
@@ -154,6 +173,8 @@ final class RequestHistory: ObservableObject {
             log.record(entry)
         }
         lastEntryID = entry.id
+        // The next request, or a few, can be over before such a change is.
+        if !draft.unreported.isEmpty { unreported = unreported.suffix(9) + [(entry.id, draft.unreported)] }
         save()
         Log.write("Kept a request in the history (\(entry.actions.count) actions, \(log.entries.count) kept)")
         return entry
@@ -173,6 +194,15 @@ final class RequestHistory: ObservableObject {
         log.record(HistoryEntry(date: date, text: text, mode: mode.rawValue, outcome: outcome, reply: reply, actions: actions, spoken: spoken, instant: true))
         save()
         Log.write("Kept something done instantly in the history (\(log.entries.count) kept)")
+    }
+
+    /// Something that wasn't a request to Claude, such as a task the user taught Wingsuit.
+    func add(_ entry: HistoryEntry) {
+        guard isOn else { return }
+        loadIfNeeded()
+        log.record(entry)
+        save()
+        Log.write("Kept an entry in the history (\(log.entries.count) kept)")
     }
 
     // MARK: Rows of the chat

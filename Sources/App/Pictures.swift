@@ -17,9 +17,9 @@ import SwiftUI
 enum Pictures {
     /// The pictures, by the names of their files.
     private static let all: [(name: String, draw: @MainActor (Studio) -> Void)] = [
-        ("icon", drawIcon), ("hero", drawHero), ("demo", drawDemo), ("voice", drawVoice), ("instant", drawInstant), ("talk", drawTalking),
-        ("tell", drawTelling), ("cursor", drawCursor), ("asks", drawQuestion), ("steps", drawSteps), ("area", drawArea), ("fullscreen", drawFullScreen),
-        ("memory", drawMemory), ("saved", drawSaved), ("yours", drawLooks),
+        ("icon", drawIcon), ("hero", drawHero), ("demo", drawDemo), ("voice", drawVoice), ("instant", drawInstant), ("beside", drawBeside),
+        ("folders", drawFolders), ("talk", drawTalking), ("tell", drawTelling), ("cursor", drawCursor), ("asks", drawQuestion), ("teach", drawTeaching),
+        ("steps", drawSteps), ("area", drawArea), ("fullscreen", drawFullScreen), ("memory", drawMemory), ("yours", drawLooks),
     ]
 
     /// The shortcut in them, whatever this Mac's own is: the first one Wingsuit tries. Most people get that one, as macOS

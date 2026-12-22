@@ -80,6 +80,7 @@ extension AppState {
     func requestEnded(_ outcome: RequestOutcome, reply: String, isNextStep: Bool, showsStep: Bool, sounds: EndOfRequestSounds,
                       holdsNoticeBack: Bool = false) {
         let request = history.currentText
+        settleFileChangesInHistory()
         let kept = history.requestEnded(outcome, reply: reply, lists: router.listProgress)
         guard !isNextStep || !outcome.isDone else { return }
         notifier.requestEnded(outcome, reply: reply, request: request, doneSoundPlays: sounds.doneSound,
@@ -90,6 +91,7 @@ extension AppState {
     /// finish, and a notification says so if the chat can't be seen.
     func requestEndedAtQuit(_ outcome: RequestOutcome, reply: String) {
         let request = history.currentText
+        settleFileChangesInHistory()
         let kept = history.requestEnded(outcome, reply: reply, lists: router.listProgress)
         notifier.requestEndedAtQuit(outcome, reply: reply, request: request, entryID: kept?.id)
     }
@@ -119,6 +121,8 @@ extension AppState {
     /// with what is attached there.
     @discardableResult
     func runSavedRequest(_ saved: SavedRequest, fromChat: Bool = false) -> Bool {
+        // Nothing starts in the middle of a task the user is showing, nor takes the keyboard from it.
+        guard !teachingIsInTheWay() else { return false }
         Log.write("Running a saved request (\(saved.text.count) characters)")
         let requestMode = AssistMode(rawValue: saved.mode) ?? mode
         let plan = RedoPlan.forSaved(text: saved.text, selectionShortcut: selectionHotKey?.title)
@@ -126,8 +130,9 @@ extension AppState {
         // Something simple needn't wait for Claude to be ready.
         if doInstantly(RequestWords(saved.text), mode: requestMode, takesAttachments: fromChat, spoken: false) { return true }
         guard isReadyForRequest(saved.text, name: saved.name, mode: requestMode) else { return false }
-        let sent = fromChat ? send(saved.text, mode: requestMode)
-            : sendWithChatClosed(saved.text, mode: requestMode, takesAttachments: false)
+        let words = RequestWords(saved.text, madeAgain: true)
+        let sent = fromChat ? send(words, mode: requestMode)
+            : sendWithChatClosed(words, mode: requestMode, takesAttachments: false)
         if !sent { whyNotSent(saved.text, mode: requestMode) }
         return sent
     }
@@ -139,6 +144,7 @@ extension AppState {
     /// Returns true once it is sent, or waits in the chat for what went with it.
     @discardableResult
     func doAgain(_ entry: HistoryEntry) -> Bool {
+        guard !teachingIsInTheWay() else { return false }
         // With what the user added while Claude was working on it: as they wanted it in the end.
         let text = entry.wholeText
         Log.write("Doing a request again (\(text.count) characters)")
@@ -150,7 +156,7 @@ extension AppState {
         if doInstantly(RequestWords(text), mode: requestMode, takesAttachments: false, spoken: false) { return true }
         guard isReadyForRequest(text, name: name, mode: requestMode) else { return false }
         showPanel(focus: false)
-        let sent = send(text, mode: requestMode, takesAttachments: false)
+        let sent = send(RequestWords(text, madeAgain: true), mode: requestMode, takesAttachments: false)
         if !sent { whyNotSent(text, mode: requestMode) }
         return sent
     }
@@ -167,6 +173,14 @@ extension AppState {
         switch plan {
         case .send:
             return false
+        case .runSaved(let taught, let id):
+            showPanel(focus: false)
+            // Several can have one name, and one can have been given another since.
+            guard let saved = id.map(savedRequests.item(id:)) ?? savedRequests.items.first(where: { $0.name == taught }) else {
+                setHint(Hint(text: RedoWording.savedIsGone), seconds: Self.redoHintSeconds)
+                return false
+            }
+            return runSavedRequest(saved)
         case .selectAgain(_, let hint):
             // Not the words in the text field: sent from there, they would skip what the button makes
             // sure of, that the text is still selected and the keys go nowhere else.
@@ -241,7 +255,7 @@ extension AppState {
     /// "Save Request…" in History. Not for a request that had attachments or selected text.
     func saveHistoryEntry(_ entry: HistoryEntry) {
         guard entry.canBeSaved else {
-            historyUI.inform("This request can’t be saved", RedoWording.cantSave)
+            historyUI.inform("This request can’t be saved", RedoWording.whyNotSaved(entry.redoPlan(selectionShortcut: nil)))
             return
         }
         offerToSave(text: entry.wholeText, mode: AssistMode(rawValue: entry.mode) ?? mode)
@@ -292,7 +306,7 @@ extension AppState {
         }
     }
 
-    private func tellSavedRequestsAreFull() {
+    func tellSavedRequestsAreFull() {
         historyUI.inform("No room for another saved request",
                          "Wingsuit keeps up to \(SavedRequestList.limit) saved requests. Delete one in Settings, under Saved, to make room.")
     }

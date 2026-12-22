@@ -53,6 +53,10 @@ enum Snapshots {
         renderHistory(into: folder, defaults: defaults)
         renderUsage(into: folder, defaults: defaults)
         renderInstantCommands(into: folder, defaults: defaults)
+        renderBackground(into: folder, defaults: defaults)
+        renderFolders(into: folder, defaults: defaults)
+        renderTogether14(into: folder, defaults: defaults)
+        renderTeaching(into: folder, defaults: defaults)
     }
 
     // MARK: The floating bar
@@ -219,7 +223,7 @@ enum Snapshots {
                     .approval(action: "Add “Banana Bread” to your Reading List", answer: .allowed),
                     .assistant("Done. The recipe is in your Safari Reading List."),
                     .divider("New conversation"),
-                    .user("What's on my screen?"),
+                    .user("What’s on my screen?"),
                     .action(title: "Looking at your screen", symbol: "eye", state: .stopped),
                     .note("Stopped."),
                     .user("Open my Downloads folder"),
@@ -346,7 +350,7 @@ enum Snapshots {
             },
             Scenario(name: "13-did-not-catch-that") { app in
                 ready(app)
-                app.setStateForPreview(hint: Hint(text: "Claude didn't catch that. Try again, or type instead."),
+                app.setStateForPreview(hint: Hint(text: "Claude didn’t catch that. Try again, or type instead."),
                                        resolvedModel: sampleModel)
             },
             Scenario(name: "13a-updated") { app in

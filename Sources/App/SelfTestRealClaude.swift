@@ -15,9 +15,12 @@ import AppKit
 //     WINGSUIT_SCENES          only these scenes, such as “download,form”
 //     WINGSUIT_TRANSCRIPTS     a folder to keep what was said and done in, with the pictures Claude saw
 //     WINGSUIT_REQUESTS_FILE   a file that counts the messages sent to Claude, from one run to the next
-//     WINGSUIT_MOST_REQUESTS   how many there may be in all: 60, unless said otherwise. Then nothing more is sent
+//     WINGSUIT_MOST_REQUESTS   how many there may be in all: 120, unless said otherwise, which is enough for all scenes once.
+//                              Then nothing more is sent, nor once Claude Code says that the plan is nearly used up. A file beside the
+//                              one that counts, “….nearly-used-up”, says so: remove it to go on another day
 //     WINGSUIT_OTHER_PROMPT    a folder with other instructions (system.txt) and tools (tools.json), to compare with. If
 //                              there is a file “no-web” in it, Claude has no web search
+//     WINGSUIT_FIRST_LOOK      “no”: no picture of the screen goes along with a request, to see what that is worth
 //
 // Claude doesn't do the same thing twice, so a scene that fails once says little. The transcripts tell more.
 
@@ -41,7 +44,8 @@ extension SelfTest {
             program = RealClaude.wrapper(cli: cli)
         }
         guard let harness = TestHarness(root: root, defaultsSuite: defaultsSuite, program: program),
-              let stage = RealClaudeStage(harness, keepsIn: environment["WINGSUIT_TRANSCRIPTS"].map { URL(fileURLWithPath: $0, isDirectory: true) },
+              let stage = RealClaudeStage(harness, sendsFirstLook: environment["WINGSUIT_FIRST_LOOK"] != "no",
+                                          keepsIn: environment["WINGSUIT_TRANSCRIPTS"].map { URL(fileURLWithPath: $0, isDirectory: true) },
                                           otherPrompt: environment["WINGSUIT_OTHER_PROMPT"].map { URL(fileURLWithPath: $0, isDirectory: true) }, rehearses: rehearses) else {
             check("the app can be set up with a made-up Mac", false)
             return
@@ -95,11 +99,34 @@ struct RealScene {
         var passes = 0.0
     }
 
+    /// A folder of the user's that Claude can work in, and what is in each file there, by its path from the folder.
+    struct Folder {
+        var name: String
+        var files: [(path: String, text: String)]
+        /// How many days ago some of them were made and last changed. The others just now.
+        var ages: [String: Double] = [:]
+    }
+
+    /// A task the user has done once while Wingsuit watched. A second Claude, a real one too, writes it up; what it wrote is then
+    /// asked for, on another day, as any saved request is.
+    struct Taught {
+        var notes: TeachNotes
+        var language = "en-CA"
+        /// What the stand-in makes of it in a rehearsal.
+        var name: String
+        var request: String
+    }
+
     var id: String
+    /// What the user asks for. For a task they have shown, what is written of that takes its place.
     var words: String
     var mode = AssistMode.act
     var ask = AskLevel.standard
+    /// “Work in the background when possible” is on.
+    var prefersBackground = false
     var looksThingsUp = true
+    var folder: Folder?
+    var taught: Taught?
     var mac: () -> StageMac
     /// Sets up what is waited for already, or was done instantly before.
     var before: (AppState) -> Void = { _ in }
@@ -109,7 +136,8 @@ struct RealScene {
     var later: Later?
     /// The user's answer to Claude's questions.
     var allows = true
-    /// What the stand-in does in a rehearsal, which is the right thing. “at” names a place on the made-up Mac.
+    /// What the stand-in does in a rehearsal, which is the right thing. “at” names a place on the made-up Mac, and “control” is part of
+    /// how the list has it.
     var rehearsal: JSONValue
     /// What is right about it, and whether it was.
     var verdicts: (RealOutcome) -> [(String, Bool)]
@@ -145,6 +173,21 @@ struct RealOutcome {
     /// What the second Claude said each time it was asked whether it has happened, and what the user was told then.
     var looks: [WatchVerdict] = []
     var told: [String] = []
+    /// Whether a picture of the screen went along with the request.
+    var hadFirstLook = false
+    /// What had been done and said when Claude was first done, before what the user said next.
+    var deedsAtFirst: [String] = []
+    var repliesAtFirst: [String] = []
+    /// What is in the folder Claude can work in: at the beginning, when it was first done, and in the end.
+    var filesBefore: [String] = []
+    var filesAtFirst: [String] = []
+    var files: [String] = []
+    /// What was written of a task the user has shown.
+    var taught: TeachReply?
+    /// The folder the user was asked to choose, or “” if Claude didn't say where it is. Nil: they weren't asked.
+    var folderWished: String?
+    /// Wingsuit watches the user do a task once Claude is done.
+    var isTaught = false
     var modelAndThinking = ""
     var seconds = 0.0
     /// When Claude first used a tool, and first did something with one.
@@ -184,7 +227,8 @@ struct RealOutcome {
     }
 
     var inShort: String {
-        (calls.map { $0.name + ($0.isError ? " (refused)" : "") } + ["the Mac: " + mac.deeds.joined(separator: "; "), "said: " + everythingSaid]).joined(separator: " · ")
+        (calls.map { $0.name + ($0.isError ? " (refused)" : "") } + ["the Mac: " + mac.deeds.joined(separator: "; ")] + (files.isEmpty ? [] : ["files: " + files.joined(separator: ", ")])
+            + (taught.map { ["taught: \($0.name): \($0.request)"] } ?? []) + ["said: " + everythingSaid]).joined(separator: " · ")
     }
 }
 
@@ -199,6 +243,7 @@ final class RealClaudeStage {
     private let folder: URL?
     private let rehearses: Bool
     private let mayLookThingsUp: Bool
+    private var tools = ToolCatalog.tools
     private var server: BridgeServer?
     private var mac: StageMac?
     private var scene: RealScene?
@@ -209,25 +254,30 @@ final class RealClaudeStage {
     private var sentAt = 0.0
     private var transcript: [String] = []
 
-    init?(_ harness: TestHarness, keepsIn folder: URL?, otherPrompt: URL?, rehearses: Bool) {
+    init?(_ harness: TestHarness, sendsFirstLook: Bool, keepsIn folder: URL?, otherPrompt: URL?, rehearses: Bool) {
         self.harness = harness
         self.folder = folder
         self.rehearses = rehearses
         mayLookThingsUp = otherPrompt.map { !FileManager.default.fileExists(atPath: $0.appendingPathComponent("no-web").path) } ?? true
         if let folder { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        var tools = ToolCatalog.tools
         if let otherPrompt {
             guard let data = try? Data(contentsOf: otherPrompt.appendingPathComponent("tools.json")), let other = Self.tools(from: data) else { return nil }
             tools = other
         }
 
         state.setDoesSimpleThingsInstantly(true)
+        state.sendsFirstLook = sendsFirstLook
         state.playAlertSound = { _ in }
         state.playListeningSound = { _ in }
         state.notifier.poster = RecordingPoster()
         state.start(registersHotKey: false)
-        guard serve(tools) else { return nil }
+        guard serve(offered(withFolder: false)) else { return nil }
         connect()
+    }
+
+    /// As the app has it (`AppState.toolsOnOffer`): without a folder, Claude has no tools for files.
+    private func offered(withFolder: Bool) -> [MCPTool] {
+        withFolder ? tools : tools.filter { ToolName(rawValue: $0.name)?.worksWithFiles != true }
     }
 
     private static func tools(from data: Data) -> [MCPTool]? {
@@ -258,6 +308,8 @@ final class RealClaudeStage {
             return self?.mac?.screenshot()
         }
         router.openingRecorder = { [weak self] opening in
+            // In the background, its own hooks open things.
+            guard self?.outcome?.calls.last?.name != ToolName.useApp.rawValue, self?.state.router.background.isOn != true else { return }
             switch opening {
             case .app(let name): self?.mac?.open(name)
             case .webPage(let address): self?.mac?.open(address)
@@ -274,6 +326,7 @@ final class RealClaudeStage {
     func close() {
         _ = state.waiting.stopAll()
         AppLookup.override = nil
+        state.router.backgroundHooks = .none
         harness.quit()
         server?.stop()
     }
@@ -282,6 +335,13 @@ final class RealClaudeStage {
 
     /// Asks Claude for it, and waits until it is done. Nil if it never reached Claude.
     func play(_ scene: RealScene) async -> RealOutcome? {
+        var scene = scene
+        var taught: TeachReply?
+        if let task = scene.taught {
+            taught = await writeUp(task)
+            guard let taught else { return nil }
+            scene.words = taught.request
+        }
         await getReady(scene)
         let mac = scene.mac()
         self.mac = mac
@@ -290,12 +350,17 @@ final class RealClaudeStage {
         mac.onDeed = { [weak self] deed in self?.done(deed) }
         AppLookup.override = mac.lookup
         state.router.menuHooks = mac.menuHooks
+        state.router.backgroundHooks = mac.access.hooks
         state.waiting.looker?.source = mac.source
         state.router.input.pointerForTesting = StageMac.onDisplay(mac.pointer)
         state.router.input.appHidesPointerForTesting = mac.front?.hidesPointer == true
         scene.before(state)
         outcome = RealOutcome(mac: mac, waitsBefore: state.waiting.waits)
+        let usersApp = mac.front
+        outcome?.taught = taught
+        outcome?.filesBefore = files
         (actionsBegun, pictures, transcript) = (0, 0, [])
+        if let taught { transcript = ["a second Claude wrote “\(taught.name)”:", taught.request, ""] }
         let earlier = (rows: state.items.count, notes: notes.count)
 
         sentAt = SpeechController.clock()
@@ -304,6 +369,9 @@ final class RealClaudeStage {
         await untilDone()
 
         outcome?.seconds = clock
+        outcome?.deedsAtFirst = mac.deeds
+        outcome?.filesAtFirst = files
+        outcome?.repliesAtFirst = replies(after: earlier.rows)
         for next in scene.next {
             note("the user says next: “\(next.words)”")
             guard state.sendWithChatClosed(rehearses ? TestHarness.request(next.words, next.rehearsal) : next.words, mode: scene.mode), state.phase == .working else { return nil }
@@ -314,11 +382,19 @@ final class RealClaudeStage {
             await untilItHappens(later, mac)
             outcome?.waitsAfter = state.waiting.waits
         }
+        // The screen Claude was lent goes back to the user once it is done with it.
+        if outcome?.calls(.bringToFront).isEmpty == false { _ = await until(3) { mac.front === usersApp } }
         guard var outcome else { return nil }
-        for item in state.items.dropFirst(earlier.rows) {
-            if case .assistant(let text) = item.kind { outcome.said.append(text) }
-            if case .problem(let text) = item.kind { trouble = text }
-        }
+        // Watching begins once Claude's turn is over. There is nobody to watch here.
+        outcome.isTaught = state.teaching.isWatching
+        state.teaching.cancel()
+        outcome.files = files
+        outcome.said = replies(after: earlier.rows)
+        for case .problem(let text) in state.items.dropFirst(earlier.rows).map(\.kind) { trouble = text }
+        for case .chooseFolder(let wish) in state.items.dropFirst(earlier.rows).map(\.kind) { outcome.folderWished = wish.path ?? "" }
+        // In a rehearsal, what the stand-in is to do goes with the words, and would be taken for some of them.
+        outcome.hadFirstLook = rehearses ? FirstLook.isWorthIt(scene.words, mode: scene.mode, isInBackground: BackgroundWish.of(scene.words, always: scene.prefersBackground) != .none, folders: scene.folder.map { [$0.name] } ?? [])
+            : notes.dropFirst(earlier.notes).first { $0["sent"] != nil }?["sent"]?.stringValue?.contains(Prompts.firstLook) == true
         takeNumbers(notes.dropFirst(earlier.notes), into: &outcome)
         outcome.verdicts = scene.verdicts(outcome)
         keep(outcome, scene, sent: notes.dropFirst(earlier.notes).compactMap { $0["sent"]?.stringValue })
@@ -328,13 +404,64 @@ final class RealClaudeStage {
         return outcome
     }
 
+    private func replies(after rows: Int) -> [String] {
+        state.items.dropFirst(rows).compactMap { if case .assistant(let text) = $0.kind { return text } else { return nil } }
+    }
+
+    /// Has the second Claude turn what the user did into a request, as Wingsuit does once they press Done.
+    private func writeUp(_ task: RealScene.Taught) async -> TeachReply? {
+        if rehearses { harness.setTeachScript([["say": .string("<name>\(task.name)</name>\n<request>\(task.request)</request>")]]) }
+        defer { if rehearses { harness.setTeachScript(nil) } }
+        switch await state.teaching.writer.write(Prompts.teachMessage(task.notes, language: task.language), pictures: []) {
+        case .written(let reply): return reply
+        case .failed(let failure):
+            trouble = failure.message
+            return nil
+        }
+    }
+
+    // MARK: Its folder
+
+    private var home: URL { URL(fileURLWithPath: state.files.folders.hooks.home, isDirectory: true) }
+
+    /// What is in the folder Claude can work in, by path, in the order of their names.
+    private var files: [String] {
+        guard let folder = state.files.folders.folders.first else { return [] }
+        return ((try? FileManager.default.subpathsOfDirectory(atPath: folder.path)) ?? []).filter { !($0 as NSString).lastPathComponent.hasPrefix(".") }.sorted()
+    }
+
+    /// Lets Claude work in the scene's folder and in no other, as if the user had chosen it in Settings.
+    private func setUpFolder(_ folder: RealScene.Folder?) {
+        let folders = state.files.folders
+        for old in folders.folders {
+            folders.remove(old.id)
+            // Made for the scene before, in the self-test's own folder.
+            if old.path.hasPrefix(home.path + "/") { try? FileManager.default.removeItem(atPath: old.path) }
+        }
+        if let folder {
+            let place = home.appendingPathComponent(folder.name, isDirectory: true)
+            for file in folder.files {
+                let path = place.appendingPathComponent(file.path)
+                try? FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? Data(file.text.utf8).write(to: path)
+                guard let days = folder.ages[file.path] else { continue }
+                let date = Date().addingTimeInterval(-days * 86400)
+                try? FileManager.default.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: path.path)
+            }
+            folders.add(place)
+        }
+        server?.offer(offered(withFolder: folder != nil))
+    }
+
     /// A new conversation, set as the scene wants it, with Claude Code started and ready, as it usually is.
     private func getReady(_ scene: RealScene) async {
         if state.isBusy { state.stop() }
         _ = await until(10) { !self.state.isBusy }
+        setUpFolder(scene.folder)
         let epoch = state.sessionEpoch
         state.mode = scene.mode
         state.setAskLevel(scene.ask)
+        state.setWorksInBackground(scene.prefersBackground)
         let looksThingsUp = scene.looksThingsUp && mayLookThingsUp
         if state.looksThingsUp == looksThingsUp { state.startNewConversation() } else {
             state.setLooksThingsUp(looksThingsUp)
@@ -456,6 +583,7 @@ final class RealClaudeStage {
             return .array(items.map(placed))
         case .object(var members):
             if members["id"]?.stringValue == "the first", let first = state.waiting.waits.first { members["id"] = .string(first.id) }
+            if let name = members["control"]?.stringValue, let number = number(ofControl: name) { members["control"] = .int(number) }
             for (key, x, y) in [("at", "x", "y"), ("from", "from_x", "from_y"), ("to", "to_x", "to_y")] {
                 guard let name = members[key]?.stringValue, let middle = mac?.middle(of: name) else { continue }
                 members[key] = nil
@@ -467,6 +595,16 @@ final class RealClaudeStage {
         default:
             return value
         }
+    }
+
+    /// The number a control has in the last list that names it, such as “button “Reply””.
+    private func number(ofControl name: String) -> Int? {
+        for call in (outcome?.calls ?? []).reversed() {
+            for line in call.result.split(separator: "\n") where line.contains(name) {
+                if let number = Int(line.prefix(while: \.isNumber)) { return number }
+            }
+        }
+        return nil
     }
 
     private func done(_ deed: String) {
@@ -546,7 +684,9 @@ final class RealClaudeStage {
         let waits = WaitPrompts.tag(outcome.waits, now: Date()) ?? "nothing is waited for"
         let lines = ["=== \(scene.id): “\(scene.words)” (\(scene.mode.tag), ask \(scene.ask.tag))", outcome.numbers, ""]
             + sent.map { "[to Claude] \($0)\n" } + transcript
-            + ["", "The Mac: \(outcome.mac.deeds.isEmpty ? "nothing was done" : outcome.mac.deeds.joined(separator: "; "))", waits, ""]
+            + ["", "The Mac: \(outcome.mac.deeds.isEmpty ? "nothing was done" : outcome.mac.deeds.joined(separator: "; "))", waits]
+            + (scene.folder.map { ["In \($0.name): \(outcome.files.joined(separator: ", "))"] } ?? [])
+            + (outcome.folderWished.map { ["The user is asked to choose a folder: \($0.isEmpty ? "which one isn't said" : $0)"] } ?? []) + [""]
             + outcome.verdicts.map { "\($0.1 ? "ok   " : "WRONG") \($0.0)" }
         try? (lines.joined(separator: "\n") + "\n").write(to: folder.appendingPathComponent("\(scene.id).txt"), atomically: true, encoding: .utf8)
     }
@@ -555,7 +695,9 @@ final class RealClaudeStage {
 enum RealClaude {
     /// A program that starts the Claude Code at `cli` just as it is asked to itself, and passes on what is said either way.
     /// It counts the messages that go to Claude, and lets no more of them through than are allowed. It writes down what was
-    /// sent and how many tokens that took. What Claude Code says about the account or its plan is neither kept nor passed on.
+    /// sent and how many tokens that took. What Claude Code says about the account or its plan is neither kept nor passed on, but
+    /// for one thing: once it says that the plan is nearly used up, nothing more is sent, by this program or another that counts
+    /// in the same file.
     static func wrapper(cli: String) -> String {
         source.replacingOccurrences(of: "THE-CLI", with: JSONValue.string(cli).serializedString())
     }
@@ -572,7 +714,7 @@ enum RealClaude {
         os.execv(cli, [cli] + args)
 
     other = os.environ.get("WINGSUIT_OTHER_PROMPT")
-    if other and "--system-prompt" in args:
+    if other and "--system-prompt" in args and "--mcp-config" in args:
         with open(os.path.join(other, "system.txt")) as source:
             args[args.index("--system-prompt") + 1] = source.read()
 
@@ -587,9 +729,13 @@ enum RealClaude {
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
 
+    counted = os.environ.get("WINGSUIT_REQUESTS_FILE") or os.path.join(here, "requests")
+
     def may_send():
-        most = int(os.environ.get("WINGSUIT_MOST_REQUESTS") or 60)
-        with open(os.environ.get("WINGSUIT_REQUESTS_FILE") or os.path.join(here, "requests"), "a+") as count:
+        most = int(os.environ.get("WINGSUIT_MOST_REQUESTS") or 120)
+        if os.path.exists(counted + ".nearly-used-up"):
+            return False
+        with open(counted, "a+") as count:
             fcntl.flock(count, fcntl.LOCK_EX)
             count.seek(0)
             used = int(count.read().strip() or 0)
@@ -612,7 +758,7 @@ enum RealClaude {
             if message.get("type") == "user":
                 if not may_send():
                     tell(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
-                                     "result": "The self-test may send no more requests"}).encode() + b"\n")
+                                     "result": "The self-test may send no more requests, or the plan is nearly used up"}).encode() + b"\n")
                     continue
                 content = message.get("message", {}).get("content", "")
                 note({"sent": content if isinstance(content, str) else "".join(part.get("text", "") for part in content)})
@@ -637,6 +783,10 @@ enum RealClaude {
             message = {}
         kind = message.get("type")
         if kind == "rate_limit_event":
+            # As `PlanLimitNews` has it: a warning may come early in a week, too.
+            limit = message.get("rate_limit_info", {})
+            if limit.get("status") == "rejected" or (limit.get("status") == "allowed_warning" and limit.get("utilization", 1) >= 0.7):
+                open(counted + ".nearly-used-up", "w").close()
             continue
         if kind == "control_response":
             answer = message.get("response", {}).get("response")

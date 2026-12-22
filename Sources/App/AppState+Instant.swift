@@ -15,6 +15,7 @@ extension AppState {
             self?.panel?.window.alphaValue = on ? 1 : 0
         }
         instant.carryOutOwn = { [weak self] action in self?.carryOut(action) }
+        instant.frontChanges = { [weak self] app in self?.router.background.front.userAsks(for: app) }
         instant.timers = { [weak self] in self?.instantTimers }
         instantTimers = InstantTimers(
             start: { [weak self] seconds, label in self?.startInstantTimer(seconds: seconds, label: label.isEmpty ? nil : label) ?? false },
@@ -23,6 +24,8 @@ extension AppState {
         // While someone is talking: a whole command goes after a shorter quiet than other words.
         speech.quietForCommand = { [weak self] in self?.quietForWhatIsSaid() }
         wakeListener.quietForCommand = { [weak self] in self?.quietForWhatIsSaid() }
+        speech.mayBecomeCommand = { [weak self] in self?.mayBecomeCommand() ?? false }
+        wakeListener.mayBecomeCommand = { [weak self] in self?.mayBecomeCommand() ?? false }
         wakeListener.stopHeard = { [weak self] words in self?.stopHeard(words) }
         guard !SafeMode.isOn else { return }
         instant.catalog.start()
@@ -37,13 +40,27 @@ extension AppState {
     static let secondsClaudeIsMeant = 120.0
 
     /// Claude has asked the user something with its last reply, and what they say now may be the answer.
-    var claudeAwaitsAnswer: Bool { claudeAskedAt.map { Date().timeIntervalSince($0) < Self.secondsToAnswerClaude } ?? false }
+    var claudeAwaitsAnswer: Bool { claudeAskedAt.map { Date().timeIntervalSince($0) + secondsAhead < Self.secondsToAnswerClaude } ?? false }
+
+    /// Where Claude works in the background, while the user has the screen.
+    private var claudesPlace: ClaudesPlace? {
+        guard phase == .working, leavesScreenToUser, !needsScreen else { return nil }
+        guard let app = router.background.place?.app else { return ClaudesPlace() }
+        return ClaudesPlace(app: app.bundleID, isUsualBrowser: app.bundleID?.lowercased() == instant.hands.usualBrowser?.bundleID.lowercased(),
+                            hasUser: router.background.front.userIsIn(app.processID, router.backgroundHooks))
+    }
 
     private func instantSituation(mode requestMode: AssistMode, hasAttachments: Bool) -> InstantRules.Situation {
-        InstantRules.Situation(mode: requestMode, ask: askLevel, isWorking: phase != .idle,
+        let undoKeyAt = instant.notes.things.last { $0.isForUndoKey }?.date
+        // One that is still being made, or ending after Stop, will be the last: Claude hears that it has to wait for it, and ⌘Z isn't meant.
+        let change = files.underWay.map { ($0.beganAt, $0.endedAt) } ?? files.undoable.first.map { ($0.madeAt, $0.endedAt) }
+        let undo = change.map { InstantRules.undoIsForFiles(changedAt: $0, endedAt: $1, undoKeyAt: undoKeyAt,
+                                                            now: Date().addingTimeInterval(secondsAhead), seconds: Self.secondsClaudeIsMeant) }
+        return InstantRules.Situation(mode: requestMode, ask: askLevel, isWorking: phase != .idle, claudesPlace: claudesPlace,
                                isWaitingForUser: approval != nil || stepIsWaiting || followUpIsPlanned,
                                claudeAsked: claudeAwaitsAnswer,
                                claudeJustReplied: secondsSinceClaude.map { $0 < Self.secondsClaudeIsMeant } ?? false,
+                               claudeChangedFiles: undo?.alone ?? false, filesCanBeUndone: undo?.that ?? false,
                                undoKeyIsForSomethingElse: instant.notes.things.last.map { !$0.isForUndoKey && Date().timeIntervalSince($0.date) < Self.secondsClaudeIsMeant } ?? false,
                                hasAttachments: hasAttachments, hasTimers: instantTimers != nil, chatIsOpen: panel?.isVisible == true)
     }
@@ -52,6 +69,8 @@ extension AppState {
     func instantRequest(in text: String, mode requestMode: AssistMode, hasAttachments: Bool, spoken: Bool) -> InstantRequest? {
         guard doesSimpleThingsInstantly else { return nil }
         guard let request = InstantParser.parse(text, knowing: instantContext(spoken: spoken)),
+              // “Search for cats in the background”: Claude does that, where the user asked for it.
+              request.commands.allSatisfy(\.leavesScreenAlone) || !BackgroundWish.isAsked(text),
               InstantRules.allows(request, in: instantSituation(mode: requestMode, hasAttachments: hasAttachments)),
               instant.canDo(request.commands) else { return nil }
         return request
@@ -75,8 +94,19 @@ extension AppState {
         guard voiceState != .off, !text.isEmpty,
               let request = instantRequest(in: text, mode: modeForWhatIsSaid, hasAttachments: hasAttachments(true), spoken: true),
               !request.leavesOutWhat else { return nil }
-        let words = text.split(whereSeparator: \.isWhitespace).count
-        return CommandQuiet(seconds: InstantQuiet.seconds(for: request, words: words), goesAtOnce: InstantQuiet.goesAtOnce(request, words: words))
+        return InstantQuiet.quiet(for: request, words: text.split(whereSeparator: \.isWhitespace).count)
+    }
+
+    /// What was said so far is no whole command, but may be the beginning of one that goes at once, such as “volume”.
+    func mayBecomeCommand() -> Bool {
+        // While Claude works, hardly anything is done here, and in other modes nothing that goes at once.
+        guard voiceState != .off, phase == .idle, doesSimpleThingsInstantly, modeForWhatIsSaid.mayOperate, !hasAttachments(true) else { return false }
+        let text = draft.trimmed
+        // Asked again and again while the quiet lasts, and it takes a while to tell.
+        if let known = knownBeginning, known.text == text { return known.isOne }
+        let isOne = InstantBeginnings.isOne(text, knowing: instantContext(spoken: true))
+        knownBeginning = (text, isOne)
+        return isOne
     }
 
     // MARK: Doing it
@@ -91,6 +121,8 @@ extension AppState {
                                            spoken: spoken) else { return false }
         // Only what kinds of things: never the words, nor which app or page.
         Log.write("Done instantly: \(request.commands.map(\.kind.rawValue).joined(separator: ", "))")
+        // As with any other request. During Claude's turn, it is only something beside it.
+        if phase == .idle { teaching.beginsAfterTurn = false }
         cancelVoice()
         setHint(nil)
 
@@ -169,8 +201,10 @@ extension AppState {
     }
 
     func tellInPill(_ text: String, isAnswer: Bool, hasFailed: Bool) {
-        instant.pill.show(text, seconds: InstantWording.pillSeconds(text, isAnswer: isAnswer || hasFailed), hasFailed: hasFailed, accent: accent,
-                          scale: chatSize.scale)
+        let seconds = InstantWording.pillSeconds(text, isAnswer: isAnswer || hasFailed)
+        // The one that says where Claude works in the background is in the same place.
+        backgroundPill.giveWay(for: seconds + InstantPillView.fadeDuration)
+        instant.pill.show(text, seconds: seconds, hasFailed: hasFailed, accent: accent, scale: chatSize.scale)
     }
 
     /// The button beside something that didn't work: Claude gets the request, as it was made.

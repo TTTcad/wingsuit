@@ -84,6 +84,11 @@ extension SelfTest {
         check("with the dot and the microphone in the menu bar", DemoStory.Chat.listeningOn.isListening && !DemoStory.Chat.done.isListening)
         let listed = chats.compactMap { chat -> [TranscriptItem.Kind]? in if case .working(let steps, _) = chat { return steps } else { return nil } }
         check("and the chat goes on listing what Claude did", listed.last == DemoStory.steps && DemoStory.steps.count == 3)
+        // Where a picture of the screen goes along with a request, Claude has no need to look first.
+        for (request, steps) in [(DemoStory.request, DemoStory.steps), (Pictures.invitation, Pictures.answering), (Pictures.game, Pictures.playing)] {
+            check("“\(request)”: Claude looks at the screen first only if no picture of it goes along",
+                  (steps.first == Pictures.step(.screenshot)) == !FirstLook.isWorthIt(request, mode: .act))
+        }
         check("what the page shows is on from the start: the label beside Claude's cursor, simple things done at once, and looking things up",
               app.showsWhatClaudeDoes && app.doesSimpleThingsInstantly && app.looksThingsUp)
     }
@@ -91,15 +96,18 @@ extension SelfTest {
     /// Who can't see the pictures reads what they show. That is the same as in them.
     private func testWhatThePageSaysOfThem() {
         guard let page = FileManager.default.contents(atPath: "README.md").map({ String(decoding: $0, as: UTF8.self) }), page.contains("Wingsuit") else { return }
-        let news = Pictures.news
+        let news = Pictures.news, taught = Pictures.taught
         let said: [(picture: String, words: [String])] = [
             ("hero-light", [Pictures.invitation, Pictures.reply, Pictures.words(.typeText, Pictures.typing)]),
             ("demo", [DemoStory.request, DemoStory.answer]),
             ("instant", [Pictures.saidInstantly(Pictures.simpleRequest, .darkMode(true)) ?? "nothing"]),
+            ("beside", [BackgroundWording.working(in: Pictures.listsApp)]),
+            ("folders", [Pictures.tidyRequest, Pictures.tidiedLine, "Undo"]),
             ("talk", [Pictures.words(.click, Pictures.inviting), Pictures.correction]),
             ("tell", [Pictures.watchRequest, news.told.line, news.told.detail, news.oven.name, WaitWording.status(news.oven, now: news.now)]),
             ("cursor", [Pictures.words(.click, Pictures.ticking)]),
             ("asks", [Pictures.question, Pictures.shortcut.spokenName, "say yes or no"]),
+            ("teach", [TeachWording.watching, TeachWording.steps(taught.steps.count), taught.steps.last.map(TeachWording.line) ?? "nothing", TeachWording.cancel, TeachWording.done]),
             ("fullscreen", [Pictures.words(.drag, Pictures.moving), Pictures.game]),
         ]
         for (picture, words) in said {

@@ -227,7 +227,7 @@ struct PanelRootView: View {
                 if app.items.isEmpty {
                     WelcomeView(app: app)
                 } else {
-                    TranscriptView(items: app.items)
+                    TranscriptView(items: app.items, leavesRoom: app.approval?.files != nil)
                 }
                 FooterView(app: app)
             }
@@ -254,6 +254,11 @@ struct PanelRootView: View {
         .environment(\.chatScale, app.chatSize.scale)
         .environment(\.openMemorySettings, { [weak app] in app?.openMemorySettings() })
         .environment(\.askClaudeInstead, app.isBusy ? nil : { [weak app] rowID in app?.askClaudeInstead(rowID) })
+        .environment(\.fileRowActions, FileRowActions(
+            isBusy: app.isBusy,
+            undo: { [weak app] in app?.undoFileChange($0) },
+            chooseFolder: { [weak app] in app?.chooseFolder(forRow: $0) }
+        ))
         .environment(\.userMessageActions, UserMessageActions(
             canSave: !app.isBusy,
             isSavable: { [app] rowID in app.history.canSave(row: rowID) },
@@ -352,7 +357,7 @@ struct Suggestion: Identifiable {
     let mode: AssistMode?
 
     static let all: [Suggestion] = [
-        Suggestion(text: "What's on my screen?", symbol: "eye", mode: nil),
+        Suggestion(text: "What’s on my screen?", symbol: "eye", mode: nil),
         Suggestion(text: "Open my Downloads folder", symbol: "cursorarrow.click.2", mode: .act),
         Suggestion(text: "Show me how to turn on Dark Mode", symbol: "scope", mode: .guide),
         Suggestion(text: "Find a banana bread recipe", symbol: "cursorarrow.click.2", mode: .act),
@@ -382,6 +387,7 @@ struct WelcomeView: View {
                             app.send(suggestion.text, mode: app.chatMode)
                         }
                     }
+                    TeachChip { app.startTeaching() }
                 }
             }
         }
@@ -425,13 +431,15 @@ struct SuggestionChip: View {
 
 struct TranscriptView: View {
     let items: [TranscriptItem]
+    /// The question below has a list to open: both together must fit on a small display, at the Large chat size too.
+    var leavesRoom = false
     @Environment(\.chatScale) private var scale
     @LocalState private var contentHeight: CGFloat = 40
 
     /// At the Standard chat size.
     static let maximumHeight: CGFloat = 290
     private static let bottomID = "bottom"
-    private var maximumHeight: CGFloat { Self.maximumHeight * scale }
+    private var maximumHeight: CGFloat { (leavesRoom ? 200 : Self.maximumHeight) * scale }
 
     /// When there is more conversation than fits, rows fade out under the
     /// header instead of being cut off sharply.
@@ -559,11 +567,11 @@ struct TranscriptRow: View {
                         .foregroundStyle(Palette.success.opacity(0.85))
                         .accessibilityLabel("Done")
                 case .failed:
-                    Text("didn't work")
+                    Text("didn’t work")
                         .chatFont(11.5)
                         .foregroundStyle(Palette.warning.opacity(0.9))
                         .fixedSize()
-                        .help("This step didn't work, so Claude looks for another way.")
+                        .help("This step didn’t work, so Claude looks for another way.")
                 case .stopped:
                     Text("stopped")
                         .chatFont(11.5)
@@ -631,14 +639,20 @@ struct TranscriptRow: View {
 
         case .instant(let row):
             InstantLineView(row: row, rowID: item.id)
+
+        case .fileChange(let change):
+            FileChangeRow(change: change)
+
+        case .chooseFolder(let wish):
+            ChooseFolderRow(rowID: item.id, chosen: wish.chosen)
         }
     }
 
     private static func approvalText(_ action: String, _ answer: ApprovalAnswer) -> String {
         switch answer {
         case .allowed: return "You allowed: \(action)"
-        case .denied: return "You didn't allow: \(action)"
-        case .noAnswer: return "No answer for \(AppState.minutesToAnswerApproval) minutes, so Claude didn't: \(action)"
+        case .denied: return "You didn’t allow: \(action)"
+        case .noAnswer: return "No answer for \(AppState.minutesToAnswerApproval) minutes, so Claude didn’t: \(action)"
         case .cancelled: return action
         }
     }
@@ -653,7 +667,8 @@ struct FooterView: View {
     var body: some View {
         VStack(spacing: 10 * scale) {
             if let approval = app.approval {
-                ApprovalCard(request: approval, canBeAllowed: app.approvalCanBeAllowed, spokenAnswer: app.spokenAnswer) {
+                ApprovalCard(request: approval, canBeAllowed: app.approvalCanBeAllowed, spokenAnswer: app.spokenAnswer,
+                             escapeStops: app.escapeStopsClaude) {
                     app.answerApproval($0)
                 }
             } else if app.isBusy {
@@ -731,11 +746,11 @@ struct FooterView: View {
             }
             .frame(maxWidth: .infinity)
         } else if app.offersNextStep {
-            Text(app.isCheckingStep ? "Checking whether you've done this step…"
+            Text(app.isCheckingStep ? "Checking whether you’ve done this step…"
                  : app.isWatchingStep ? "Do the step and Wingsuit moves on by itself, or press Next Step."
                  : app.hasHighlights && app.clickFinishesStep
-                 ? "Click the circled spot and Claude shows the next step, or press Next Step when you've done it."
-                 : "Press Next Step when you've done it.")
+                 ? "Click the circled spot and Claude shows the next step, or press Next Step when you’ve done it."
+                 : "Press Next Step when you’ve done it.")
                 .modifier(Footnote())
         } else if app.items.isEmpty {
             HStack(spacing: 5 * scale) {
@@ -775,7 +790,7 @@ struct ModeSwitch: View {
             segment(.guide, symbol: "scope",
                     help: "Claude circles where to click, and you do it yourself.")
             segment(.answer, symbol: "text.bubble",
-                    help: "Claude looks at your screen\(looksThingsUp ? " or searches the web" : "") if it needs to, and answers in words. It doesn't click or circle anything.")
+                    help: "Claude looks at your screen\(looksThingsUp ? " or searches the web" : "") if it needs to, and answers in words. It doesn’t click or circle anything.")
         }
         .padding(2.5 * scale)
         .background(Capsule().fill(Color.white.opacity(0.07)))
@@ -916,11 +931,20 @@ struct WorkingBar: View {
     var body: some View {
         HStack(spacing: 11 * scale) {
             ActivityDots()
-            Text(app.workingLine)
-                .chatFont(13.5)
-                .foregroundStyle(Ink.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(app.workingLine)
+                    .chatFont(13.5)
+                    .foregroundStyle(Ink.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let place = app.backgroundPlace {
+                    Text(place)
+                        .chatFont(11)
+                        .foregroundStyle(Ink.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
             Spacer(minLength: 8 * scale)
             Button {
                 app.stop()
@@ -928,7 +952,8 @@ struct WorkingBar: View {
                 HStack(spacing: 6 * scale) {
                     Image(systemName: "stop.fill").chatFont(9)
                     Text("Stop")
-                    KeyCap(text: "esc")
+                    // While the user goes on in another app, Esc is meant for that app.
+                    if app.escapeStopsClaude { KeyCap(text: "esc") }
                 }
             }
             .buttonStyle(PillButtonStyle())
@@ -947,6 +972,8 @@ struct ApprovalCard: View {
     let request: ApprovalRequest
     let canBeAllowed: Bool
     var spokenAnswer: SpokenAnswer?
+    /// Esc stops Claude from anywhere, unless the user goes on in another app meanwhile.
+    var escapeStops = true
     let answer: (Bool) -> Void
     @Environment(\.chatScale) private var scale
 
@@ -965,6 +992,10 @@ struct ApprovalCard: View {
                         .chatFont(14, weight: .medium)
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let files = request.files {
+                        // Its own for every question: the next one starts closed again.
+                        FilePreviewList(files: files).id(request.id)
+                    }
                     if let spokenAnswer {
                         SpokenAnswerLine(answer: spokenAnswer)
                             .padding(.top, 3 * scale)
@@ -973,15 +1004,17 @@ struct ApprovalCard: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 8 * scale) {
-                HStack(spacing: 5 * scale) {
-                    KeyCap(text: "esc")
-                    Text("stops everything")
-                        .chatFont(11.5)
-                        .foregroundStyle(Ink.tertiary)
+                if escapeStops {
+                    HStack(spacing: 5 * scale) {
+                        KeyCap(text: "esc")
+                        Text("stops everything")
+                            .chatFont(11.5)
+                            .foregroundStyle(Ink.tertiary)
+                    }
+                    .padding(.leading, 26 * scale)
                 }
-                .padding(.leading, 26 * scale)
                 Spacer(minLength: 0)
-                Button("Don't Allow") { answer(false) }
+                Button("Don’t Allow") { answer(false) }
                     .buttonStyle(PillButtonStyle())
                 Button("Allow") { answer(true) }
                     .buttonStyle(PillButtonStyle(kind: .primary))
@@ -1018,9 +1051,9 @@ struct SetupChecklistView: View {
     private var nextStep: Step? { missingSteps.first { $0 != .claudeCode || !setup.isUpdatingCLI } }
 
     private var heading: (title: String, detail: String) {
-        if setup.isReady { return ("You're all set", "Everything Wingsuit needs is turned on.") }
+        if setup.isReady { return ("You’re all set", "Everything Wingsuit needs is turned on.") }
         if missingSteps.count == 1 { return ("One more step", "Then Claude can start helping.") }
-        return ("Let's get you set up", "A few quick steps, and you only do them once.")
+        return ("Let’s get you set up", "A few quick steps, and you only do them once.")
     }
 
     var body: some View {
@@ -1078,7 +1111,7 @@ struct SetupChecklistView: View {
                      detail: "Looking for Claude Code on this Mac…")
         } else if !setup.hasCLI {
             SetupRow(number: 1, state: .needed, title: "Install Claude Code",
-                     detail: "Wingsuit talks to Claude through Claude Code, Anthropic's own program, which comes with paid Claude plans. Install it, then come back here.",
+                     detail: "Wingsuit talks to Claude through Claude Code, Anthropic’s own program, which comes with paid Claude plans. Install it, then come back here.",
                      buttonTitle: "Get Claude Code", isNext: nextStep == .claudeCode,
                      action: { SetupChecker.openClaudeCodeDownloadPage() })
         } else if setup.needsUpdate, setup.isUpdatingCLI {
@@ -1120,10 +1153,10 @@ struct SetupChecklistView: View {
                      detail: isWaitingForTerminal
                          ? "Finish signing in in your browser. This step ticks itself off."
                          : setup.accountLacksPlan
-                         ? "Claude didn't accept this account. Wingsuit needs one with a paid Claude plan, such as Pro or Max. Sign in with that account, or press Try Again once you have a plan."
+                         ? "Claude didn’t accept this account. Wingsuit needs one with a paid Claude plan, such as Pro or Max. Sign in with that account, or press Try Again once you have a plan."
                          : setup.signInKeepsFailing
-                         ? "Signing in again didn't help. Wait a few minutes, then press Try Again. If this keeps happening, Wingsuit may need an update to work with this version of Claude Code."
-                         : "Claude didn't accept your sign-in. It may have expired. A Terminal window opens and sends you to your browser to sign in.",
+                         ? "Signing in again didn’t help. Wait a few minutes, then press Try Again. If this keeps happening, Wingsuit may need an update to work with this version of Claude Code."
+                         : "Claude didn’t accept your sign-in. It may have expired. A Terminal window opens and sends you to your browser to sign in.",
                      buttonTitle: "Sign In", isNext: nextStep == .signIn,
                      secondButtonTitle: "Try Again", secondAction: { setup.trySignInAgain() },
                      action: { setup.signInWithTerminal() })
@@ -1132,7 +1165,7 @@ struct SetupChecklistView: View {
                      detail: "Wingsuit uses your own Claude plan.")
         } else if setup.signedIn == nil {
             SetupRow(number: 2, state: .optional, title: "Sign in to Claude",
-                     detail: "Wingsuit couldn't check whether you're signed in. If Claude doesn't answer, sign in here.",
+                     detail: "Wingsuit couldn’t check whether you’re signed in. If Claude doesn’t answer, sign in here.",
                      buttonTitle: "Sign In", isNext: false,
                      action: { setup.signInWithTerminal() })
         } else {
@@ -1149,7 +1182,7 @@ struct SetupChecklistView: View {
     private var screenRow: some View {
         if setup.canSeeScreen {
             SetupRow(number: 3, state: .done, title: "Claude can see your screen",
-                     detail: "Only while it’s helping you, or watching for something you asked about.")
+                     detail: "Only while it’s helping you, watching for something you asked about, or learning a task you show it.")
         } else if setup.askedForScreen {
             SetupRow(number: 3, state: .needed, title: "Let Claude see your screen",
                      detail: "In System Settings, turn on Wingsuit under \(SetupChecker.screenRecordingSettingName). Then restart Wingsuit so it takes effect.",
@@ -1158,7 +1191,7 @@ struct SetupChecklistView: View {
                      action: { setup.requestScreenAccess() })
         } else {
             SetupRow(number: 3, state: .needed, title: "Let Claude see your screen",
-                     detail: "So Claude can look at what you’re working on. It looks only while it’s helping you, or watching for something you asked about.",
+                     detail: "So Claude can look at what you’re working on. It looks only while it’s helping you, watching for something you asked about, or learning a task you show it.",
                      buttonTitle: "Allow…", isNext: nextStep == .screen,
                      action: { setup.requestScreenAccess() })
         }
@@ -1168,7 +1201,7 @@ struct SetupChecklistView: View {
     private var controlRow: some View {
         if setup.canControl {
             SetupRow(number: 4, state: .done, title: "Claude can click and type",
-                     detail: "Press Esc at any time to stop it.")
+                     detail: "Press Esc to stop it, or choose Stop Claude from the menu bar icon.")
         } else if setup.askedForControl {
             SetupRow(number: 4, state: .needed, title: "Let Claude click and type",
                      detail: "In System Settings, turn on Wingsuit under Accessibility.",
@@ -1176,7 +1209,7 @@ struct SetupChecklistView: View {
                      action: { setup.requestControlAccess() })
         } else {
             SetupRow(number: 4, state: .needed, title: "Let Claude click and type",
-                     detail: "So Claude can use the mouse and keyboard for you. You can stop it at any time with Esc.",
+                     detail: "So Claude can use the mouse and keyboard for you. You can stop it at any time, with Esc or from the menu bar icon.",
                      buttonTitle: "Allow…", isNext: nextStep == .control,
                      action: { setup.requestControlAccess() })
         }
@@ -1215,8 +1248,8 @@ struct SetupChecklistView: View {
                     .chatFont(12.5, weight: .semibold)
                     .foregroundStyle(Ink.primary)
                 Text(setup.terminalTask == .update
-                     ? "Follow along in the Terminal window. This goes away when it's finished."
-                     : "Your Claude Code doesn't update by itself. Switching to the kind that does takes about a minute.")
+                     ? "Follow along in the Terminal window. This goes away when it’s finished."
+                     : "Your Claude Code doesn’t update by itself. Switching to the kind that does takes about a minute.")
                     .chatFont(11.5)
                     .foregroundStyle(Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)

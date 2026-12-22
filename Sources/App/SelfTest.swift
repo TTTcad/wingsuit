@@ -58,7 +58,7 @@ final class SelfTest {
         // Before anything else touches them.
         AppPaths.testRoot = root
         SafeMode.isOn = !options.contains("--with-permissions")
-        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes", "talk", "instant", "quickend", "seams"]) }
+        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes", "talk", "instant", "quickend", "seams", "together14", "teach"]) }
     }
 
     var usesPermissions: Bool { !SafeMode.isOn }
@@ -80,6 +80,7 @@ final class SelfTest {
         await runGroup("lookup") { await self.testLookup() }
         await runGroup("cursor") { await self.testCursor() }
         await runGroup("fullscreen") { await self.testFullScreen() }
+        await runGroup("background") { await self.testBackground() }
         await runGroup("page") { await self.testPage() }
         await runGroup("bridge") { await self.testBridge() }
         await runGroup("claude") { await self.testClaudeReadiness() }
@@ -98,10 +99,12 @@ final class SelfTest {
         await runGroup("instant") { await self.testInstantCommands() }
         await runGroup("quickend") { await self.testQuickEnd() }
         await runGroup("seams") { await self.testSeams() }
+        await runGroup("together14") { await self.testTogether14() }
         await runGroup("chat") { await self.testChat() }
         await runGroup("attachments") { await self.testAttachments() }
         await runGroup("chatfixes") { await self.testChatFixes() }
         await runGroup("models") { await self.testModels() }
+        await runGroup("teach") { await self.testTeaching() }
         await runGroup("menus") { await self.testMenus() }
         await runGroup("failures") { await self.testFailures() }
         await runGroup("account") { await self.testAccountChanges() }
@@ -111,6 +114,7 @@ final class SelfTest {
         await runGroup("ux") { await self.testUX() }
         await runGroup("history") { await self.testHistory() }
         await runGroup("requests") { await self.testRequests() }
+        await runGroup("folders") { await self.testFolders() }
         await runGroup("waiting") { await self.testWaiting() }
         await runGroup("together") { await self.testTogether() }
         await runGroup("endurance") { await self.testEndurance() }
@@ -234,7 +238,8 @@ final class SelfTest {
         check("a copy that tests itself is not taken for the app: a new version would wait for it to go, and give up",
               !AppDelegate.isTheAppItself(getpid()) && AppDelegate.isTheAppItself(getppid())
                   && !AppDelegate.otherInstances().contains { ProcessArguments.of($0.processIdentifier)?.contains("--self-test") == true })
-        for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSAppleEventsUsageDescription"] {
+        for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSAppleEventsUsageDescription",
+                    "NSDownloadsFolderUsageDescription", "NSDesktopFolderUsageDescription", "NSDocumentsFolderUsageDescription"] {
             check("macOS is told why: \(key)", !((plist[key] as? String) ?? "").isEmpty)
         }
         check("the icon is in the bundle", Bundle.main.url(forResource: "AppIcon", withExtension: "icns") != nil)

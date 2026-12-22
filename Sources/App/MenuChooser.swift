@@ -208,7 +208,8 @@ enum LiveMenus {
 
     /// Everything about an item is asked for at once: a long menu would take long one question at a time.
     private static let asked = [kAXTitleAttribute, kAXEnabledAttribute, kAXMenuItemMarkCharAttribute, kAXMenuItemCmdCharAttribute,
-                                kAXMenuItemCmdModifiersAttribute, kAXChildrenAttribute, kAXMenuItemCmdVirtualKeyAttribute] as CFArray
+                                kAXMenuItemCmdModifiersAttribute, kAXChildrenAttribute, kAXMenuItemCmdVirtualKeyAttribute,
+                                kAXIdentifierAttribute] as CFArray
 
     private static func level(of menu: AXUIElement, _ limit: MenuLimit) -> MenuLevel? {
         guard let items = children(of: menu) else { return nil }
@@ -230,7 +231,8 @@ enum LiveMenus {
             level.entries.append(MenuEntry(title: title,
                                            isEnabled: (values[1] as? NSNumber)?.boolValue ?? true,
                                            isChecked: !((values[2] as? String) ?? "").isEmpty,
-                                           hasSubmenu: !((values[5] as? [Any]) ?? []).isEmpty, key: key,
+                                           hasSubmenu: !((values[5] as? [Any]) ?? []).isEmpty, key: key, modifiers: modifiers,
+                                           keyCode: (values[6] as? NSNumber).flatMap { UInt16(exactly: $0.intValue) }, action: values[7] as? String,
                                            isAlternate: !title.isEmpty && MenuEntry.isAlternate(key: key, modifiers: modifiers, after: above)))
             above = (key, modifiers)
         }
@@ -283,17 +285,22 @@ enum MenuChooser {
     /// How often an item is looked for again whose menu changed just as it was to be chosen.
     static let tries = 4
 
-    private enum Look {
+    enum Look {
         case level(MenuLevel)
         case nothing, tooSlow, stopped
     }
 
     /// Looks for the item without choosing it.
-    /// - Parameter inStillMenu: only in a menu that looks the same twice in a row, also if the item is there at once.
+    /// - Parameters:
+    ///   - inStillMenu: only in a menu that looks the same twice in a row, also if the item is there at once.
+    ///   - refusal: why something on the way to the item isn't to be chosen all the same, if it isn't: asked about each entry,
+    ///     with the menu it is in or is, counted from the Apple menu, and how many there are.
     static func find(_ path: MenuPath, in app: MenuApp, _ menus: MenuSource, inStillMenu: Bool = false,
+                     refusal: (_ entry: MenuEntry, _ menu: Int, _ menus: Int) -> String? = { _, _, _ in nil },
                      stopped: @escaping () -> Bool) async -> Search {
         let end = ProcessInfo.processInfo.systemUptime + longestSearch
         var way: [Step] = []
+        var menusInBar = 0
         for (depth, wanted) in path.titles.enumerated() {
             let parent = way.last?.node
             // The menu bar begins with the Apple menu, then the one named after the app.
@@ -350,6 +357,8 @@ enum MenuChooser {
             let entry = level.entries[found]
             way.append(Step(node: level.nodes[found], entry: entry, index: found, count: level.count))
             let titles = way.map(\.entry.title)
+            if depth == 0 { menusInBar = level.entries.count }
+            if let refusal = refusal(entry, way[0].index, menusInBar) { return .problem(refusal) }
             guard entry.isEnabled else { return .problem(MenuTitles.dimmed(titles)) }
             guard isStill || staysInPlace else { return .problem(MenuTitles.keepsChanging(titles)) }
 
@@ -387,7 +396,7 @@ enum MenuChooser {
     }
 
     /// One look at the menu bar, or at the menu under a title or an item. Ends as soon as `stopped` says so.
-    private static func look(under node: MenuNode?, _ menus: MenuSource, until end: Double, _ stopped: @escaping () -> Bool) async -> Look {
+    static func look(under node: MenuNode?, _ menus: MenuSource, until end: Double, _ stopped: @escaping () -> Bool) async -> Look {
         let limit = MenuLimit(seconds: min(longestLook, end - ProcessInfo.processInfo.systemUptime))
         let watch = Task { @MainActor in
             while !Task.isCancelled, !limit.isOver {

@@ -99,6 +99,7 @@ extension AppState {
         if !WakePhrase.canBeHeard(inLanguage: voiceLanguage.identifier) { return .problem(.notInLanguage(voiceLanguage)) }
         if !wakeListener.canRecognizeOnDevice(voiceLanguage) { return .problem(.noOnDeviceRecognition(voiceLanguage)) }
         if presence.absenceNow != nil { return .paused(.away) }
+        if teaching.isInUse { return .paused(.teaching) }
         // One microphone at a time: listening begun another way has it.
         if voiceState != .off, voiceSource != .wakeWord { return .paused(.talking) }
         if !setup.isReady { return .paused(.setup) }

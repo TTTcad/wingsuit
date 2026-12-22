@@ -30,12 +30,24 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Wingsuit asks System Events to switch Dark Mode on or off when you ask for it, if macOS doesn’t let it do that by itself.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Claude can then work with the files on your desktop, as you chose in Wingsuit’s Settings.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Claude can then work with the files in the folder you chose in Wingsuit’s Settings.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Claude can then work with the files in the folder you chose in Wingsuit’s Settings.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Claude can then work with the files in the folder you chose in Wingsuit’s Settings.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Wingsuit listens when you talk to it: when you press its shortcut or click the microphone, for a few seconds after it answers something you said, and for “Hey Wingsuit” if you turn that on. What you say becomes a request for Claude.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Claude can then work with the files in the folder you chose in Wingsuit’s Settings.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Claude can then work with the files in the folder you chose in Wingsuit’s Settings.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Wingsuit turns what you say into a written request for Claude.</string>
 	<key>NSSupportsAutomaticTermination</key>

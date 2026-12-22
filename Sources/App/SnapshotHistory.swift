@@ -164,17 +164,24 @@ extension Snapshots {
                                                          mode: .act)),
             ("31b-edit-saved-request-dialog", SavedRequestDraft(purpose: .edit, name: "Morning news",
                                                                 text: "Open my three favorite news sites in Safari", mode: .act)),
+            ("31c-add-saved-request-dialog", SavedRequestDraft(purpose: .add, name: "", text: "", mode: .act)),
+            ("31d-edit-taught-request-dialog", SavedRequestDraft(purpose: .edit, name: "Weekly report", text: taughtRequest, mode: .act)),
+            ("31e-edit-long-request-dialog", SavedRequestDraft(purpose: .edit, name: "Weekly report and what comes after it",
+                                                               text: taughtRequest + "\n" + (6...16).map { "\($0). Then do the next thing, and look whether it worked." }.joined(separator: "\n"),
+                                                               mode: .act)),
         ]
         var alerts = shots.map { name, draft in (name, HistoryDialogs.makeSavedRequestAlert(draft).0) }
         // Turning history off: both buttons turn it off, as the title says.
         alerts.append(("31h-turn-off-history-dialog", HistoryDialogs.makeTurnOffHistoryAlert(8)))
+        alerts.append(("31f-edit-taught-request-dialog-dark", HistoryDialogs.makeSavedRequestAlert(shots[3].1).0))
         for (name, alert) in alerts {
-            alert.window.appearance = NSAppearance(named: .aqua)
+            let look = name.hasSuffix("dark") ? NSAppearance.Name.darkAqua : .aqua
+            alert.window.appearance = NSAppearance(named: look)
             alert.layout()
             alert.window.alphaValue = 0
             alert.window.orderFrontRegardless()
             settle(0.4)
-            write(compose(view: alert.window.contentView, cornerRadius: 0, margin: 0, backdrop: .window(.aqua)),
+            write(compose(view: alert.window.contentView, cornerRadius: 0, margin: 0, backdrop: .window(look)),
                   to: folder.appendingPathComponent("\(name).png"))
             alert.window.orderOut(nil)
         }

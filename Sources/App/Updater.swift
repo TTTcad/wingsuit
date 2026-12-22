@@ -677,13 +677,13 @@ final class Updater: ObservableObject {
         case .unreadable: return "unreadable answer"
         case .notAVersion: return "latest release not named for a version"
         case .nothingToDownload(let version): return "\(version) has no file to download"
-        case .downloadFailed(let version): return "\(version) couldn't be downloaded"
+        case .downloadFailed(let version): return "\(version) couldn’t be downloaded"
         case .damaged(let version): return "\(version) was damaged or incomplete"
-        case .wrongSignature(let version): return "\(version) isn't signed with the same identity"
+        case .wrongSignature(let version): return "\(version) isn’t signed with the same identity"
         case .needsSigningIdentity(let version): return "\(version) is out, but this build is signed for this Mac only"
-        case .cannotReplace(let version): return "\(version) is out, but Wingsuit's folder can't be changed"
-        case .applicationsFolderLocked(let version): return "\(version) is out, but this account can't change the Applications folder"
-        case .installFailed(let version): return "\(version) didn't install"
+        case .cannotReplace(let version): return "\(version) is out, but Wingsuit’s folder can’t be changed"
+        case .applicationsFolderLocked(let version): return "\(version) is out, but this account can’t change the Applications folder"
+        case .installFailed(let version): return "\(version) didn’t install"
         case .notSetUp: return "no repository in Info.plist"
         }
     }

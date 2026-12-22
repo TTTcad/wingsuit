@@ -131,8 +131,12 @@ extension SelfTest {
     /// The part of the model menu about the model, above how carefully Claude thinks.
     private func modelMenu(_ state: AppState) -> [NSMenuItem] {
         let menu = NSMenu()
-        MenuController(app: state).fillModelMenu(menu)
-        return Array(menu.items.prefix { !$0.isSeparatorItem })
+        let menus = MenuController(app: state)
+        // It stays until the menu is filled: an optimised build would let it go as soon as it can.
+        return withExtendedLifetime(menus) {
+            menus.fillModelMenu(menu)
+            return Array(menu.items.prefix { !$0.isSeparatorItem })
+        }
     }
 
     /// The models' names, without what they are good for.

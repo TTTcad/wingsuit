@@ -20,6 +20,7 @@ func runFullscreenTests() {
     testWhatClaudeHearsAboutMenus()
     testAppsInFullScreen()
     testEdgesOfTheScreen()
+    testPointerAfterwards()
     testSlidesBetweenSpaces()
     testEmptyPictures()
     testWhatClaudeIsOffered()
@@ -609,6 +610,28 @@ private func testAppsInFullScreen() {
     expectEqual(level([window(500, display, layer: 2_147_483_628)]), 999, "never above Wingsuit's circles")
     expectEqual(level([window(700, display, layer: 500)]), 3, "only for the app in front")
     expectEqual(level([window(500, CGRect(x: 0, y: 0, width: 1440, height: 30), layer: 25)]), 3, "and only for a window that fills the display")
+}
+
+private func testPointerAfterwards() {
+    section("The pointer, once it has been given back")
+    /// What is done with each look, for as long as it goes on. `shows`: whether it shows at each of them; after the last, as then.
+    func steps(_ shows: Bool...) -> [PointerAfterwards.Step] {
+        var afterwards = PointerAfterwards(), steps: [PointerAfterwards.Step] = []
+        for look in 0..<50 {
+            let step = afterwards.next(shows: look < shows.count ? shows[look] : shows.last ?? false)
+            steps.append(step)
+            guard case .look = step else { break }
+        }
+        return steps
+    }
+    func seconds(_ steps: [PointerAfterwards.Step]) -> Double { steps.reduce(0) { if case .look(let after) = $1 { return $0 + after } else { return $0 } } }
+    expectEqual(steps(true), [.connect], "it shows: the mouse moves it")
+    expectEqual(steps(false, false, true).last, .connect, "also if macOS takes a moment to say so")
+    let hidden = steps(false)
+    expectEqual(hidden.last, .hideUntilMoved, "hidden because somebody has typed: the next move of the mouse is to bring it back")
+    expectEqual(hidden.filter { $0 == .hideUntilMoved }.count, 1, "that is said once")
+    expect(seconds(hidden) > 0.03 && seconds(hidden) < 0.1, "not before macOS has had time to tell, and before a hand gets to the mouse: \(seconds(hidden)) s")
+    expect(!steps(false, true).contains(.hideUntilMoved) && !steps(true).contains(.hideUntilMoved), "never when it shows")
 }
 
 private func testEdgesOfTheScreen() {

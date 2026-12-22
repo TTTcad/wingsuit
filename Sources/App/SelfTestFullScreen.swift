@@ -1290,7 +1290,11 @@ extension SelfTest {
         func times() -> Int { connected.withValue { $0 } }
         let formerly = MouseCapture.override
         defer { MouseCapture.override = formerly }
-        MouseCapture.override = MouseCapture.Calls(shows: { late.withValue { $0 -= 1; return $0 < 0 } && shows.withValue { $0 } }, connect: { connected.withValue { $0 += 1 } })
+        /// How often macOS was told to keep it hidden only until the mouse moves.
+        let hiddenUntilMoved = Locked(0)
+        func hides() -> Int { hiddenUntilMoved.withValue { $0 } }
+        MouseCapture.override = MouseCapture.Calls(shows: { late.withValue { $0 -= 1; return $0 < 0 } && shows.withValue { $0 } }, connect: { connected.withValue { $0 += 1 } },
+                                                   hideUntilMoved: { hiddenUntilMoved.withValue { $0 += 1 } })
         MouseCapture.reconnect()
         check("once the pointer shows again, the mouse moves it", times() == 1 && !MouseCapture.appHidesPointer)
 
@@ -1300,11 +1304,14 @@ extension SelfTest {
         let isLate = times() == 1
         let isTold = await waitUntil(1) { times() == 2 }
         check("also if macOS takes a moment to say so", isLate && isTold && !MouseCapture.appHidesPointer, otherwise: "\(times())")
+        await snooze(0.1)
+        check("a pointer that shows is never hidden for that", hides() == 0, otherwise: "\(hides()) times")
 
         shows.withValue { $0 = false }    // hidden since the click that has just been made
         MouseCapture.reconnect()
         let noticed = await waitUntil(1) { MouseCapture.appHidesPointer }
         check("but not in a game that has taken over the mouse with that very click", noticed && times() == 2, otherwise: "\(noticed), \(times())")
+        check("hidden because somebody has typed, it is to show with the next move of the mouse: macOS is told so, once", await waitUntil(1) { hides() == 1 }, otherwise: "\(hides()) times")
         let hasMouse = MouseCapture.appStillHidesPointer
         shows.withValue { $0 = true }
         check("a game that is over since doesn't count", hasMouse && !MouseCapture.appStillHidesPointer)
@@ -1317,6 +1324,7 @@ extension SelfTest {
         MouseCapture.overtake()
         await snooze(0.12)
         check("what Wingsuit hides itself isn't taken for a game", times() == 3 && !MouseCapture.appHidesPointer, otherwise: "\(times())")
+        check("nor is macOS told anything while Claude's next click goes on", hides() == 1, otherwise: "\(hides()) times")
         shows.withValue { $0 = true }
         MouseCapture.reconnect()
     }

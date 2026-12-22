@@ -27,8 +27,12 @@ enum MouseCapture {
         var shows: () -> Bool
         /// Has the mouse move the pointer.
         var connect: () -> Void
+        /// Has the pointer hidden until the mouse moves, as macOS does while somebody types.
+        var hideUntilMoved: () -> Void = {}
     }
-    private static let live = Calls(shows: { isVisible.map { $0() != 0 } ?? true }, connect: { CGAssociateMouseAndMouseCursorPosition(1) })
+    private static let live = Calls(shows: { isVisible.map { $0() != 0 } ?? true }, connect: { CGAssociateMouseAndMouseCursorPosition(1) },
+                                    // From an app in the background, that takes what the pointer's cloak has set just now.
+                                    hideUntilMoved: { DispatchQueue.main.async { NSCursor.setHiddenUntilMouseMoves(true) } })
     /// Used instead of the Mac's own while set, by the self-test.
     static var override: Calls?
     private static var calls: Calls { override ?? live }
@@ -54,8 +58,6 @@ enum MouseCapture {
 
     // MARK: Once Wingsuit lets the pointer show again
 
-    /// macOS takes a few milliseconds to tell that it does. Hidden after all of these, in seconds, it is an app that hides it.
-    private static let looks = [0.002, 0.004, 0.008, 0.016, 0.03]
     private static let queue = DispatchQueue(label: "wingsuit.mouse-capture", qos: .userInteractive)
     /// Goes up whenever things change, so that looks begun before that end there.
     private static let serial = Locked(0)
@@ -64,21 +66,26 @@ enum MouseCapture {
     static func overtake() { serial.withValue { $0 += 1 } }
 
     /// Says that the mouse moves the pointer, as soon as it shows. Never while it stays hidden: whatever hides it then is an
-    /// app, whether since before Claude borrowed the pointer or only since a moment ago. (Hidden because somebody types, it
-    /// shows again as soon as it moves.) For when Wingsuit has just let it show again, or doesn't hide it at all.
+    /// app, whether since before Claude borrowed the pointer or only since a moment ago. Hidden because somebody types, it
+    /// is to show again as soon as the mouse moves: see `PointerAfterwards`. For when Wingsuit has just let it show again, or
+    /// doesn't hide it at all.
     static func reconnect() {
-        connect(calls, after: looks[...], turn: serial.withValue { $0 += 1; return $0 })
+        look(calls, PointerAfterwards(), turn: serial.withValue { $0 += 1; return $0 })
     }
 
-    private static func connect(_ calls: Calls, after waits: ArraySlice<Double>, turn: Int) {
+    private static func look(_ calls: Calls, _ afterwards: PointerAfterwards, turn: Int) {
         guard serial.withValue({ $0 }) == turn else { return }
-        if calls.shows() {
+        var afterwards = afterwards
+        let step = afterwards.next(shows: calls.shows())
+        switch step {
+        case .connect:
             pointerIsHidden.withValue { $0 = false }
             calls.connect()
-        } else if let wait = waits.first {
-            queue.asyncAfter(deadline: .now() + wait) { connect(calls, after: waits.dropFirst(), turn: turn) }
-        } else {
+        case .look(let wait):
+            queue.asyncAfter(deadline: .now() + wait) { [afterwards] in look(calls, afterwards, turn: turn) }
+        case .hideUntilMoved:
             pointerIsHidden.withValue { $0 = true }
+            calls.hideUntilMoved()
         }
     }
 }

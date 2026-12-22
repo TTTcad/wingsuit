@@ -630,7 +630,8 @@ final class TeachWatcher {
     private var lastKeyAt = Date.distantPast
     /// In a list, letters typed after a pause this long find something else, in seconds. Elsewhere, each is a key pressed by itself.
     private static let findingPause = 1.2
-    /// How long an app can take, in seconds, to go on from a field after Return or Tab. What is typed there later is meant for it.
+    /// How long an app can take, in seconds, to go on from a field after Return or Tab. What is typed there later is meant for it, as a
+    /// rule: if a password field turns up next, it isn't.
     private static let leavingTime = 2.0
     private static let keypadEnter: UInt16 = 76
 
@@ -746,7 +747,8 @@ final class TeachWatcher {
             var burst = TypingBurst(composes: senses.composes())
             burst.isPart = hasTypedPart
             if let lastTyping {
-                burst.mayGoOn(from: lastTyping.burst, number: lastTyping.number, wasLeft: lastTyping.leftAt.map { -$0.timeIntervalSinceNow < Self.leavingTime } ?? false)
+                burst.mayGoOn(from: lastTyping.burst, number: lastTyping.number, wasLeft: lastTyping.leftAt != nil,
+                              isRecent: lastTyping.leftAt.map { -$0.timeIntervalSinceNow < Self.leavingTime } ?? false)
             }
             typing = Typing(isKnown: begin(), number: typings, burst: burst, place: frontPlace)
             if typesPassword { isTypingPassword() }
@@ -870,7 +872,7 @@ final class TeachWatcher {
         let field = burst.field
         let place = field?.place ?? front
         guard !burst.isSecret else { return [.secret(in: place)] }
-        let typing = field.flatMap { $0.isText ? TaughtTyping(number: number, field: $0.id) : nil }
+        let typing = field.flatMap { $0.isText ? TaughtTyping(number: number, field: $0.id, mayBePassword: burst.mayBePassword) : nil }
         func events(of presses: [TypingBurst.Press], in place: TaughtPlace) -> [TaughtEvent] {
             presses.map { press in
                 switch press {

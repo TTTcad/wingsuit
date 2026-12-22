@@ -193,21 +193,28 @@ struct TypingBurst: Sendable {
         let due: Int
         /// Whether that is all it says. It isn't known if the field never answered: something else can stand before it.
         let isAll: Bool
-        /// Return or Tab has just ended it, which lead on from a field of one line, and the app may not have got there yet.
+        /// Return or Tab ended it, which lead on from a field of one line. If the field has taken what was typed, as a name in a message's
+        /// “To”, it is only ready for the next.
         let wasLeft: Bool
+        /// That was a moment ago: the app may not have got there yet.
+        let isRecent: Bool
+        /// It ends in a word, with nothing behind it that would set apart what comes next.
+        var endsInWord = false
 
-        init?(of burst: TypingBurst, wasLeft: Bool) {
-            // If the field has taken what was typed, as a name in a message's “To”, it is ready for the next.
-            (field, self.wasLeft) = (burst.field?.id, wasLeft && !burst.wasTaken)
+        init?(of burst: TypingBurst, wasLeft: Bool, isRecent: Bool) {
+            (field, self.wasLeft, self.isRecent) = (burst.field?.id, wasLeft && !burst.wasTaken, isRecent)
             if let whole = burst.whole, let due = burst.left == nil ? whole.more : burst.due {
                 (before, after, self.due) = (TypingBurst.plain(whole.before), TypingBurst.plain(whole.after), due)
                 (length, isAll) = (whole.before.count + whole.after.count, true)
+                endsInWord = whole.before.last?.isWhitespace == false
             } else if let last = burst.left ?? burst.latest {
                 // The keys don't tell what it came to, or the app has put it another way since. A terminal shows what the command came to.
                 guard burst.field?.isTerminal != true else { return nil }
                 (before, after, length, due, isAll) = (TypingBurst.plain(last), "", last.count, 0, true)
+                endsInWord = last.last?.isWhitespace == false
             } else if !burst.needsField, !burst.run.isEmpty {
                 (before, after, length, isAll) = (TypingBurst.plain(burst.typed), "", burst.typed.count, false)
+                endsInWord = burst.typed.last?.isWhitespace == false
                 due = max(before.count - 1, 0)
             } else {
                 return nil
@@ -307,6 +314,9 @@ struct TypingBurst: Sendable {
     private var isGuessed = false
     /// Return or Tab had led on from this field, as far as the user knew, and the letters went there all the same.
     private var isTypedOn = false
+    /// The same, but it can have been long since. Set apart from what was there, as in “cats with hats”, that is a text. If a password field
+    /// turns up next, it was meant for that all the same.
+    private(set) var mayBePassword = false
     /// All the letters there were: `log` has only the beginning of a longer run.
     private var run = Run()
     /// How many of them had been typed when a place without text said last that it has the keyboard.
@@ -443,10 +453,10 @@ struct TypingBurst: Sendable {
 
     /// What came of typing in the same field before, for when the user only put the caret somewhere else in between: then
     /// both are one text, which is what the field holds now that it didn't at first. `number` tells it from others. `wasLeft`: Return
-    /// or Tab ended it, and nothing else was done since.
-    mutating func mayGoOn(from other: TypingBurst, number: Int, wasLeft: Bool = false) {
+    /// or Tab ended it, and nothing else was done since. `isRecent`: that was a moment ago.
+    mutating func mayGoOn(from other: TypingBurst, number: Int, wasLeft: Bool = false, isRecent: Bool = true) {
         guard !other.isSecret, !other.isNoText else { return }
-        former = Former(of: other, wasLeft: wasLeft)
+        former = Former(of: other, wasLeft: wasLeft, isRecent: isRecent)
         guard let field = other.field, !field.isTerminal else { return }
         earlier = other.earlier.filter { $0.field == field.id }.map { go in
             var go = go
@@ -522,7 +532,10 @@ struct TypingBurst: Sendable {
             // It is from before the app carried out what led on from there, and tells nothing of what is typed now.
             case .nothing: return
             case .typedOn(let count):
-                (isTypedOn, hasChanged) = (former.wasLeft && !answer.holdsLines && !answer.isTerminal, true)
+                (mayBePassword, hasChanged) = (former.wasLeft && !answer.holdsLines && !answer.isTerminal, true)
+                // Nobody goes on with a text by writing straight onto its last word: “sam@example.comhunter2”.
+                let isSetApart = !former.endsInWord || letters.first.map { $0.isBlank || ",;/".contains($0.character) } == true
+                isTypedOn = mayBePassword && (former.isRecent || !isSetApart)
                 for index in letters.indices.filter({ !letters[$0].isBlank }).prefix(count) {
                     letters[index].wasSeen = true
                     added = index + 1
@@ -1156,7 +1169,7 @@ struct TypingBurst: Sendable {
     private var outcomeBeforePassword: Outcome? {
         // Typed after another text, it was meant for the password, though nothing but the field of that text has answered.
         guard let field else { return former == nil ? .notKept : .nothing }
-        guard field.isText, !isTypedOn else { return .nothing }
+        guard field.isText, !mayBePassword else { return .nothing }
         // In a field that had words in it and never changed, nothing has come of it.
         guard wentHere else { return Self.isBlank(wordsAtFirst ?? "") ? .notKept : .nothing }
         return letters.allSatisfy { $0.wasSeen || $0.isBlank } ? nil : .notKept

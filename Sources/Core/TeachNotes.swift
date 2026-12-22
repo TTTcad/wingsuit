@@ -383,6 +383,8 @@ struct TaughtTyping: Equatable, Sendable {
     var number: Int
     /// `TaughtField.id`.
     var field: Int
+    /// It was typed on where Return or Tab leads on from. If a password field turns up next, it was meant for that.
+    var mayBePassword = false
 }
 
 /// Something the user did, once what it was done to is known.
@@ -511,6 +513,13 @@ struct TeachNotes: Equatable, Sendable {
         if place.window.isEmpty, place.page.isEmpty, let last = steps.last(where: { $0.place.isSameApp(as: place) }) { place = last.place }
         // Letters pressed right before, where there was no field yet, were the beginning of it.
         while let last = steps.last, case .key(let name, _) = last.action, name.count == 1, last.place.isSameApp(as: place) { steps.removeLast() }
+        // So was a text typed on in the field before, while its page was on the way.
+        if let index = texts.indices.last, texts[index].typing?.mayBePassword == true, texts[index].place.isSameApp(as: place),
+           let last = steps.last(where: { if case .key = $0.action { return false } else { return true } }), case .typing(texts[index].id, _) = last.action {
+            let text = texts[index]
+            texts[index] = TaughtText(id: text.id, text: nil, field: text.field, place: text.place)
+            texts[index].typing = text.typing
+        }
         guard !secrets.contains(place) else { return }
         secrets.append(place)
     }

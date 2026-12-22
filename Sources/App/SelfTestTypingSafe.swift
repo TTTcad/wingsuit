@@ -160,6 +160,19 @@ extension SelfTest {
         }
         expect(found, ["Typed in “Search”", "Pressed Return in Qx Web", "Typed in “Search”"], texts: ["cats", " with hats"], "and so is what a search is gone on with later")
 
+        found = await noted {
+            await typesAddress(44)
+            await snooze(2.2)
+            await mac.type("/hunter2")
+            await snooze(0.15)
+            mac.press(.returnKey)
+            await snooze(0.3)
+            mac.focus("Qx Password", id: 45, in: login, isSecure: true)
+            mac.isSecure = true
+            _ = await waitUntil(2) { teaching.lookingAway == .password }
+        }
+        expect(found, signIn + ["Typed in “Email”", "Pressed Return in Qx Web"], texts: [address, "–"], "unless a password field turns up next: then it was meant for that")
+
         // A form can go on to the password by itself.
         found = await noted {
             mac.focus("Qx Number", id: 38, in: login)

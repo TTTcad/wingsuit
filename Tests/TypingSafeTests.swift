@@ -54,9 +54,9 @@ private func leave(_ burst: inout TypingBurst, _ answer: TaughtField) {
     for _ in 0..<2 { burst.take(answer, typedThen: burst.typed, keysThen: burst.keys, isAfterwards: true) }
 }
 /// Typed after another text. `wasLeft`: which ended with Return or Tab.
-private func after(_ other: TypingBurst, wasLeft: Bool) -> TypingBurst {
+private func after(_ other: TypingBurst, wasLeft: Bool, isRecent: Bool = true) -> TypingBurst {
     var burst = TypingBurst()
-    burst.mayGoOn(from: other, number: 1, wasLeft: wasLeft)
+    burst.mayGoOn(from: other, number: 1, wasLeft: wasLeft, isRecent: isRecent)
     return burst
 }
 
@@ -212,6 +212,31 @@ private func testPasswordFieldsThatTurnUp() {
             expectEqual(lines.outcome, isLate || !address.hasPrefix(password) ? .text(password, returns: 0) : .notKept, "and on the next line, too")
         }
     }
+    // A while later, a search is gone on with. But a page can take that long, too: if a password field turns up then, it was for that.
+    var late = typed(" with hats", into: after(plainly("cats"), wasLeft: true, isRecent: false)) { field("cats" + $0, caret: "cats" + $0) }
+    leave(&late, field("cats with hats"))
+    expect(late.outcome == .text(" with hats", returns: 0) && late.mayBePassword, "\(late.outcome)")
+    late.passwordFollows()
+    expectNothing(late, "with a password field right behind it")
+    for (before, text, isKept) in [("cats", "hunter2", false), (address, "hunter2", false), (address, "#hunter2", false), (address, "-hunter2", false), ("example.com", "/news", true),
+                                   ("cats ", "and dogs", true), ("sam", ", anna", true), ("10482", "2913", false)] {
+        let later = typed(text, into: after(plainly(before), wasLeft: true, isRecent: false)) { field(before + $0, caret: before + $0) }
+        expectEqual(later.outcome, isKept ? .text(text, returns: 0) : .notKept, "“\(text)” behind “\(before)”, a while after Return")
+    }
+    let subject = TaughtControl(kind: .textField, name: "Email")
+    let typedOn: [TaughtEvent] = [.typed("sam", field: subject, in: page, by: TaughtTyping(number: 1, field: 1)), .key("Return", times: 1, in: page),
+                                  .typed("hunter2", field: subject, in: page, by: TaughtTyping(number: 2, field: 1, mayBePassword: true)), .key("Return", times: 1, in: page)]
+    func texts(_ events: [TaughtEvent]) -> [String?] {
+        var notes = TeachNotes()
+        events.forEach { notes.note($0) }
+        return notes.texts.map(\.text)
+    }
+    expectEqual(texts(typedOn), ["sam", "hunter2"])
+    let next = TaughtPlace(app: "Web", bundleID: "com.example.web", window: "Password", page: "https://example.com/password")
+    expectEqual(texts(typedOn + [.secret(in: next)]), ["sam", nil], "and also if it turns up only after Return")
+    let press = TaughtEvent.pressed(1, on: TaughtControl(kind: .button, name: "Search"), button: .left, times: 1, held: [], in: page)
+    expectEqual(texts(typedOn + [press, .secret(in: next)]), ["sam", "hunter2"], "but not once something else was done")
+    expectEqual(texts(typedOn + [.secret(in: TaughtPlace(app: "Mail", bundleID: "com.example.mail"))]), ["sam", "hunter2"], "or in another app")
     // If the field has taken it, it is ready for more: the names of several people, with a comma or as bubbles.
     for (name, taken) in [("sam", "Sam Lee, "), ("sam", "sam, "), ("sam", "\u{fffc}"), ("sam@example.com", "sam@example.com; "), ("sam", "")] {
         var first = plainly(name)

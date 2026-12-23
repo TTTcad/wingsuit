@@ -75,7 +75,8 @@ private func testUndoCloseWords() {
     for (text, kind) in [("put the volume back", InstantChangeKind.sound), ("undo the volume", .sound), ("undo the volume change", .sound), ("put the sound back", .sound), ("bring the volume back", .sound), ("bring the sound back to how it was", .sound), ("set the sound back to what it was", .sound), ("put the volume back how it was", .sound),
                          ("remets le son comme avant", .sound), ("remets le volume comme il était", .sound), ("put the brightness back", .brightness), ("turn the brightness back to how it was", .brightness),
                          ("remets la luminosité comme avant", .brightness), ("put the window back", .window), ("move the window back where it was", .window), ("remets la fenêtre à sa place", .window),
-                         ("remets la fenêtre où elle était", .window)] {
+                         ("remets la fenêtre où elle était", .window), ("switch the model back", .model), ("undo the model change", .model), ("go back to the previous model", .model), ("change the model back to what it was", .model),
+                         ("remets le modèle comme avant", .model), ("reviens au modèle précédent", .model), ("reviens au modèle d'avant", .model), ("repasse à l'ancien modèle", .model)] {
         expectEqual(brief(text, .init(steps: [[kind]])), "put back \(kind.rawValue)", "“\(text)”")
         for other in InstantChangeKind.allCases where other != kind { expectEqual(brief(text, .init(steps: [[other]])), InstantTestMac.brief(text), "“\(text)” after something else was changed") }
         expectEqual(brief(text, allBack), InstantTestMac.brief(text), "“\(text)” with nothing left")
@@ -158,6 +159,7 @@ private func testUndoCloseWordsElsewhere() {
 private func sound(_ from: Double, _ to: Double, wasMuted: Bool = false, isMuted: Bool = false, output: UInt32 = 1) -> InstantChange {
     .sound(from: .init(level: from, isMuted: wasMuted, output: output), to: [.init(level: to, isMuted: isMuted, output: output)])
 }
+private let opus = ModelOption(id: "opus", title: "Opus 5.6", detail: ""), automatic = ModelOption(id: "auto", title: "Auto", detail: "")
 private let louder = InstantCommand.sound(.up(.normal)), dark = InstantCommand.display(.darkMode(true)), safari = InstantCommand.app(.open, InstantApp(bundleID: "com.apple.Safari", name: "Safari"))
 
 private func testUndoSteps() {
@@ -179,6 +181,46 @@ private func testUndoSteps() {
     // With nothing left, saying it again makes it no newer: two minutes after the last thing went back, “undo that” is something else again.
     note([.putBack([[]])], at: 90)
     expect(done.at == after(20) && done.wentBack)
+    // “Switch to Opus”, and once more: that changed nothing.
+    done = InstantLastDone()
+    note([.wingsuit(.model(opus))], [.model(from: automatic, to: opus)], at: 0)
+    note([.wingsuit(.model(opus))], [.model(from: opus, to: opus)], at: 1)
+    expect(done.meant(at: after(2), claudeEndedAt: nil, filesChangedAt: nil, work: UsersWork())?.undoIsThis == true, "“undo” is about the model then, and not about a text")
+    expectEqual(done.takeStep(), [.model(from: automatic, to: opus)])
+    // Said while Claude works, it comes once Claude is done: until then, “undo that” is about it, but only as the last thing done here, and not for long.
+    let haiku = ModelOption(id: "haiku", title: "Haiku 5.5", detail: ""), toHaiku = InstantChange.nextModel(from: nil, to: haiku, inUse: opus)
+    let isMeant = InstantJustDone(steps: [[.model]], claudeWorks: true)
+    done = InstantLastDone()
+    note([.wingsuit(.model(haiku))], [toHaiku], at: 0)
+    expectEqual(done.meantWhileWorking(at: after(5)), isMeant)
+    expectEqual(done.meantWhileWorking(at: after(InstantLastDone.secondsItIsMeantWhileWorking + 1)), nil)
+    expect(InstantLastDone.secondsItIsMeantWhileWorking <= InstantLastDone.secondsItIsMeant)
+    note([.wingsuit(.model(haiku))], [.nextModel(from: haiku, to: haiku, inUse: opus)], at: 6)
+    expectEqual(done.meantWhileWorking(at: after(7)), isMeant, "said twice, it is one switch")
+    expectEqual(done.takeStep(), [toHaiku])
+    note([.putBack([[.model]])], at: 8)
+    expectEqual(done.meantWhileWorking(at: after(9)), nil, "it is back already: “cancel that” stops Claude")
+    for (commands, changes) in [([louder], [sound(0.5, 0.625)]), ([InstantCommand.media(.pause)], []), ([.answer(.time(nil))], []), ([.wingsuit(.model(haiku)), louder], [toHaiku, sound(0.5, 0.625)])] as [([InstantCommand], [InstantChange])] {
+        done = InstantLastDone()
+        note([.wingsuit(.model(haiku))], [toHaiku], at: 0)
+        note(commands, changes, at: 1)
+        expectEqual(done.meantWhileWorking(at: after(2)), nil, "\(commands.map(\.kind)) came after it")
+    }
+    done = InstantLastDone()
+    note([.wingsuit(.model(opus))], [.model(from: automatic, to: opus)], at: 0)
+    expectEqual(done.meantWhileWorking(at: after(2)), nil, "a switch made before Claude began is nothing that waits")
+    done.forget()
+    expect(toHaiku.kind == .model && toHaiku.changedSomething && !InstantChange.nextModel(from: haiku, to: haiku, inUse: opus).changedSomething)
+    for text in ["undo that", "cancel that", "annule ça", "undo it"] { expectEqual(InstantTestMac.brief(text, context(isMeant)), InstantTestMac.brief("undo that", context(isMeant)), "“\(text)”") }
+    // That is what Claude did.
+    for text in ["undo what you just did", "undo what you did", "put everything back", "annule ce que tu viens de faire", "remets tout comme avant"] {
+        expect(InstantParser.parse(text, knowing: context(isMeant))?.commands != [.putBack([[.model]])], "“\(text)”, while Claude works")
+        expectEqual(InstantParser.parse(text, knowing: context(InstantJustDone(steps: [[.model]])))?.commands, [.putBack([[.model]])], "“\(text)”, with Claude done")
+    }
+    for text in ["stop", "stop that", "cancel", "arrête", "arrête ça", "stop it", "undo that and stop"] {
+        expect(InstantParser.parse(text, knowing: context(isMeant))?.commands != [.putBack([[.model]])], "“\(text)” stops Claude")
+    }
+    expect(!InstantCommand.putBack([[.model]]).actsOnTheMac && InstantCommand.putBack([[.model], [.sound]]).actsOnTheMac && InstantCommand.putBack([[]]).actsOnTheMac)
     // At full volume, “volume up” changes nothing: the one before it did.
     done = InstantLastDone()
     note([louder], [sound(0.9, 1)], at: 0)
@@ -271,7 +313,8 @@ private func testUndoSteps() {
     for (change, isOne) in [(sound(0.5, 0.6), true), (sound(0.5, 0.5), false), (sound(0.5, 0.505), false), (sound(0.5, 0.516), true), (sound(0.5, 0.5, isMuted: true), true), (sound(0.5, 0.5, wasMuted: true, isMuted: true), false),
                             (.sound(from: .init(level: 0.5), to: [.init(level: 0.8), .init(level: 0.5)]), true), (.brightness(from: 0.5, to: [0.5, 0.5]), false), (.brightness(from: 0.5, to: [0.625, 0.62]), true),
                             (.darkMode(from: true, to: true), false), (.darkMode(from: true, to: false), true), (moved(one, 0, 0), false), (moved(one, 0, 50), true),
-                            (.hiding(apps: [], name: "Safari", wasInFront: false), false), (.hiding(apps: ["a"], name: nil, wasInFront: false), true)] as [(InstantChange, Bool)] {
+                            (.hiding(apps: [], name: "Safari", wasInFront: false), false), (.hiding(apps: ["a"], name: nil, wasInFront: false), true),
+                            (.model(from: automatic, to: opus), true), (.model(from: opus, to: opus), false)] as [(InstantChange, Bool)] {
         expectEqual(change.changedSomething, isOne, "\(change)")
     }
     // The same volume on another output is another volume.
@@ -330,12 +373,27 @@ private func testUndoCloseRules() {
         // Right after Claude's reply, too, as this was done since: `InstantLastDone.meant` sees to that.
         expect(InstantRules.allows(one, in: Situation(claudeJustReplied: true)) && InstantRules.allows(one, in: Situation(undoKeyIsForSomethingElse: true)))
         for (name, situation) in [("Claude works", Situation(isWorking: true)), ("Claude works in the background", Situation(isWorking: true, claudesPlace: ClaudesPlace(app: "com.apple.Notes"))),
-                                  ("a question is on the screen", Situation(isWorking: true, isWaitingForUser: true)), ("a step is", Situation(isWaitingForUser: true)), ("Claude has asked something", Situation(claudeAsked: true)),
+                                  ("a question is on the screen", Situation(isWorking: true, isWaitingForUser: true)), ("a step is", Situation(isWaitingForUser: true)),
                                   ("something is attached", Situation(hasAttachments: true)), ("“Show me how”", Situation(mode: .guide)), ("“Just answer”", Situation(mode: .answer)),
                                   ("“Before every action”", Situation(ask: .everyAction))] {
             expect(!InstantRules.allows(one, in: situation), "\(name): \(one.commands)")
         }
         expect(one.commands.allSatisfy { !$0.isForUndoKey && !$0.isWorthKeeping && $0.actsOnTheMac && !$0.leavesScreenAlone && !$0.bringsSomethingForward })
+    }
+    // Said after Claude's question, “volume up” and “switch to Opus” are done here, and so is “undo that” after them. The model can be changed whatever goes on.
+    let modelBack = request("undo that", .init(steps: [[.model]]))
+    for (one, isDone) in [(request("undo that", .init(steps: [[.sound]])), true), (request("undo that", .init(steps: [[.brightness]])), true), (modelBack, true), (undo, true), (darkBack, false), (close, false),
+                          (request("undo undo undo", changed), false)] {
+        expectEqual(InstantRules.allows(one, in: Situation(claudeAsked: true)), isDone, "\(one.commands) after a question")
+        expect(!InstantRules.allows(InstantRequest(commands: one.commands, language: .english, agreesFirst: true), in: Situation(claudeAsked: true)), "“yes, and undo that”")
+    }
+    // “Shall I leave it, or undo that?”
+    for one in [request("undo that", .init(steps: [[.sound]])), modelBack, undo] { expect(!InstantRules.allows(one, in: Situation(claudeAsked: true, asksToUndo: true)), "\(one.commands)") }
+    for question in ["Shall I leave it, or undo that?", "Should I put it back?", "Veux-tu que je l’annule ?", "Dois-je remettre l’ancien ?"] { expect(InstantAfterwards.isAsked(in: question), question) }
+    for question in ["Should I rename them all?", "Which color?", "Dois-je continuer ?"] { expect(!InstantAfterwards.isAsked(in: question), question) }
+    for situation in [Situation(), Situation(isWorking: true), Situation(isWorking: true, isWaitingForUser: true), Situation(isWaitingForUser: true), Situation(claudeAsked: true), Situation(hasAttachments: true),
+                      Situation(mode: .guide), Situation(mode: .answer), Situation(ask: .everyAction)] {
+        expect(InstantRules.allows(modelBack, in: situation), "the model goes back: \(situation)")
     }
     // “Before changing anything”: the sound can be put back without a question, as it can be changed.
     expect(InstantRules.allows(undo, in: Situation(ask: .changes)) && !InstantRules.allows(darkBack, in: Situation(ask: .changes)) && !InstantRules.allows(close, in: Situation(ask: .changes)))
@@ -374,7 +432,8 @@ private func testUndoCloseRules() {
     // What each command changes, and what opens something.
     let app = InstantApp(bundleID: "a", name: "A")
     for (command, kind) in [(InstantCommand.sound(.mute), InstantChangeKind.sound), (.sound(.to(5)), .sound), (.brightness(.down(.bit)), .brightness), (.display(.darkMode(nil)), .darkMode), (.window(.minimize), .window),
-                            (.window(.place(.centered)), .window), (.window(.nextDisplay), .window), (.window(.fullScreen(false)), .window), (.app(.hide, app), .hiding), (.frontApp(.hide), .hiding), (.frontApp(.hideOthers), .hiding)] {
+                            (.window(.place(.centered)), .window), (.window(.nextDisplay), .window), (.window(.fullScreen(false)), .window), (.app(.hide, app), .hiding), (.frontApp(.hide), .hiding), (.frontApp(.hideOthers), .hiding),
+                            (.wingsuit(.model(opus)), .model)] {
         expectEqual(command.changes, kind, "\(command)")
     }
     for command in [InstantCommand.window(.close), .app(.quit, app), .frontApp(.quit), .media(.pause), .page(.zoomIn(.normal)), .page(.paste), .display(.off), .display(.lock), .system(.screenshot), .timer(.cancel), .closeOpened, .putBack([[.sound]]), safari] {
@@ -415,6 +474,9 @@ private func testUndoCloseWording() {
         (.window(.init(frame: .zero, isFullScreen: true)), "The window is full screen again.", "La fenêtre est de nouveau en plein écran."),
         (.hiding("Safari"), "Safari is showing again.", "Safari est de nouveau affiché."), (.hiding(nil), "Your other apps are showing again.", "Tes autres apps sont de nouveau affichées."),
         (.leftAlone(.sound, level: 0.5), "The volume has been changed since, so it stays at 50%.", "Le volume a été changé depuis, alors il reste à 50 %."),
+        (.model("Auto"), "Back to Auto.", "C’est de nouveau Auto."),
+        (.modelStays("Sonnet 5.6"), "Still using Sonnet 5.6.", "On reste avec Sonnet 5.6."),
+        (.modelWaits("Haiku 5.5"), "Switching to Haiku 5.5 once Claude is done.", "Ce sera Haiku 5.5 dès que Claude aura fini."),
         (.staysMuted, "The sound is off now, so it stays that way.", "Le son est coupé maintenant, alors il le reste."),
     ] {
         expectEqual(say([back]), english)
@@ -432,6 +494,7 @@ private func testUndoCloseWording() {
             expect(InstantFailure.notPutBack(.failed(kind)).isForClaude && !InstantFailure.notPutBack(.leftAlone(kind, level: nil)).isForClaude, "what the user has changed since is nothing for Claude to put back")
         }
     }
+    expect(InstantBack.modelStays("a").isBack && InstantBack.modelWaits("a").isBack && InstantBack.modelStays("a").kind == .model && InstantBack.modelWaits("a").kind == .model)
     expect(InstantBack.staysMuted.kind == .sound && !InstantBack.staysMuted.isBack && !InstantFailure.notPutBack(.staysMuted).isForClaude)
     // A window that was told to close may be gone by the time Claude looks, and another one be in front.
     expect(!InstantFailure.takesLongToClose("Pages").isForClaude && InstantFailure.windowStays("Pages").isForClaude)
@@ -464,6 +527,7 @@ private func testUndoCloseNotes() {
     expectEqual(notes.line(now: after(5)), "[done instantly by Wingsuit, not by you: \"volume 40%\" - Volume 40%. (The volume was 65% before.)]")
     expectEqual(InstantAfterwards.note([.brightness(from: 0.5, to: [0.7]), .darkMode(from: false, to: true)], []), "The brightness was 50% before. Dark Mode was off before.")
     expectEqual(InstantAfterwards.note([sound(0.65, 0.4, wasMuted: true)], []), "The volume was 65%, and muted, before.")
+    expectEqual(InstantAfterwards.note([.model(from: automatic, to: opus)], []), "It was Auto before.")
     expectEqual(InstantAfterwards.note([], []), nil)
     func note(_ command: InstantCommand, _ app: String, _ before: AppWindows) -> String { InstantOpened(command, in: InstantApp(bundleID: "a", name: app), before: before, at: start)?.note ?? "" }
     let some = AppWindows(isOpen: true, list: [.init(number: 1, title: "Mail")])

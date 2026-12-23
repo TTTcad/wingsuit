@@ -42,6 +42,8 @@ final class TestHarness {
         state.setDoesSimpleThingsInstantly(false)
         // Nor a picture of the screen with what is asked for: the "together14" group tries that.
         state.sendsFirstLook = false
+        // Nor that the shortcut does nothing right after listening has ended by itself: the "quickend" group tries that.
+        state.pressesDoNothingFor = 0
         panel = PanelController(defaults: defaults)
         state.panel = panel
         panel.setContent(PanelRootView(app: state, setup: state.setup, menus: MenuActions()))

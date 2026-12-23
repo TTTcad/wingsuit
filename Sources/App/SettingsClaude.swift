@@ -84,8 +84,8 @@ struct ClaudeSettingsTab: View {
     }
 
     /// What “Work in the background when possible” does, under it.
-    static let backgroundDetail = "Claude uses one app while you go on in another. Not every app lets it: then Claude asks before it takes over "
-        + "your screen, or just says so if you chose Never above. Esc stays with your app then: stop Claude from the menu bar icon or in the chat. "
+    static let backgroundDetail = "Claude uses one app while you go on in another. What you ask about the app you’re in is done right there. Not every app lets it work in the background: "
+        + "then Claude asks before it takes over your screen, or just says so if you chose Never above. Esc stays with your app then: stop Claude from the menu bar icon or in the chat. "
         + "With this off, say “in the background” when you want it."
 
     /// What “Show me how: move on by itself” does, under it.

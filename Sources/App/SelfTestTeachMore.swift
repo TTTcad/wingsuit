@@ -585,13 +585,20 @@ extension SelfTest {
         guard !SafeMode.leavesKeyboardAlone else { return skip("keys in that dialog", "this part of the test leaves the keyboard alone") }
         // Return is a new line there, Tab goes on, and Esc is Cancel. ⌘Return saves.
         let dialog = alert.window
-        func press(_ key: NamedKey, _ characters: String, _ modifiers: NSEvent.ModifierFlags = [], in session: NSApplication.ModalSession) async -> NSApplication.ModalResponse {
+        /// `rounds`: how long it may take. What ends the dialog does so at once, and what doesn't has to show that.
+        func press(_ key: NamedKey, _ characters: String, _ modifiers: NSEvent.ModifierFlags = [], rounds: Int = 12, in session: NSApplication.ModalSession) async -> NSApplication.ModalResponse {
+            // The keyboard comes to a dialog a moment after it shows.
+            for _ in 0..<100 where !dialog.isKeyWindow {
+                let early = NSApp.runModalSession(session)
+                guard early == .continue else { return early }
+                await snooze(0.02)
+            }
             if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: dialog.windowNumber,
                                             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: key.keyCode) {
                 NSApp.postEvent(event, atStart: false)
             }
             var answer = NSApplication.ModalResponse.continue
-            for _ in 0..<12 where answer == .continue {
+            for _ in 0..<rounds where answer == .continue {
                 answer = NSApp.runModalSession(session)
                 await snooze(0.02)
             }
@@ -606,15 +613,16 @@ extension SelfTest {
         check("Return makes a new line in it, and Tab goes on to the next field", afterReturn == .continue && isNewLine && hadKeyboard && afterTab == .continue
               && dialog.firstResponder !== view && !view.string.contains("\t"), otherwise: "\(isNewLine), \(hadKeyboard), \(String(describing: dialog.firstResponder))")
         dialog.makeFirstResponder(view)
-        let afterEsc = await press(.escape, "\u{1b}", in: session)
+        let afterEsc = await press(.escape, "\u{1b}", rounds: 100, in: session)
         NSApp.endModalSession(session)
         check("Esc is Cancel", afterEsc == .alertSecondButtonReturn, otherwise: "\(afterEsc.rawValue)")
         session = NSApp.beginModalSession(for: dialog)
         dialog.makeFirstResponder(view)
-        let afterSave = await press(.returnKey, "\r", .command, in: session)
+        let afterSave = await press(.returnKey, "\r", .command, rounds: 100, in: session)
+        let hadKeyboardThen = dialog.isKeyWindow
         NSApp.endModalSession(session)
         dialog.orderOut(nil)
-        check("⌘Return is Save", afterSave == .alertFirstButtonReturn, otherwise: "\(afterSave.rawValue)")
+        check("⌘Return is Save", afterSave == .alertFirstButtonReturn, otherwise: "\(afterSave.rawValue), has the keyboard: \(hadKeyboardThen)")
     }
 
     /// Some apps describe their controls only for as long as something asks for it. These are made up.

@@ -207,3 +207,79 @@ enum MeantInFront {
         "maintenant", "alors", "puis", "et", "peux tu", "pouvez vous", "pourrais tu", "pourriez vous", "tu peux", "vous pouvez", "tu pourrais", "vous pourriez", "est ce que", "s il te plait", "s il vous plait", "stp", "svp",
     ].map { $0.split(separator: " ").map(String.init) }
 }
+
+/// The apps a request names, of the ones on this Mac.
+///
+/// With “Work in the background when possible” on, a request that names no other app than the one the user is in is mostly about what is in front of
+/// them. Claude is told so, and gets a picture of it. And only where a request is about the app they are in does Claude use their own window there without
+/// a question. Little hangs on it: a name that is missed costs that picture, or a question, and a word taken for a name costs a step, as Claude finds
+/// out by itself then.
+struct AppsNamed: Equatable {
+    private(set) var apps: [InstantApp] = []
+    /// A name that more than one app goes by.
+    private(set) var isUnclear = false
+
+    init(in request: String, among known: InstantApps) {
+        // However long the request is, how it begins tells.
+        let text = String(request.prefix(400)), words = InstantText.words(of: text)
+        var index = 0
+        while index < words.count {
+            var length = 1
+            if !InstantNames.fillers.contains(words[index].key), Self.isGivenAsName(index, words, text) {
+                // “Google Docs” before “Google”.
+                for count in (1...4).reversed() where index + count <= words.count {
+                    let name = words[index..<index + count]
+                    guard name.dropFirst().allSatisfy({ $0.gap == .none }), name.last.map({ !InstantNames.fillers.contains($0.key) }) == true else { continue }
+                    let match = known.named(name.map(\.key))
+                    guard match != .none else { continue }
+                    if case .one(let app) = match {
+                        if !apps.contains(app) { apps.append(app) }
+                    } else {
+                        isUnclear = true
+                    }
+                    length = count
+                    break
+                }
+            }
+            index += length
+        }
+    }
+
+    /// Whether one of them is another than this one.
+    func hasOther(than name: String, _ bundleID: String?) -> Bool { isUnclear || apps.contains { !Self.isThis($0, name, bundleID) } }
+
+    /// Whether this one is among them. By a name that more than one app goes by, that can't be told.
+    func has(_ name: String, _ bundleID: String?) -> Bool { apps.contains { Self.isThis($0, name, bundleID) } }
+
+    private static func isThis(_ app: InstantApp, _ name: String, _ bundleID: String?) -> Bool {
+        app.bundleID.lowercased() == bundleID?.lowercased() || OffLimits.namesMatch(app.name, name)
+    }
+
+    /// Many apps are called by an everyday word, such as Notes, Messages or Preview. It stands for the app if it is written like a name, or after a
+    /// word that leads somewhere: “in my notes”, but not “add notes”.
+    private static func isGivenAsName(_ index: Int, _ words: [InstantWord], _ text: String) -> Bool {
+        if text[words[index].range].first?.isUppercase == true { return true }
+        guard let before = words[..<index].last(where: { !InstantNames.fillers.contains($0.key) }) else { return false }
+        return leading.contains(before.key)
+    }
+    private static let leading: Set<String> = [
+        "in", "into", "inside", "on", "onto", "to", "from", "with", "using", "via", "use", "open", "launch", "start", "quit",
+        "dans", "sur", "avec", "vers", "depuis", "utilise", "utilisez", "ouvre", "ouvrez", "ouvrir", "lance", "lancez", "quitte", "quittez",
+    ]
+}
+
+extension KeyCombo {
+    /// Whether these keys mostly lead out of the app in front: to Spotlight, another app, another desktop, or all of the windows.
+    var leadsElsewhere: Bool {
+        if modifiers.contains(.function) { return true }
+        switch key {
+        case .named(.f3), .named(.f4), .named(.f11): return true
+        case .named(.space): return modifiers.contains(.command) || modifiers.contains(.control)
+        case .named(.tab): return modifiers.contains(.command)
+        case .named(.escape): return modifiers.isSuperset(of: [.command, .option])
+        case .named(.up), .named(.down), .named(.left), .named(.right): return modifiers.contains(.control)
+        case .character(let character): return character.isNumber && modifiers.contains(.control)
+        default: return false
+        }
+    }
+}

@@ -210,6 +210,10 @@ enum InstantOwnAction: Equatable {
     case history
     case mode(AssistMode)
     case hideChat, showChat
+    /// Another Claude model: see `InstantModels`.
+    case model(ModelOption)
+    /// One that Claude Code doesn't have, such as “Opus 4.1”, and those of that name it does have.
+    case missingModel(String, others: [String])
 
     /// What comes of it can be seen in the chat itself: it is empty, or there, or gone.
     var showsItself: Bool { self == .newConversation || self == .hideChat || self == .showChat }
@@ -236,6 +240,20 @@ struct InstantRequest: Equatable {
     var joinsOn = false
     /// Recognition wrote something else, and this is most likely what was said (`InstantMisheard`).
     var isGuess = false
+    /// “Yes, and use Opus”: with a question of Claude's open, the “yes” is the answer to that.
+    var agreesFirst = false
+    /// How a model was asked for, if one was.
+    var model: InstantModelWords?
+}
+
+/// How a model was asked for, which tells whether something else may be meant: see `ModelTalk`.
+struct InstantModelWords: Equatable {
+    /// By its name alone, as in “use haiku”: without “model”, “Claude”, “Wingsuit” or a version.
+    var isBare = false
+    /// “Use Opus instead”, “use Opus too”: that goes on from something that was said.
+    var goesOn = false
+    /// “Switch Wingsuit to Opus”: its own model, whatever has been said.
+    var isWingsuits = false
 }
 
 // MARK: - Rules
@@ -269,8 +287,31 @@ extension InstantCommand {
         }
     }
 
+    /// Whether it says which model Claude is to use.
+    var choosesModel: Bool {
+        switch self {
+        case .wingsuit(.model), .wingsuit(.missingModel): return true
+        default: return false
+        }
+    }
+
+    /// The model it chooses, by its name without a version, such as “opus”; “auto” for Auto.
+    var modelFamily: String? {
+        if case .wingsuit(let action) = self { return InstantModels.family(chosenBy: action) }
+        return nil
+    }
+
+    /// Whether it puts something back, and nothing but these kinds of things.
+    func putsBackOnly(_ kinds: Set<InstantChangeKind>) -> Bool {
+        guard case .putBack(let steps) = self, !steps.isEmpty else { return false }
+        return steps.allSatisfy { !$0.isEmpty && $0.isSubset(of: kinds) }
+    }
+
     /// Whether it does something on the Mac. An answer doesn't, nor does something about Wingsuit itself.
-    var actsOnTheMac: Bool { ![.answer, .timer, .wingsuit].contains(kind) }
+    var actsOnTheMac: Bool {
+        // Which model is used is Wingsuit's own.
+        ![.answer, .timer, .wingsuit].contains(kind) && !putsBackOnly([.model])
+    }
 
     /// Whether it changes what is in front, or needs the keyboard there: the chat lets go of the keyboard for it.
     var needsTheAppInFront: Bool {
@@ -299,6 +340,7 @@ extension InstantCommand {
         case .display(.darkMode): return .darkMode
         case .window(let action): return action == .close ? nil : .window
         case .app(.hide, _), .frontApp(.hide), .frontApp(.hideOthers): return .hiding
+        case .wingsuit(.model): return .model
         default: return nil
         }
     }
@@ -340,8 +382,8 @@ extension InstantCommand {
     var mayGoWhileClaudeWorks: Bool {
         switch kind {
         case .sound, .media, .brightness, .timer: return true
-        // Not “stop” either: `SaidWhileWorking` knows it, and that “wait” is for Claude.
-        default: return false
+        // Another model takes over once Claude is done. Not “stop”: `SaidWhileWorking` knows it, and that “wait” is for Claude.
+        default: return choosesModel || putsBackOnly([.model])
         }
     }
 
@@ -364,7 +406,7 @@ extension InstantCommand {
         case .window(let action): return action != .close
         case .wingsuit(let action):
             switch action {
-            case .settings, .history, .hideChat, .showChat: return true
+            case .settings, .history, .hideChat, .showChat, .model, .missingModel: return true
             case .stop, .newConversation, .mode: return false
             }
         default: return false
@@ -389,8 +431,9 @@ extension InstantCommand {
     /// Whether the user is about to take a picture of the screen, which the pill would be in.
     var takesPictureNext: Bool { self == .system(.screenshotArea) || self == .system(.screenshotPanel) }
 
-    /// Whether it can't be meant as an answer to something Claude asked, as “open Safari” may be.
-    var isNoAnswerToClaude: Bool { [.sound, .media, .brightness].contains(kind) }
+    /// Whether it can't be meant as an answer to something Claude asked, as “open Safari” may be. “Use Opus” may be one, too: see `ModelTalk`.
+    /// “Undo that”, right after one that can't, is about it.
+    var isNoAnswerToClaude: Bool { [.sound, .media, .brightness].contains(kind) || choosesModel || putsBackOnly([.sound, .brightness, .model]) }
 }
 
 /// Where Claude works in the background while the user goes on in another app.
@@ -418,6 +461,12 @@ enum InstantRules {
         var isWaitingForUser = false
         /// Claude's last reply ended with a question.
         var claudeAsked = false
+        /// And that was whether to undo something, which “undo that” answers.
+        var asksToUndo = false
+        /// What has been said lately that the name of a model may be about.
+        var talk = ModelTalk()
+        /// The last thing done right here was to choose a model: “use Sonnet instead” is about that.
+        var choseModelLast = false
         /// Claude has just replied, so that “that” may be something it said or did.
         var claudeJustReplied = false
         /// Claude has just changed files, and the chat offers to undo that.
@@ -438,6 +487,10 @@ enum InstantRules {
     }
 
     static func allows(_ command: InstantCommand, in situation: Situation) -> Bool {
+        if situation.asksToUndo, case .putBack = command { return false }
+        // What is attached stays for the next request, and so does the step on the screen: Claude goes on with it on the other model. Whether the
+        // name is that of a model at all is a matter of what was said: see `mayMeanSomethingElse`.
+        if command.choosesModel || command.putsBackOnly([.model]) { return true }
         if situation.hasAttachments { return false }
         // With a question of Claude's on screen, “volume down” is no answer to it, and it stays there. Anything else may be one.
         if situation.isWaitingForUser, !situation.isWorking || !command.isNoAnswerToClaude { return false }
@@ -467,7 +520,25 @@ enum InstantRules {
         }
     }
 
+    /// Whether the name of a model may be about something else: the answer to what Claude has asked, something in its work, or what it has just
+    /// written. “Use haiku” answers “What style would you like?”, and “change to haiku”, after a sonnet, asks for another poem.
+    private static func mayMeanSomethingElse(_ request: InstantRequest, _ situation: Situation) -> Bool {
+        guard let name = request.commands.lazy.compactMap(\.modelFamily).first else { return false }
+        let talk = situation.talk, words = request.model ?? InstantModelWords()
+        if words.isWingsuits || talk.toldToSay.contains(name) { return false }
+        let isPoem = words.isBare && InstantModels.poems.contains(name)
+        if isPoem, situation.hasAttachments || (situation.claudeJustReplied && talk.isAboutPoems) { return true }
+        guard situation.isWorking || situation.isWaitingForUser || situation.claudeAsked || talk.hasAsked else { return false }
+        if talk.isAboutModels { return true }
+        guard words.isBare else { return false }
+        return talk.asksWhich || (words.goesOn && !situation.choseModelLast) || (isPoem && talk.isAboutWriting) || (name == "auto" && talk.isAboutAuto)
+            || (name == "opus" && talk.isAboutAudio)
+    }
+
     static func allows(_ request: InstantRequest, in situation: Situation) -> Bool {
+        // “Yes, and turn the volume up”, to “Should I rename them all?”: done here, the “yes” would be lost.
+        if request.agreesFirst, situation.claudeAsked || situation.talk.hasAsked { return false }
+        if mayMeanSomethingElse(request, situation) { return false }
         if request.pointsBack, situation.claudeJustReplied { return false }
         // “And the date too” is something to add to what Claude does, or has just done, and no question of its own.
         if request.joinsOn, situation.isWorking || situation.claudeJustReplied, request.commands.contains(where: { $0.kind == .answer }) { return false }

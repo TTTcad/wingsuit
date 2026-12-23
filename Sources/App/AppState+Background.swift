@@ -25,9 +25,27 @@ extension AppState {
         }
     }
 
+    /// The app the user is in, if that is most likely what a request is about with “Work in the background when possible” on, as they name no other. Told so,
+    /// and with a picture of it, Claude begins right there, rather than try the background first, where their own window can't be used.
+    func appMeantInFront(_ words: RequestWords, mode: AssistMode, wish: BackgroundWish, attachments: Int) -> MenuApp? {
+        // What comes by itself, as after a timer, has nothing to do with what is there by now.
+        guard sendsFirstLook, mode.mayOperate, wish == .always, words.areTheUsers, words.context == nil, attachments == 0,
+              // Claude may go on in the window it worked in last, unless the words plainly point at the screen.
+              !router.background.windowWasLeft || MeantInFront.isPlain(words.text),
+              let app = router.usersOwnApp(), !AppsNamed(in: words.text, among: instant.catalog.apps).hasOther(than: app.name, app.bundleID),
+              FirstLook.isWorthIt(words.text, mode: mode, folders: files.folders.folders.map(\.label)) else { return nil }
+        return app
+    }
+
+    /// Whether the request in progress names an app, in words of the user's own.
+    private func requestNames(_ app: MenuApp) -> Bool {
+        lastWords.areTheUsers && AppsNamed(in: lastWords.text, among: instant.catalog.apps).has(app.name, app.bundleID)
+    }
+
     /// Keeps `chatHasKeyboard` up to date, and gives the chat its keyboard back when an app of Claude's has taken it while the user was
-    /// writing there.
+    /// writing there. Called once, with the chat's window: working in the background also learns here what it asks the app for.
     func followChatKeyboard() {
+        router.background.isNamed = { [weak self] in self?.requestNames($0) ?? false }
         chatKeyboardWatch = panel.map { ChatKeyboardWatch($0.window) { [weak self] has in
             if self?.chatHasKeyboard != has { self?.chatHasKeyboard = has }
         } }

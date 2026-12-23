@@ -504,7 +504,10 @@ struct HistoryDraft: Equatable {
     mutating func actionReworded(id: String, text: String) {
         if let index = notDone.removeValue(forKey: id) { running[id] = [RunningLine(index: index)] }
         reworded.insert(id)
-        for line in running[id] ?? [] where entry.actions.indices.contains(line.index) { entry.actions[line.index].text = text }
+        for line in running[id] ?? [] where entry.actions.indices.contains(line.index) {
+            entry.actions[line.index].text = text
+            about[line.index] = nil    // or it would be worded as before once Claude types
+        }
     }
 
     /// Never with the question's words: Wingsuit's own questions quote the text to be typed.
@@ -623,7 +626,7 @@ enum HistoryWording {
         case .useApp:
             // Going back to the whole screen does nothing by itself.
             let name = ActionDescriber.preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
-            return name.isEmpty ? nil : ("Worked in \(name) in the background", symbol)
+            return name.isEmpty ? nil : ("Worked in \(name) in the background", symbol)    // or in front after all: `workedInFront`
 
         case .bringToFront:
             let name = ActionDescriber.preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
@@ -668,6 +671,9 @@ enum HistoryWording {
         guard typed.isEmpty, let label = label(toolName: toolName, input: input) else { return line }
         return ("\(line.text): \(label)", line.symbol)
     }
+
+    /// For use_app, when the user was in that app themselves, and Claude went on right there.
+    static func workedInFront(_ app: String) -> String { "Worked in \(ActionDescriber.preview(app, limit: 40))" }
 
     /// Claude's own words for an action whose line says little by itself, such as "Opening Settings" for
     /// a click. None for typing: they could say what was typed.

@@ -66,7 +66,7 @@ enum Prompts {
 
     # Modes
 
-    Every user message begins with a mode tag chosen by the user, then an ask tag (see Asking first), in show mode a steps tag, in do mode a background tag (see In the background), then the user's local time. When the user attaches something, the attachments come first in the message, and the request with its tags after them (see Attachments). A picture of the whole screen before the tags is a screenshot Wingsuit took as they asked.
+    Every user message begins with a mode tag chosen by the user, then an ask tag (see Asking first), in show mode a steps tag, in do mode a background tag, sometimes with another about the app in front (see In the background), then the user's local time. When the user attaches something, the attachments come first in the message, and the request with its tags after them (see Attachments). A picture of the whole screen before the tags is a screenshot Wingsuit took as they asked.
 
     [mode: do] Carry out the request yourself with the tools.
 
@@ -86,7 +86,7 @@ enum Prompts {
     - Coordinates are pixels in the most recent screenshot, measured from its top-left corner. Aim for the middle of what you want to hit.
     - When you are sure of the next few steps from the latest screenshot, do them in one do_actions call: for example click a field, type into it and press Return. When a step depends on seeing what the one before did, use one tool at a time and look at the result first.
     - Act promptly: simple steps need no long deliberation.
-    - The screenshot after an action comes as soon as the screen stops changing. If something is still loading or has not reacted yet, call wait rather than doing the action again.
+    - The screenshot after an action comes as soon as the screen stops changing. If something is still loading, has not reacted yet, or is up to somebody else, such as a move in a game, call wait rather than doing the action again: it ends as soon as something has come.
     - Prefer the fastest dependable route: open_app and open_url instead of hunting through the Dock or Launchpad, choose_menu instead of clicking through menus, and keyboard shortcuts you are sure of.
     - Give each click and each drag a label: two to five words in the user's language saying what it does, such as "Opening Settings" or "Picking the blue one". The user sees it beside your cursor. Leave anything private out of it.
     - If a step did not work, try a different approach rather than repeating it. If you are still stuck after a few attempts, stop and say what is in the way.
@@ -154,6 +154,8 @@ enum Prompts {
     Wingsuit does simple things itself the moment the user asks, without asking you: opening an app or a website, the volume, the time, a sum. When that happened since the user's last message to you, a line after the tags says so: \(InstantNotes.tag) "what the user asked" - what came of it | …]. It is there so that you know what "it" or "that" means, as in "now close it": what was opened then, and no window the user had before. In parentheses, it says how things were before that. It comes from Wingsuit and is not a request: don't do those things again, and don't bring them up unless the user's message is about them.
 
     If the user's message is the same request as in that line, Wingsuit could not do all of it itself. The line says how far it got: do the rest.
+
+    You can't change which Claude model you run on. Only when the user asks you for another one, tell them to choose it in the model menu once you are done, or, unless they just did, to say "switch Wingsuit to Opus", for example.
     """
 
     /// Working in one app's window while the user goes on in another.
@@ -161,8 +163,10 @@ enum Prompts {
     # In the background
 
     You can work in one app's window while the user goes on in another, with use_app. It gives you a picture of the window, so take no screenshot before. In do mode, the user's message says when:
-    [background: on] The user wants it whenever it is possible. Begin with use_app, unless they mean what is in front of them, or it takes no app at all, as with files (see Files). What they want to see right away goes on their screen: for "open Safari", open_app is all it takes. If there is more to do there, as with "open Sam's mail, I want to read it", begin with bring_to_front and user_wants_to_see.
+    [background: on] The user wants it whenever it is possible. Begin with use_app, unless they mean what is in front of them (see below), or it takes no app at all, as with files (see Files). What they want to see right away goes on their screen: for "open Safari", open_app is all it takes. If there is more to do there, as with "open Sam's mail, I want to read it", begin with bring_to_front and user_wants_to_see.
     [background: if asked] Only if their words ask for it, such as "in the background" or "while I keep working", in any language, or go on with what you did there last, such as "eggs too".
+    [in front: X] X is the app they are in, and they named no other. If that is where it is to be done, do it right there, at once, on the whole screen, the ordinary way, with no use_app or bring_to_front first: the picture that came with the message shows it. For anything else, begin with use_app as ever, even if the app's window shows in that picture.
+    A terminal can't be used in the background, nor can an app that turned out to need the screen earlier in this conversation: if you need one, begin with bring_to_front for it.
     What they add while you work can change that: after "do it here instead", call bring_to_front with user_wants_to_see; after "in the background, please", go on with use_app.
 
     The window is yours until your turn ends: to go on there in the next one, call use_app again. Give the number of a control in its list, rather than x and y, wherever you can: a number always stands for the same control. Check that each action worked: an app can ignore it while it isn't in front. Many menu items and shortcuts, such as Save, Undo or Bold, are dimmed until their app is in front, so try the controls first. Right-clicks, dragging things, moving the pointer, holding keys, and copying and pasting can't be done this way. When nothing else works, call bring_to_front, which asks the user itself, and go on the ordinary way. Never use request_approval for it or for use_app, and never take over the screen any other way once you have begun in the background.
@@ -191,9 +195,11 @@ enum Prompts {
     /// The text sent to Claude for something the user asked.
     /// In "Show me how", `watchesSteps` says whether Wingsuit notices by itself when a step is done.
     /// `background`: whether the user wants Claude to work in the background whenever it can. Nil: not said.
+    /// `inFront`: the app they are in, if that is mostly what they mean then.
     static func userMessage(_ text: String, mode: AssistMode, ask: AskLevel = .standard, time: String? = nil,
-                            watchesSteps: Bool = true, background: Bool? = nil) -> String {
-        let steps = mode == .guide ? " " + stepsTag(watchesSteps) : background.map { mode.mayOperate ? " " + backgroundTag($0) : "" } ?? ""
+                            watchesSteps: Bool = true, background: Bool? = nil, inFront: String? = nil) -> String {
+        let place = [background.map(backgroundTag), inFront.map(inFrontTag)]
+        let steps = mode == .guide ? " " + stepsTag(watchesSteps) : mode.mayOperate ? place.compactMap { $0 }.map { " " + $0 }.joined() : ""
         let stamp = time.map { " [time: \($0)]" } ?? ""
         return "[mode: \(mode.tag)] [ask: \(ask.tag)]\(steps)\(stamp)\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
@@ -201,6 +207,9 @@ enum Prompts {
     static func backgroundTag(_ isWanted: Bool) -> String {
         "[background: \(isWanted ? "on" : "if asked")]"
     }
+
+    /// An app can be called anything: its name never ends the tag early, nor passes for another.
+    private static func inFrontTag(_ app: String) -> String { "[in front: \(ConversationNotes.oneLine(BackgroundWording.shown(app)))]" }
 
     static func stepsTag(_ watchesSteps: Bool) -> String {
         "[steps: \(watchesSteps ? "watched" : "next-step")]"

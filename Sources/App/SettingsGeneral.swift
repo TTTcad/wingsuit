@@ -20,13 +20,19 @@ struct GeneralSettingsTab: View {
                     Text("Accent color")
                     Text("Also colors Claude’s cursor.")
                 }
-                Picker(selection: Binding(get: { app.glowStyle }, set: { app.setGlowStyle($0) })) {
-                    ForEach(GlowStyle.allCases) { style in
-                        Text(style.title).tag(style)
-                    }
-                } label: {
+                Toggle(isOn: Binding(get: { app.glowsWhileWorking }, set: { app.setGlowsWhileWorking($0) })) {
                     Text("Glow while Claude works")
-                    Text(app.glowStyle.detail + (reducesMotion ? " With Reduce Motion on, it stays still." : ""))
+                    Text("The edge of the screen glows for as long as Claude is using it.")
+                }
+                if app.glowsWhileWorking {
+                    Picker(selection: Binding(get: { app.glowStyle }, set: { app.setGlowStyle($0) })) {
+                        ForEach(GlowStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    } label: {
+                        Text("Glow style")
+                        Text(app.glowStyle.detail + (reducesMotion ? " With Reduce Motion on, it stays still." : ""))
+                    }
                 }
                 Toggle(isOn: Binding(get: { app.showsWhatClaudeDoes }, set: { app.setShowsWhatClaudeDoes($0) })) {
                     Text("Show what Claude is doing beside its cursor")

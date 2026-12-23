@@ -3,6 +3,8 @@ import Foundation
 /// What instant commands are read by, besides the words themselves.
 struct InstantContext {
     var apps = InstantApps.none
+    /// The Claude models to choose from.
+    var models = ModelCatalog.choices(listed: [], auto: .fallback)
     /// Where the user is, such as “CA”: shops have a site for each country, and holidays differ.
     var region = "US"
     /// The language to answer in when the words don't tell, as “volume 30” doesn't.
@@ -112,6 +114,7 @@ private final class InstantReading {
         var wordCount = 0
         /// The word it is, when it is only one.
         var onlyWord: String?
+        var model: InstantModelWords?
     }
 
     // MARK: Several commands
@@ -128,8 +131,24 @@ private final class InstantReading {
                               mayMeanAnotherChat: commands.contains(.wingsuit(.showChat)) && !saysWhose,
                               namesNothing: parts.contains(where: \.namesNothing), leavesOutWhat: parts.last?.leavesOutWhat ?? false,
                               joinsOn: words.first.map { Self.joinsOn.contains($0.key) } == true || Self.goesAlong.contains(words.last?.key ?? "")
-                                  || words.suffix(2).map(\.key) == ["as", "well"])
+                                  || words.suffix(2).map(\.key) == ["as", "well"],
+                              agreesFirst: agreesFirst, model: parts.compactMap(\.model).first)
     }
+
+    /// Whether a “yes” or an “okay” is among the polite words left out before a command.
+    private var agreesFirst: Bool {
+        // Not at the end: “turn the volume down, okay?” agrees to nothing.
+        let said = 0..<stripped(words.indices, end: .loose).upperBound
+        // The whole as well: “go ahead and…” would be two pieces.
+        return ([said] + pieces(of: said)).contains { piece in
+            var agrees = false
+            _ = strippedStart(piece) { agrees = agrees || Self.agreeing.contains($0.joined(separator: " ")) }
+            return agrees
+        }
+    }
+
+    /// Of `politeStarts`, those that say yes. “Okay Wingsuit” only calls it.
+    private static let agreeing: Set<String> = ["yes", "yeah", "yep", "sure", "ok", "okay", "alright", "all right", "right", "go ahead and", "oui", "ouais", "d accord", "vas y"]
 
     /// Words that go on from something, at the start and at the end: “and the date”, “the date too”.
     private static let joinsOn: Set<String> = ["and", "also", "et", "aussi"]
@@ -258,6 +277,9 @@ private final class InstantReading {
     /// The commands put together: a site after a browser opens in that browser, and what makes no sense together, or could
     /// go wrong, is left to Claude.
     private func combined(_ parts: [Part]) -> [InstantCommand]? {
+        // “Open Claude and switch to Opus”: the one in there, which is for Claude.
+        if let model = parts.firstIndex(where: { $0.model?.isWingsuits == false }),
+           parts[..<model].flatMap(\.commands).contains(where: Self.showsOtherModels) { return nil }
         var commands: [InstantCommand] = []
         for next in parts.flatMap(\.commands) {
             guard let last = commands.last else {
@@ -315,6 +337,20 @@ private final class InstantReading {
         return commands
     }
 
+    /// Whether what it shows may have models of its own to choose from: an AI app, a code editor, a terminal or any page.
+    private static func showsOtherModels(_ command: InstantCommand) -> Bool {
+        switch command {
+        case .browser, .website, .search: return true
+        case .page(let action):
+            switch action {
+            case .newTab, .reopenTab, .nextTab, .previousTab, .tab, .newWindow, .newPrivateWindow, .refresh, .back, .forward: return true
+            default: return false
+            }
+        case .app(.open, let app): return InstantModels.areChosen(in: app)
+        default: return false
+        }
+    }
+
     /// Whether a website named after it is to open there: in a browser, a new tab or a new window.
     private static func isWhereSitesOpen(_ command: InstantCommand) -> Bool {
         switch command {
@@ -347,13 +383,15 @@ private final class InstantReading {
             }
             let written = keys(range)
             guard let found = InstantAfterwards.wish(written) ?? InstantAfterwards.wish(written.map { Self.frenchVerbs[$0] ?? $0 }) else { return nil }
+            // “Undo what you just did”, “put everything back”: while Claude works, that is what Claude did.
+            if justDone.claudeWorks, written.contains(where: ["you", "tu", "everything", "things", "tout"].contains) { return nil }
             wishes += Array(repeating: found, count: times)
         }
         guard let first = wishes.first, wishes.count <= InstantRequest.mostCommands, words.last.map({ Self.goesOn.contains($0.key) }) == false else { return nil }
 
         if first.wish == .close {
             guard justDone.opened, wishes.count == 1 else { return nil }
-            return InstantRequest(commands: [.closeOpened], language: first.language, leavesOutWhat: !isWhole)
+            return InstantRequest(commands: [.closeOpened], language: first.language, leavesOutWhat: !isWhole, agreesFirst: agreesFirst)
         }
         guard !justDone.steps.isEmpty || justDone.isAllBack else { return nil }
         for (index, one) in wishes.enumerated() {
@@ -364,7 +402,7 @@ private final class InstantReading {
         let steps = wishes.indices.map { justDone.steps.indices.contains($0) ? justDone.steps[$0] : [] }
         // “Put it back…” may go on with “to 50”.
         let mayGoOn = ["back", "revert"].contains(words[withoutSecondThoughts(words.indices)].last?.key ?? "")
-        return InstantRequest(commands: [.putBack(steps)], language: first.language, mayGoOn: mayGoOn, leavesOutWhat: !isWhole)
+        return InstantRequest(commands: [.putBack(steps)], language: first.language, mayGoOn: mayGoOn, leavesOutWhat: !isWhole, agreesFirst: agreesFirst)
     }
 
     private func hasDash(between one: InstantWord, _ next: InstantWord) -> Bool {
@@ -445,10 +483,12 @@ private final class InstantReading {
         zip(start..., phrase).allSatisfy { words[$0].key == $1 }
     }
 
-    private func strippedStart(_ range: Range<Int>) -> Range<Int> {
+    /// `leftOut`: called with each phrase that is.
+    private func strippedStart(_ range: Range<Int>, leftOut: ([String]) -> Void = { _ in }) -> Range<Int> {
         var range = range, isPolite = false
         while !range.isEmpty {
             if let phrase = Self.politeStarts.first(where: { $0.count <= range.count && isPhrase($0, at: range.lowerBound) }) {
+                leftOut(phrase)
                 range = (range.lowerBound + phrase.count)..<range.upperBound
                 isPolite = true
             } else if isPolite, range.count > 1, ["me", "m", "nous"].contains(words[range.lowerBound].key),
@@ -489,6 +529,8 @@ private final class InstantReading {
         var found: Part?
         for range in [whole, strippedStart(whole), loose] where found == nil && isOneSentence(range) { found = endsInTheMiddle(range) ? nil : phrase(range) }
         if found == nil, isOneSentence(strict) { found = timer(strict) ?? search(strict) }
+        // Before apps, whose names may sound like a model's.
+        if found == nil { found = model(strippedStart(whole)) }
         if found == nil { found = unlessInTheMiddle(loose, verbAndObject(loose) ?? placedApp(loose) ?? question(loose) ?? settingsPage(loose)) }
         // “Open Claude” names the app: it isn't calling Claude.
         if found == nil, loose.upperBound < whole.upperBound { found = unlessInTheMiddle(whole, verbAndObject(strippedStart(whole))) }
@@ -555,7 +597,7 @@ private final class InstantReading {
             dis dire dites dises|choisis choisir choisissez choisisses|tire tirer tirez tires|envoie envoyer envoyez envoies
             place placer placez places|stoppe stopper stoppez stoppes
             visite visiter visitez visites|navigue naviguer naviguez navigues|programme programmer programmez programmes
-            cree creer creez crees|supprime supprimer supprimez supprimes
+            cree creer creez crees|supprime supprimer supprimez supprimes|utilise utiliser utilisez utilises|repasse repasser repassez repasses
             previens prevenir prevenez previennes|avertis avertir avertissez avertisses|reveille reveiller reveillez reveilles
             amene amener amenez amenes|utilise utiliser utilisez utilises
             efface effacer effacez effaces|oublie oublier oubliez oublies|reactive reactiver reactivez reactives
@@ -1232,6 +1274,34 @@ private final class InstantReading {
             if places.contains(InstantNames.squashed(name)) { return (.elsewhere, rest) }
         }
         return nil
+    }
+
+    /// “Switch to Opus”, “use Sonnet 5.5”. `whole`: with what may stand at its end, some of which is only said of models: “… for now”.
+    private func model(_ whole: Range<Int>) -> Part? {
+        guard !context.models.isEmpty, !words[whole].dropFirst().contains(where: { $0.gap == .sentence }) else { return nil }
+        var range = whole
+        while let phrase = InstantModels.starts.first(where: { $0.count < range.count && isPhrase($0, at: range.lowerBound) }) {
+            range = (range.lowerBound + phrase.count)..<range.upperBound
+        }
+        let ends = InstantModels.ends + Self.politeEndsLoose
+        var inWingsuit = false
+        while let phrase = ends.first(where: { $0.count < range.count && isPhrase($0, at: range.upperBound - $0.count) }) {
+            range = range.lowerBound..<(range.upperBound - phrase.count)
+            // “… in Wingsuit”. “…, Wingsuit” only calls it.
+            if phrase.count > 1, phrase.last == "wingsuit" { inWingsuit = true }
+        }
+        guard !endsInTheMiddle(range) else { return nil }
+        // “À” is no article.
+        var keys = words[range].map { $0.key == "a" && text[$0.range].lowercased() == "à" ? "à" : $0.key }
+        guard let first = keys.first else { return nil }
+        keys[0] = Self.frenchVerbs[first] ?? first
+        guard var found = InstantModels.read(keys, offered: context.models, isAnApp: { context.apps.named($0) != .none }) else { return nil }
+        if inWingsuit { found.words = InstantModelWords(isWingsuits: true) }
+        // “Use Opus instead”, but not “… instead of Sonnet”, which says what it is about. And “use Opus too”: there is only one model at a time.
+        let all = self.keys(whole)
+        found.words.goesOn = all.contains(where: Self.goesAlong.contains) || zip(all, all.dropFirst()).contains { $0 == ("as", "well") }
+            || all.indices.contains { all[$0] == "instead" && all.dropFirst($0 + 1).first != "of" || all[$0] == "plutot" && all.dropFirst($0 + 1).first != "que" }
+        return Part(commands: [.wingsuit(found.action)], language: found.language, mayGoOn: found.mayGoOn, model: found.words)
     }
 
     // MARK: Verbs and their objects

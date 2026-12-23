@@ -17,6 +17,9 @@ protocol VoiceInput: AnyObject {
     /// How long a quiet after what was heard so far ends listening, in seconds, for words that are complete as they
     /// are, such as “stop”. Nil: as usual. Set whenever new words come in.
     var quietThatEnds: Double? { get set }
+    /// Whether what was heard so far sounds finished, and goes sooner for it (see `SoundsFinished`). Nil where that doesn't count, as with
+    /// “Send sooner when I sound finished” off. Set whenever new words come in.
+    var soundsFinished: Bool? { get set }
     /// Speech-like sound was heard while listening went on, or the last time it did.
     var heardSpeechLikeSound: Bool { get }
     /// Asked to finish before the microphone was even on.
@@ -249,17 +252,20 @@ struct WakeWordSettingsRows: View {
     @ObservedObject var app: AppState
     @ObservedObject var listener: WakeWordListener
 
-    static let footnoteWhenOn = "Say “Hey Wingsuit”, then what you need. Wingsuit sends it once you’ve been quiet for 3 seconds, "
-        + "or right away when you press the shortcut. It works while Claude is busy too: say “Hey Wingsuit, the other one”, "
-        + "or “Hey Wingsuit, stop”. While this is on, your microphone stays on and macOS shows its orange dot. Listening for "
-        + "“Hey Wingsuit” happens on this Mac only, and nothing it hears goes to Claude until you say “Hey Wingsuit”."
+    static let footnoteWhenOn = whenOn(sendsSooner: false)
+    static func whenOn(sendsSooner: Bool) -> String {
+        "Say “Hey Wingsuit”, then what you need. Wingsuit sends it once you’ve been quiet for 3 seconds, " + (sendsSooner ? SendsSoonerRow.inFootnotes : "")
+            + "or right away when you press the shortcut. It works while Claude is busy too: say “Hey Wingsuit, the other one”, "
+            + "or “Hey Wingsuit, stop”. While this is on, your microphone stays on and macOS shows its orange dot. Listening for "
+            + "“Hey Wingsuit” happens on this Mac only, and nothing it hears goes to Claude until you say “Hey Wingsuit”."
+    }
     static let footnoteWhenOff = "Talk to Wingsuit without pressing anything."
     static let keepListeningFootnote = "After Wingsuit answers something you said, it listens for 3 more seconds, so you can just keep talking."
 
     var body: some View {
         Toggle(isOn: Binding(get: { app.listensForWakeWord }, set: { app.setListensForWakeWord($0) })) {
             Text("Listen for “Hey Wingsuit”")
-            Text(app.listensForWakeWord ? Self.footnoteWhenOn : Self.footnoteWhenOff)
+            Text(app.listensForWakeWord ? Self.whenOn(sendsSooner: app.maySendSooner) : Self.footnoteWhenOff)
         }
         if listener.status != .off {
             WakeStatusLine(status: listener.status, accent: app.accent) { app.followWakeRemedy() }

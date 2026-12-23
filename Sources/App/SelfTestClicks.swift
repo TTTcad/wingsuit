@@ -297,6 +297,157 @@ extension SelfTest {
         router.beginTurn(mode: .act)
         await fresh()
 
+        // MARK: Waiting for as long as it takes
+
+        /// From so many seconds after now, the screen has something new on it.
+        func reacts(after seconds: Double) {
+            let start = Date()
+            show = { _ in Date().timeIntervalSince(start) >= seconds ? reacted : nil }
+        }
+        await fresh()
+        var pointers: [Bool?] = []
+        show = { _ in
+            pointers.append(capturer.lastAskedForPointer)
+            return nil
+        }
+        _ = await call("wait", ["seconds": 2])
+        check("a wait looks at the pointer as well, as Claude did: a large one would count as a change", pointers.count > 2 && pointers.allSatisfy { $0 == true },
+              otherwise: "\(pointers)")
+        await fresh()
+        reacts(after: 0.8)
+        started = Date()
+        reply = await call("wait", ["seconds": 8])
+        took = Date().timeIntervalSince(started)
+        check("a wait ends soon after what Claude waits for has come", !reply.isError && reply.images.count == 1 && showsBox(reply, reactedBox)
+                && reply.text.hasPrefix("Waited ") && reply.text.contains(": the screen has changed and come to rest. The screen now")
+                && took >= 0.8 + WaitWatch.stillFor && took < 4, otherwise: String(format: "%.2f s, %d looks; ", took, looks) + reply.text)
+        started = Date()
+        reply = await call("wait", ["seconds": 2])
+        took = Date().timeIntervalSince(started)
+        check("and lasts when nothing is new since Claude looked", reply.text.hasPrefix("Waited the whole 2 seconds: next to nothing on the screen has changed.")
+                && took >= 1.95 && took < 3, otherwise: String(format: "%.2f s; ", took) + reply.text)
+        await fresh()
+        show = { number in changing[number % 2] }
+        started = Date()
+        reply = await call("wait", ["seconds": 3])
+        took = Date().timeIntervalSince(started)
+        check("a screen that never comes to rest doesn’t end it", reply.text.hasPrefix("Waited the whole 3 seconds: the screen has changed, and may not be done yet.")
+                && took >= 2.95 && took < 4, otherwise: String(format: "%.2f s; ", took) + reply.text)
+        await fresh()
+        reacts(after: 0)
+        started = Date()
+        reply = await call("wait", ["seconds": 3, "whole_time": true])
+        took = Date().timeIntervalSince(started)
+        check("nor does anything where Claude wants the whole time", reply.text.hasPrefix("Waited. The screen now") && looks == 1 && took >= 2.95,
+              otherwise: String(format: "%.2f s, %d looks; ", took, looks) + reply.text)
+        // Turned down by use_app, as the user is in the only window there is, Claude waits for them to leave it. That they pause there is no sign of it.
+        // Nor is it once it has had the screen for something, and has gone on in the background since.
+        router.background.hasBegun = true
+        for (consent, hasScreen) in [(.notAsked, false), (.given, false), (.given, true)] as [(BackgroundWork.Consent, Bool)] {
+            router.background.consent = consent
+            if hasScreen { router.background.front.lend(router.backgroundHooks) } else { await router.background.front.begin(router.backgroundHooks, givesBack: false) }
+            await fresh()
+            reacts(after: 0.3)
+            started = Date()
+            reply = await call("wait", ["seconds": 4])
+            took = Date().timeIntervalSince(started)
+            check(hasScreen ? "while the user lets it have the screen, it ends by itself again" : "nor what the user does, while Claude has begun in the background and is in no window (\(consent))",
+                  hasScreen ? reply.text.contains(": the screen has changed and come to rest.") && took < 3.8 : reply.text.hasPrefix("Waited the whole 4 seconds: ") && took >= 3.95,
+                  otherwise: String(format: "%.2f s; ", took) + reply.text)
+        }
+        (router.background.hasBegun, router.background.consent) = (false, .notAsked)
+        router.background.front.stop()
+        await fresh()
+        reacts(after: 0)
+        started = Date()
+        reply = await list([["action": "click", "x": 300, "y": 200], ["action": "wait", "seconds": 2], ["action": "click", "x": 400, "y": 200]])
+        let clicksApart = (events.last?.at ?? started).timeIntervalSince(events.first?.at ?? started)
+        check("or in the middle of a list, where nobody looks before the next click", reply.text.hasPrefix("Did all 3 actions: 1. Clicked. 2. Waited. 3. Clicked.")
+                && clicksApart >= 1.95, otherwise: String(format: "%.2f s; ", clicksApart) + reply.text)
+        await fresh()
+        reacts(after: 0)
+        started = Date()
+        reply = await list([["action": "click", "x": 300, "y": 200], ["action": "wait", "seconds": 8]])
+        took = Date().timeIntervalSince(started)
+        check("at its end, what the click itself showed is given time to be followed by more", reply.text.hasPrefix("Did all 2 actions: 1. Clicked. 2. Waited ")
+                && reply.text.contains(": nothing more has shown since the action before it.") && took >= WaitWatch.stillAfterAction && took < 5,
+              otherwise: String(format: "%.2f s; ", took) + reply.text)
+        await fresh()
+        reacts(after: 0)
+        started = Date()
+        let speaking = Task { @MainActor in
+            for _ in 0..<12 {
+                router.talk.typed()
+                await snooze(0.25)
+            }
+            router.talk.typingEnded()
+        }
+        reply = await call("wait", ["seconds": 8])
+        took = Date().timeIntervalSince(started)
+        await speaking.value
+        check("while the user is writing something to Claude, it goes on", took >= 2.9 && took < 7, otherwise: String(format: "%.2f s; ", took) + reply.text)
+        await fresh()
+        let waiting = Task { @MainActor in await call("wait", ["seconds": 8]) }
+        await snooze(1.5)
+        started = Date()
+        router.cancelTurn()
+        reply = await waiting.value
+        check("Stop ends it at once", reply.isError && reply.images.isEmpty && Date().timeIntervalSince(started) < 0.5, otherwise: reply.text)
+        router.endTurn()
+        router.beginTurn(mode: .act)
+        await fresh()
+
+        // MARK: An app that comes to the front
+
+        let formerLookup = AppLookup.override, formerFrontApp = router.frontAppProcessID
+        let frame = CGRect(x: 60, y: 60, width: 900, height: 600)
+        func window(_ number: UInt32, of app: Int32) -> WindowFacts {
+            WindowFacts(windowID: number, bundleID: nil, appName: "", processID: app, frame: frame, layer: 0)
+        }
+        var windows = [window(1, of: 10), window(2, of: 20)], frontApp: pid_t = 10
+        var lookup = AppLookup.nothing
+        lookup.windowsInFront = { windows }
+        AppLookup.override = lookup
+        router.frontAppProcessID = { frontApp }
+        router.openingRecorder = { _ in
+            frontApp = 20
+            windows.reverse()
+        }
+        show = { _ in reacted }
+        started = Date()
+        reply = await call("open_app", ["name": "Notes"])
+        took = Date().timeIntervalSince(started)
+        check("an app whose window was on the screen all along is seen soon", !reply.isError && showsBox(reply, reactedBox) && looks >= 2 && took < 0.85,
+              String(format: "%.2f s, %d looks", took, looks))
+        // It is slower to come than Wingsuit waits, or goes by a name like that of the app in front.
+        (windows, frontApp) = ([window(1, of: 10), window(2, of: 20)], 10)
+        router.openingRecorder = { _ in }
+        reacts(after: 0.7)
+        started = Date()
+        reply = await call("open_app", ["name": "Notes"])
+        took = Date().timeIntervalSince(started)
+        check("an app that isn’t in front yet gets as long as ever", !reply.isError && showsBox(reply, reactedBox) && took >= SettleRule.openedApp.minimum,
+              otherwise: String(format: "%.2f s, %d looks", took, looks))
+        windows = [window(1, of: 10)]
+        frontApp = 10
+        router.openingRecorder = { _ in
+            frontApp = 20
+            Task { @MainActor in
+                await snooze(1.6)
+                windows.insert(window(3, of: 20), at: 0)
+            }
+        }
+        show = { _ in windows.count == 2 ? reacted : nil }
+        started = Date()
+        reply = await call("open_app", ["name": "Notes"])
+        took = Date().timeIntervalSince(started)
+        check("one that takes longer to start is seen with its window", !reply.isError && showsBox(reply, reactedBox) && took >= 1.6 && took < 3.4,
+              String(format: "%.2f s, %d looks", took, looks))
+        router.openingRecorder = nil
+        router.frontAppProcessID = formerFrontApp
+        AppLookup.override = formerLookup
+        await fresh()
+
         // MARK: A few actions in one go
 
         /// How many looks there were before the first key of a list.

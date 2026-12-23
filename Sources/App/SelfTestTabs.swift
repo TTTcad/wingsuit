@@ -272,8 +272,8 @@ extension SelfTest {
         let after = await fit(of: window)
         state.setWakeForPreview(on: false, status: .off)
         let back = await fit(of: window)
-        check("when settings show up in a tab, the window grows to show them too, and shrinks once they go",
-              before.map { before in after.map { $0.window > before.window + 10 && !$0.scrolls } ?? false } ?? false
+        check("when settings show up in a tab, the window grows to show them too, as far as there is room, and shrinks once they go",
+              before.map { before in after.map { $0.window > before.window + 10 && (!$0.scrolls || abs($0.window - limit) < 1) } ?? false } ?? false
                   && back.map { abs($0.window - (before?.window ?? 0)) < 1 } ?? false,
               otherwise: [before, after, back].map { $0?.description ?? "not measured" }.joined(separator: "; "))
 
@@ -343,7 +343,7 @@ extension SelfTest {
         // sounds. Claude: Show me how moving on, thinking less, and three that came later too: looking
         // things up on the web, doing simple things instantly, and working in the background. Memory: remembering.
         // Privacy: the history. Saved: none.
-        let wanted: [SettingsTab: Int] = [.general: 6, .voice: 6, .claude: 5, .memory: 1, .privacy: 1, .saved: 0]
+        let wanted: [SettingsTab: Int] = [.general: 7, .voice: 7, .claude: 5, .memory: 1, .privacy: 1, .saved: 0]
         var found: [String] = []
         var addFields: [SettingsTab] = []
         for tab in SettingsTab.allCases {
@@ -355,7 +355,7 @@ extension SelfTest {
             if field("Something Claude should always know, like “I use Chrome”", in: window) != nil { addFields.append(tab) }
         }
         let expected = SettingsTab.allCases.map { "\($0.title) \(wanted[$0] ?? -1)" }
-        check("every switch is on the tab it belongs to: the 13 from before there were tabs, updates, web lookups, what Claude is doing, simple things, working in the background and the closest voice", found == expected,
+        check("every switch is on the tab it belongs to: the 13 from before there were tabs, updates, web lookups, what Claude is doing, simple things, working in the background, the closest voice, the glow and sending sooner", found == expected,
               otherwise: found.joined(separator: ", "))
         check("what is remembered can be added to on Memory, and nowhere else", addFields == [.memory],
               otherwise: addFields.map(\.title).joined(separator: ", "))

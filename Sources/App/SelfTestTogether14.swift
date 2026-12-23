@@ -482,6 +482,29 @@ extension SelfTest {
             _ = await ended(world)
             check("nor is “\(words)”", world.rig.events == 0 && harness.toolResults.last?.text.contains(BackgroundWording.prefersBackground) == true, otherwise: "\(world.rig.events) events, \(harness.toolResults.last?.text ?? "")")
         }
+        // They are in the only window of an app: it is taken for what they say about that app, and for nothing else.
+        let known = state.instant.catalog.apps.apps, notes = BackgroundRig.notes
+        state.instant.catalog.use(known + [InstantApp(bundleID: notes.bundleID ?? "", name: notes.name)])
+        // Claude is only told of the app along with a picture of the screen.
+        state.sendsFirstLook = true
+        defer {
+            state.instant.catalog.use(known)
+            state.sendsFirstLook = false
+        }
+        // With the third, Claude isn't told of the app: that the words name it is all there is to go by.
+        for (words, isAbout, isTold) in [("Add milk to my notes", true, true), ("Search the web for flights to Rome", false, false), ("Search the web for flights to Rome, and put them in my notes", true, false)] {
+            await tidy(world)
+            world.router.background.forgetConversation(isNew: true)
+            world.rig.front = notes
+            world.rig.app.change { $0.remove($0.children[1]) }
+            // Written small, the name is none in what the stand-in for Claude is told to do.
+            _ = await begin(world, words, [["tool": "use_app", "args": ["app": "notes"]], ["say": "Hm"]])
+            _ = await ended(world)
+            let used = harness.toolResults.last { $0.tool == "use_app" }?.text ?? ""
+            let wasTold = harness.receivedBlocks.last?.last?["text"]?.stringValue?.contains("[in front: Notes]") == true
+            check((isAbout ? "in the app the request names, Claude goes on in front of them" : "their window stays theirs for what has nothing to do with it") + (isTold ? "" : ", without having been told of it"),
+                  wasTold == isTold && (isAbout ? used.hasPrefix(BackgroundWording.isHereWithThem("Notes")) : used == BackgroundWording.userIsInOnly("Notes")), otherwise: "told \(wasTold): \(used.prefix(200))")
+        }
     }
 
     /// Claude's question from a saved request, say, takes its answer in the mode of that. With the chat closed nothing shows that, so it does only for as
@@ -594,6 +617,19 @@ extension SelfTest {
             if isOn { check("and keeps off the screen", harness.received.last?.contains("[background: on]") == true && !state.overlay.model.showsControlGlow) }
             _ = await ended(world)
         }
+        // By then they are at work in the very app it is about, in its only window: they didn't ask from there, so that stays theirs.
+        await tidy(world)
+        state.setWorksInBackground(true)
+        world.rig.front = BackgroundRig.notes
+        world.rig.app.change { $0.remove($0.children[1]) }
+        waiting.hands = { Hands(sinceKey: 0.2, sinceClick: 5) }
+        let next = "Next thing FAKE:[{\"tool\":\"use_app\",\"args\":{\"app\":\"Notes\"}},{\"say\":\"Went on.\"}]"
+        if let order = try? TimerOrder(ToolArguments(["seconds": 1, "name": "Oven", "say": "Now.", "then": .string(next)]), now: Date(), calendar: .current) { _ = try? waiting.setTimer(order) }
+        let before = harness.received.count
+        let came = await waitUntil(5) { harness.received.count > before }
+        let isOver = await ended(world)
+        let used = harness.toolResults.last { $0.tool == "use_app" }?.text ?? ""
+        check("what comes by itself doesn't take the window the user is at work in by then", came && isOver && used == BackgroundWording.userIsInOnly("Notes"), otherwise: "came \(came), \(used.prefix(160))")
         // They are typing in one of Wingsuit's own windows, which any request takes the keyboard from.
         await tidy(world)
         state.setWorksInBackground(true)
@@ -1027,6 +1063,23 @@ extension SelfTest {
               && harness.toolResults.last?.tool == "click" && harness.toolResults.last?.isError == false && world.rig.events > 0, otherwise: "\(kinds()), \(first().prefix(80)); \(harness.toolResults.last?.text.prefix(200) ?? "")")
         check("it counts among the pictures the conversation can hold, with the one after the click", world.router.imagesReturned == pictures + 2, otherwise: "\(pictures), then \(world.router.imagesReturned)")
         check("the request itself is as it was", harness.receivedBlocks.last?.last?["text"]?.stringValue?.hasPrefix("[mode: do]") == true)
+
+        // “Work in the background when possible”, and nothing says that they mean another app than the one they are in.
+        state.setWorksInBackground(true)
+        for (words, isMeant) in [("Open the first message", true), ("Open the first message in Safari", false)] {
+            await tidy(world)
+            world.router.background.forgetConversation(isNew: true)
+            world.rig.appAtPlace = { _ in BackgroundRig.pages }
+            _ = await begin(world, words, [click, ["say": "Opened"]])
+            _ = await ended(world)
+            let tags = harness.receivedBlocks.last?.last?["text"]?.stringValue?.split(separator: "\n").first.map(String.init) ?? ""
+            let done = harness.toolResults.last { $0.tool == "click" }
+            check(isMeant ? "with the switch on, Claude is told which app is in front, sees it, and can click right away" : "with another app named, it isn't, and the switch counts",
+                  isMeant ? kinds() == ["text", "image", "text"] && tags.contains("[in front: Pages]") && done?.isError == false && world.rig.events > 0
+                      : kinds() == ["text"] && !tags.contains("in front") && done?.text.contains(BackgroundWording.prefersBackground) == true && world.rig.events == 0,
+                  otherwise: "\(kinds()) \(tags), \(world.rig.events) events: \(done?.text.prefix(200) ?? "")")
+        }
+        state.setWorksInBackground(false)
 
         for (words, why) in [("Remind me at 5 to call the bank", "when it plainly isn't about the screen"), ("In the background, sort my notes", "when Claude is to keep off the screen")] {
             await tidy(world)

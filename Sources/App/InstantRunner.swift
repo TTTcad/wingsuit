@@ -44,7 +44,7 @@ final class InstantRunner {
         }
     }
 
-    private enum Outcome: Equatable {
+    enum Outcome: Equatable {
         case done(InstantDetail)
         case failed(InstantFailure)
         case forClaude
@@ -82,7 +82,13 @@ final class InstantRunner {
     var frontChanges: (_ bundleID: String?) -> Void = { _ in }
     /// Takes the chat out of a picture of the screen that is about to be taken, and puts it back.
     var chatIsInPictures: (Bool) -> Void = { _ in }
-    var carryOutOwn: (InstantOwnAction) -> Void = { _ in }
+    var carryOutOwn: (InstantOwnAction) async -> Outcome = { _ in .done(.none) }
+    /// Which of Claude's models is in use, and how to go back to one; false if it can't be now.
+    var modelInUse: () -> ModelOption? = { nil }
+    var goBackToModel: (ModelOption) -> Bool = { _ in false }
+    /// The one that takes over once Claude is done, and how to change that; false if Claude is done already.
+    var nextModel: () -> ModelOption? = { nil }
+    var changeNextModel: (ModelOption?) -> Bool = { _ in false }
     var timers: () -> InstantTimers? = { nil }
     var region: () -> String = { Locale.current.region?.identifier ?? "US" }
     /// Now; the self-test's own time stands still.
@@ -388,8 +394,14 @@ final class InstantRunner {
                 return count > 0 ? .done(.count(count)) : .failed(.noTimer)
             }
         case .wingsuit(let action):
-            carryOutOwn(action)
-            return .done(.none)
+            let before = modelInUse(), next = nextModel()
+            let outcome = await carryOutOwn(action)
+            if case .model(let model) = action, let before, case .done(.model(let wasInUse, waits: false)) = outcome {
+                changes.note(.model(from: before, to: wasInUse ? before : model))
+            } else if let before, case .done(.model(_, waits: true)) = outcome {
+                changes.note(.nextModel(from: next, to: nextModel(), inUse: before))
+            }
+            return outcome
         case .putBack(let steps): return await putBack(steps.count, id: id)
         case .closeOpened: return await closeOpened(id: id)
         }
@@ -438,6 +450,13 @@ final class InstantRunner {
             case .changedSince: return .leftAlone(.window, level: nil)
             case .gone, .failed: return .failed(.window)
             }
+        case .model(let before, let after):
+            guard modelInUse()?.id == after.id else { return .leftAlone(.model, level: nil) }
+            return goBackToModel(before) ? .model(before.title) : .failed(.model)
+        case .nextModel(let before, let after, let inUse):
+            // Claude was done just then: the other one has taken over.
+            guard nextModel()?.id == after?.id, changeNextModel(before) else { return await putBack(.model(from: before ?? inUse, to: after ?? inUse)) }
+            return before.map { .modelWaits($0.title) } ?? .modelStays(inUse.title)
         case .hiding(let apps, let name, let wasInFront):
             let hidden = apps.filter { !hands.appsShowing.contains($0) && !isOffLimits($0) }
             guard !hidden.isEmpty else { return .leftAlone(.hiding, level: nil) }

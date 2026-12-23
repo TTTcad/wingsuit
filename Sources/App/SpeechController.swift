@@ -174,6 +174,8 @@ final class SpeechController {
     /// When listening started, and when there were last new words; on `Self.clock`.
     private var startedAt = 0.0
     private var lastWordsAt: Double?
+    /// When the words last said more, and weren't only written another way: an “umm” after that is somebody thinking.
+    private var newWordsAt: Double?
     /// Tells someone talking from the sound of the room, from the microphone's level.
     private var activity = VoiceActivity()
     /// Listening ended although the user may still have been talking.
@@ -187,6 +189,8 @@ final class SpeechController {
     /// After what was heard so far, a quiet of this many seconds ends listening, if it ends by itself. Nil: as `timings`
     /// have it. The app sets it whenever new words come in.
     var quietThatEnds: Double?
+    /// Whether what was heard so far sounds finished; see `VoiceInput`.
+    var soundsFinished: Bool?
     private var silenceTimer: Task<Void, Never>?
     private var finishTimer: Task<Void, Never>?
     /// `quietForCommand` for what was heard last, when it goes, and the wait for that once the microphone is off, which was at
@@ -197,6 +201,9 @@ final class SpeechController {
     /// holds until there are more words than these.
     private var hasMoreToSay = false
     private var wordsBeforeMore = 0
+    /// How many words there were when somebody took over what was being listened to, and when that was: see `takeOver`.
+    private var wordsTakenOver = 0
+    private var takenOverAt: Double?
     private var commandTimer: Task<Void, Never>?
     private var stoppedAt = 0.0
     /// The microphone is off, and recognition has yet to hear what was only kept since it was asked for its last word.
@@ -238,9 +245,12 @@ final class SpeechController {
         spoken = SpokenText()
         startedAt = Self.clock()
         lastWordsAt = nil
+        newWordsAt = nil
         command = nil
         quickEnd = QuickEnd(longestWait: longestWaitForCommand)
         hasMoreToSay = false
+        wordsTakenOver = 0
+        takenOverAt = nil
         letGoAt = nil
         lastPieceAt = nil
         activity = VoiceActivity()
@@ -254,6 +264,7 @@ final class SpeechController {
         finishRequestedWhileStarting = false
         self.timings = timings
         quietThatEnds = nil
+        soundsFinished = nil
         let id = sessionID
         Task { await self.begin(language: language, id: id) }
     }
@@ -361,6 +372,8 @@ final class SpeechController {
         // With “Focus on the closest voice” on, all of that may be heard once more for reasons of its own, and written a little differently.
         hasMoreToSay = quickEnd.isAsking || (focus != nil && !hasHeardOthers && !spoken.text.isEmpty)
         wordsBeforeMore = spoken.wordCount
+        wordsTakenOver = hasHeardOthers ? 0 : spoken.wordCount
+        takenOverAt = now
         quickEnd.goOn()
         letGoAt = nil
         if hasHeardOthers {
@@ -414,6 +427,7 @@ final class SpeechController {
         stage = .listening
         startedAt = Self.clock()
         lastWordsAt = nil
+        newWordsAt = nil
         activity = VoiceActivity(ignoringUntil: startedAt + Self.settling)
         Log.write("Listening (\(recognizer?.locale.identifier ?? "rehearsal"))")
         onStarted?()
@@ -782,7 +796,9 @@ final class SpeechController {
         } else if let text {
             let before = spoken.text
             spoken.update(text, endsPhrase: endsPhrase)
-            if spoken.text != before { wordsCame() }
+            // Where a request goes as soon as it can, one that is only written another way at the end of the phrase doesn't wait all over again.
+            let waitsNoLonger = soundsFinished != nil && endsPhrase && !quickEnd.isAsking && SoundsFinished.saysNoMore(spoken.text, than: before)
+            if spoken.text != before { wordsCame(at: waitsNoLonger ? lastWordsAt : nil, sayMore: SoundsFinished.saysMore(spoken.text, than: before)) }
         }
         guard isOver, id == recognitionID, stage == .listening || stage == .finishing else { return }
 
@@ -837,8 +853,9 @@ final class SpeechController {
         return true
     }
 
-    /// What was made out so far has changed: just now, or at another time.
-    private func wordsCame(at time: Double? = nil) {
+    /// What was made out so far has changed: just now, or at another time. `sayMore`: it says more than before, for certain and since then.
+    private func wordsCame(at time: Double? = nil, sayMore: Bool = false) {
+        if sayMore || newWordsAt == nil { newWordsAt = time ?? Self.clock() }
         guard countsWords else {
             undecidedWordsAt = time ?? Self.clock()
             return
@@ -892,7 +909,7 @@ final class SpeechController {
             case .go: return deliverCommand()
             }
         }
-        if letGoAt == nil, let timings = timings?.ending(afterQuiet: quietThatEnds) {
+        if letGoAt == nil, let timings = timings.map(endingSooner) {
             // Words that may be the user's are given the time until that is known, as an “umm” is. Not where a television was on a moment ago.
             let undecided = aTelevisionWasOn ? nil : undecidedWordsAt.map { $0 + Self.silentLikeUser + 0.6 - timings.speechLingers }
             switch timings.verdict(startedAt: startedAt, now: now, lastWordsAt: lastSaidAt, lastFillerAt: [activity.lastFillerAt, undecided].compactMap { $0 }.max(),
@@ -926,12 +943,21 @@ final class SpeechController {
         }
     }
 
+    /// The rules for what was heard so far. What sounds finished goes sooner, if the user said it since they took over (see `takeOver`), and if nobody
+    /// else is there: then it can turn out late whose words are whose.
+    private func endingSooner(_ timings: ListeningTimings) -> ListeningTimings {
+        let timings = timings.ending(afterQuiet: quietThatEnds)
+        // The number of words alone doesn't tell: the last one said before may only be written after that. See `ListeningTimings.saidAfterTakingOver`.
+        guard soundsFinished == true, spoken.wordCount > wordsTakenOver, again == nil, !quickEnd.isAsking, near?.othersAreThere != true else { return timings }
+        return timings.endingSooner(facts, mayChangeUntil: hearsAgainUntil + CatchingUp.longestTail)
+    }
+
     /// What is known now of what was heard, for a whole command.
     private var facts: QuickEnd.Facts {
         QuickEnd.Facts(command: command, lastWordsAt: lastUsersWordsAt, lastVoiceAt: activity.lastVoiceAt, voiceEndedAt: activity.voiceEndedAt,
                        lastSoundAt: activity.lastUserSoundAt, lastFillerAt: activity.lastFillerAt, voicedSince: activity.voicedSince,
                        ignoredUntil: activity.ignoredUntil, mayHaveMore: Self.clock() < hearsAgainUntil + CatchingUp.longestTail,
-                       isClosestVoice: near?.tellsClosest == true)
+                       isClosestVoice: near?.tellsClosest == true, newWordsAt: newWordsAt.map(activity.whenSaid), takenOverAt: takenOverAt)
     }
 
     /// A whole command was heard, and nothing more came: it goes at once.

@@ -124,6 +124,9 @@ struct InstantKeys: Equatable {
 
     private static func isXcode(_ bundleID: String) -> Bool { bundleID.lowercased() == "com.apple.dt.xcode" }
 
+    /// Code editors, and apps for running commands.
+    static func isForCode(_ bundleID: String) -> Bool { [.codeEditor, .terminal].contains(Family(bundleID)) }
+
     /// JetBrains' code editors, and Android Studio, which is made of theirs.
     private static func isJetBrains(_ bundleID: String) -> Bool {
         let id = bundleID.lowercased()

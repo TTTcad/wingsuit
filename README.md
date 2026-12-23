@@ -53,7 +53,7 @@
 
 <table align="right"><tr><td width="370" height="306" valign="top">
   <img src="docs/images/instant.png" alt="A screen that turns from light to dark. At the top of it, a small pill with a bolt says “Dark Mode is on.”"><br>
-  <b>Simple things, instantly.</b> “Turn on Dark Mode”, “Volume 40%”: Wingsuit does it itself, the moment you ask, in English or French.
+  <b>Simple things, instantly.</b> “Turn on Dark Mode”, “Switch to Opus”: Wingsuit does it itself, the moment you ask, in English or French.
 </td></tr></table>
 <br clear="both">
 
@@ -119,7 +119,7 @@
 
 <table align="right"><tr><td width="370" height="306" valign="top">
   <img src="docs/images/yours.png" alt="Four small screens with Wingsuit in pink, blue, orange and green, with different glows around the edge and the chat in three sizes."><br>
-  <b>Make it yours.</b> Pick any color, one of three chat sizes, and how the edge of the screen glows while Claude works.
+  <b>Make it yours.</b> Pick any color, one of three chat sizes, and how the edge of the screen glows while Claude works, or that it doesn’t.
 </td></tr></table>
 <br clear="both">
 
@@ -140,7 +140,7 @@
 
 <a name="privacy"></a>**What goes to Claude.** Your requests, what you attach, what Claude remembers about you, and pictures of your screen: while Claude helps you, and while Wingsuit watches for something you asked about. Also what’s in a window Claude uses in the background and the titles of its app’s others, the files it reads in folders you choose and the names of the others there, and the steps of a task you teach it, with small pictures, once you click Done. All of it goes to Anthropic under your own Claude account, as in any conversation with Claude. So do the words Claude searches the web for, unless you turn web searches off. When you talk, macOS turns your words into text, and Apple may do that on its servers. Wingsuit itself only goes online for its updates, which come from GitHub. [More about privacy](docs/guide.md#privacy)
 
-**When it listens.** After you press the shortcut or the microphone button, until you’ve been quiet for a few seconds. Something simple, such as “volume up”, doesn’t wait that long: it’s done about half a second after you say it. After an answer to something you said, it listens for 3 more seconds, so you can just go on. A small dot at the top of the screen shows it. Wingsuit follows whoever is closest and loudest, and leaves out a television and people further away. With “Hey Wingsuit” on, the microphone stays on, but nothing goes to Claude until you say those words. [More about talking](docs/guide.md#talking-to-wingsuit)
+**When it listens.** After you press the shortcut or the microphone button, until you’ve been quiet for a few seconds. Something simple, such as “volume up”, doesn’t wait that long: it’s done about half a second after you say it. Nor does a request that plainly sounds finished, in English or French: it goes after about a second and a half, unless you turn that off. After an answer to something you said, it listens for 3 more seconds, so you can just go on. A small dot at the top of the screen shows it. Wingsuit follows whoever is closest and loudest, and leaves out a television and people further away. With “Hey Wingsuit” on, the microphone stays on, but nothing goes to Claude until you say those words. [More about talking](docs/guide.md#talking-to-wingsuit)
 
 **What it asks before doing.** Unless you change it, Claude asks before sending something other people will see, deleting for good, paying, installing, or changing security settings. You can have it ask more often, or never. What Wingsuit does by itself, without Claude, is never one of these. [More about asking](docs/guide.md#while-claude-works)
 

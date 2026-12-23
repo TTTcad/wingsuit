@@ -414,9 +414,10 @@ extension SelfTest {
             overlay.setControlGlow(false)
             overlay.model.reducesMotion = formerReducesMotion
             state.setGlowStyle(.standard)
+            state.setGlowsWhileWorking(true)
         }
 
-        check("at first the glow is Soft, as it always was", state.glowStyle == .soft && overlay.model.glowStyle == .soft)
+        check("at first the glow is Soft, as it always was, and on", state.glowStyle == .soft && overlay.model.glowStyle == .soft && state.glowsWhileWorking)
         var kept = true
         for style in GlowStyle.allCases {
             state.setGlowStyle(style)
@@ -479,6 +480,18 @@ extension SelfTest {
                   "\(overlay.glowViewForTesting?.runningAnimations.sorted() ?? [])")
         }
         overlay.model.reducesMotion = false
+
+        // Turned off in Settings while Claude works, and on again.
+        state.setGlowsWhileWorking(false)
+        let went = await waitUntil(2) { !overlay.isShownClickThrough && overlay.glowViewForTesting?.runningAnimations.isEmpty == true }
+        overlay.setControlGlow(false)
+        overlay.setControlGlow(true)
+        await snooze(0.1)
+        check("with the glow turned off in Settings, it goes at once and stays away, and that is kept",
+              went && !overlay.model.showsControlGlow && !overlay.isShownClickThrough && !AppState(defaults: harness.defaults).glowsWhileWorking)
+        state.setGlowsWhileWorking(true)
+        check("turned on again while Claude works, it is back", await waitUntil(2) { overlay.isShownClickThrough && overlay.glowViewForTesting?.isOn == true }
+              && AppState(defaults: harness.defaults).glowsWhileWorking && AppState(defaults: harness.defaults).glowStyle == state.glowStyle)
 
         // Off again.
         state.setGlowStyle(.pulse)

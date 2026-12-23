@@ -208,6 +208,8 @@ final class FrontKeeper {
     nonisolated static let opensWithin = 4.0
     /// For so long after it was opened, an app is still on its way, and may come forward more than once.
     nonisolated static let opensFor = 30.0
+    /// And one that is open already to come to the front.
+    nonisolated static let comesForwardIn = 3.0
     /// Once the request is over, what Claude did last can still bring an app forward.
     var watchesOnFor = 10.0
 
@@ -242,6 +244,8 @@ final class FrontKeeper {
     /// The apps Wingsuit itself is opening for the user, who has just asked it to, by bundle identifier, and until when they may
     /// be on their way.
     private var openedForUser: [String: Double] = [:]
+    /// The latest of them, and when. Asked for right before a request, it may only come to the front during that.
+    private var lastOpenedForUser: (bundleID: String, at: Double)?
     /// Until when an app that comes to the front is the one Claude has just asked for, whatever the user does meanwhile.
     private var expectedUntil = -Double.infinity
     private var stage = Stage.off
@@ -315,7 +319,7 @@ final class FrontKeeper {
 
     /// Claude opens an app, or brings one to the front, right now.
     func expectAnother() {
-        if stage == .lent { expectedUntil = Self.now + 3 }
+        if stage == .lent { expectedUntil = Self.now + Self.comesForwardIn }
     }
 
     /// The request is over.
@@ -369,10 +373,27 @@ final class FrontKeeper {
     /// background. That is as good as a click of their own.
     /// - Parameter bundleID: the app that will come forward, if it is known. It can take its time.
     func userAsks(for bundleID: String?) {
+        lastOpenedForUser = bundleID.map { ($0.lowercased(), Self.now) }
         guard stage != .off else { return }
         moves.note(forward: true)
         if let bundleID { openedForUser[bundleID.lowercased()] = Self.now + Self.opensFor }
     }
+
+    /// The app they asked for last, by its bundle identifier, for as long as it may still be on its way. One that was open already is there soon. One
+    /// that was only starting has been there once it shows a window: if they are in another app by then, they have gone there themselves.
+    func comingForUser(_ hooks: BackgroundHooks) -> String? {
+        guard let last = lastOpenedForUser, case let ago = Self.now - last.at, ago < Self.opensFor else { return nil }
+        guard let app = hooks.runningApps().first(where: { $0.bundleID?.lowercased() == last.bundleID }) else { return last.bundleID }
+        if (hooks.launchedAgo(app) ?? .infinity) > ago + 0.5 { return ago < Self.comesForwardIn ? last.bundleID : nil }
+        let windows = AppLookup.current.windowsInFront()
+        return OpenedWindow.isThere(of: app.processID, before: windows, now: windows) ? nil : last.bundleID
+    }
+
+    /// Claude has the screen right now. Once it has gone on in the background, it hasn't, even if the user has let it have that before.
+    var isLent: Bool { stage == .lent }
+
+    /// Whether an app is in front because Claude, which has the screen, has put it there, and not because the user went there.
+    func hasBrought(_ app: MenuApp) -> Bool { stage == .lent && broughtForward.contains(app.processID) && usersApp?.processID != app.processID }
 
     /// Whether the user is in an app themselves. One that has only just pushed itself forward doesn't count: that is, without a click or
     /// a shortcut of theirs right before.

@@ -14,7 +14,27 @@ extension AppState {
             // Seen through rather than taken away, which would lose its place in front.
             self?.panel?.window.alphaValue = on ? 1 : 0
         }
-        instant.carryOutOwn = { [weak self] action in self?.carryOut(action) }
+        instant.carryOutOwn = { [weak self] action in
+            switch action {
+            case .model(let model): return await self?.use(model) ?? .stopped
+            case .missingModel(let model, let others): return .failed(.noSuchModel(model, others: others))
+            default:
+                self?.carryOut(action)
+                return .done(.none)
+            }
+        }
+        instant.modelInUse = { [weak self] in self?.modelInUse }
+        instant.goBackToModel = { [weak self] model in
+            guard let self, self.phase == .idle else { return false }
+            self.switchModel(to: model.id)
+            return self.modelID == model.id
+        }
+        instant.nextModel = { [weak self] in self?.nextModel }
+        instant.changeNextModel = { [weak self] model in
+            guard let self, self.phase != .idle else { return false }
+            self.nextModel = model
+            return true
+        }
         instant.frontChanges = { [weak self] app in self?.router.background.front.userAsks(for: app) }
         instant.timers = { [weak self] in self?.instantTimers }
         instantTimers = InstantTimers(
@@ -40,7 +60,12 @@ extension AppState {
     static let secondsClaudeIsMeant = 120.0
 
     /// Claude has asked the user something with its last reply, and what they say now may be the answer.
-    var claudeAwaitsAnswer: Bool { claudeAskedAt.map { Date().timeIntervalSince($0) + secondsAhead < Self.secondsToAnswerClaude } ?? false }
+    var claudeAwaitsAnswer: Bool { canBeAnswered(claudeAskedAt) }
+
+    /// Whether what Claude asked then still waits for its answer.
+    func canBeAnswered(_ askedAt: Date?) -> Bool {
+        askedAt.map { Date().timeIntervalSince($0) + secondsAhead < Self.secondsToAnswerClaude } ?? false
+    }
 
     /// Where Claude works in the background, while the user has the screen.
     private var claudesPlace: ClaudesPlace? {
@@ -57,24 +82,32 @@ extension AppState {
     }
 
     /// What was done right here just before, for as long as “undo that” and “now close it” are about that. Not while Claude works, when
-    /// they are for Claude, nor once it has done something since.
+    /// they are for Claude, but for a model that is to come next; nor once it has done something since.
     private var justDone: InstantJustDone? {
-        guard phase == .idle, !instant.isRunning else { return nil }
+        guard !instant.isRunning else { return nil }
         let now = Date().addingTimeInterval(secondsAhead)
+        // A question of Claude's that has come or gone since is what “cancel that” is about.
+        guard phase == .idle else { return approval?.id == questionBesideNextModel ? instant.lastDone.meantWhileWorking(at: now) : nil }
         let filesAt = files.isWorking ? .distantFuture : filesChange.map { max($0.at, $0.endedAt ?? $0.at) }
         return instant.lastDone.meant(at: now, claudeEndedAt: secondsSinceClaude.map { now.addingTimeInterval(-$0) }, filesChangedAt: filesAt, work: instant.hands.usersWork)
     }
 
-    private func instantSituation(mode requestMode: AssistMode, hasAttachments: Bool) -> InstantRules.Situation {
+    /// `choosesModel`: whether it matters what has been said of models.
+    private func instantSituation(mode requestMode: AssistMode, hasAttachments: Bool, choosesModel: Bool) -> InstantRules.Situation {
+        let isWaiting = approval != nil || stepIsWaiting || followUpIsPlanned
+        let hasJustReplied = secondsSinceClaude.map { $0 < Self.secondsClaudeIsMeant } ?? false, question = openQuestion
+        let talk = choosesModel ? ModelTalk(exchange: latestExchange, question: question ?? (hasJustReplied ? questionInReply : nil),
+                                            told: String(turnTexts.joined(separator: "\n").suffix(4_000)), isIdle: phase == .idle && !isWaiting, offered: modelChoices)
+            : ModelTalk()
         let justDone = self.justDone
         let undoKeyAt = instant.notes.things.last { $0.isForUndoKey }?.date
         let change = filesChange
         let undo = change.map { InstantRules.undoIsForFiles(changedAt: $0, endedAt: $1, undoKeyAt: undoKeyAt,
                                                             now: Date().addingTimeInterval(secondsAhead), seconds: Self.secondsClaudeIsMeant) }
         return InstantRules.Situation(mode: requestMode, ask: askLevel, isWorking: phase != .idle, claudesPlace: claudesPlace,
-                               isWaitingForUser: approval != nil || stepIsWaiting || followUpIsPlanned,
-                               claudeAsked: claudeAwaitsAnswer,
-                               claudeJustReplied: secondsSinceClaude.map { $0 < Self.secondsClaudeIsMeant } ?? false,
+                               isWaitingForUser: isWaiting, claudeAsked: question != nil,
+                               asksToUndo: question.map(InstantAfterwards.isAsked) ?? false, talk: talk,
+                               choseModelLast: justDone?.steps.first == [.model], claudeJustReplied: hasJustReplied,
                                claudeChangedFiles: undo?.alone ?? false, filesCanBeUndone: undo?.that ?? false,
                                undoKeyIsForSomethingElse: instant.notes.things.last.map { !$0.isForUndoKey && Date().timeIntervalSince($0.date) < Self.secondsClaudeIsMeant } ?? false,
                                undoIsThis: justDone?.undoIsThis ?? false, wentBack: justDone?.wentBack ?? false, hasAttachments: hasAttachments, hasTimers: instantTimers != nil, chatIsOpen: panel?.isVisible == true)
@@ -95,13 +128,15 @@ extension AppState {
         guard let request = InstantParser.parse(text, knowing: context),
               // “Search for cats in the background”: Claude does that, where the user asked for it.
               request.commands.allSatisfy(\.leavesScreenAlone) || !BackgroundWish.isAsked(text),
-              InstantRules.allows(request, in: instantSituation(mode: requestMode, hasAttachments: hasAttachments)),
+              InstantRules.allows(request, in: instantSituation(mode: requestMode, hasAttachments: hasAttachments,
+                                                                choosesModel: request.commands.contains(where: \.choosesModel))),
               instant.canDo(request.commands) else { return nil }
         return request
     }
 
     func instantContext(spoken: Bool) -> InstantContext {
         var context = instant.context(InstantLanguage(identifier: spoken && voiceLanguage != .system ? voiceLanguage.identifier : Self.userLanguage))
+        context.models = modelChoices
         context.isSpoken = spoken
         context.justDone = justDone
         return context
@@ -175,6 +210,12 @@ extension AppState {
             self?.instantRequestEnded(report, request: request, words: words, mode: requestMode, spoken: spoken, wordsRow: wordsRow, row: row)
         }
         return true
+    }
+
+    /// “Cancel that”, right after “Switching to Haiku once Claude is done”, is about that, and Claude goes on. “Stop”, “stop that” and “cancel” stop it.
+    func takesBackNextModel(_ text: String, spoken: Bool) -> Bool {
+        guard phase == .working, instantRequest(in: text, mode: mode, hasAttachments: false, spoken: spoken)?.commands == [.putBack([[.model]])] else { return false }
+        return doInstantly(RequestWords(text), mode: mode, takesAttachments: false, spoken: spoken)
     }
 
     private func instantRequestEnded(_ report: InstantRunner.Report, request: InstantRequest, words: RequestWords,
@@ -265,7 +306,43 @@ extension AppState {
         case .mode(let chosen): mode = chosen
         case .hideChat: hidePanel()
         case .showChat: showPanel(focus: true)
+        case .model, .missingModel: break    // see `use`
         }
+    }
+
+    /// The models to choose from, as the menu has them.
+    var modelChoices: [ModelOption] { ModelCatalog.choices(listed: listedModels, auto: autoModels) }
+
+    /// The one in use, by the name it is chosen by.
+    private var modelInUse: ModelOption {
+        ModelOption(id: modelID, title: choiceInUse(among: modelChoices)?.title ?? ModelCatalog.title(for: modelID, listed: listedModels), detail: "")
+    }
+
+    /// “Switch to Opus”. Of a model that may cost extra, the user is asked once, as in the menu.
+    private func use(_ model: ModelOption) async -> InstantRunner.Outcome {
+        func isInUse() -> Bool { modelID == model.id || choiceInUse(among: modelChoices)?.id == model.id }
+        if !isInUse(), model.mayCostExtra, !hasAcceptedExtraCost(of: model.id) {
+            // Not in the middle of what Claude does: the question would take the keyboard from it, and it would take it back.
+            guard phase == .idle else { return .failed(.asksAboutCost(model.title)) }
+            guard let agreesToExtraCost else { return .stopped }
+            // Not from within a task: nothing else would go on while the question is there.
+            let agrees = await withCheckedContinuation { answer in
+                RunLoop.main.perform { MainActor.assumeIsolated { answer.resume(returning: agreesToExtraCost(model)) } }
+            }
+            guard agrees else { return .done(.modelStays(modelInUse.title)) }
+        }
+        if phase != .idle {
+            nextModel = isInUse() ? nil : model
+            questionBesideNextModel = approval?.id
+            return .done(.model(isInUse: nextModel == nil, waits: true))
+        }
+        if isInUse() {
+            // Asked for again, Auto gives the models Claude turned down another try.
+            if model.id == ModelCatalog.autoID { retryAutoModels() }
+            return .done(.model(isInUse: true, waits: false))
+        }
+        switchModel(to: model.id)
+        return .done(.model(isInUse: false, waits: false))
     }
 
     // MARK: The keyboard

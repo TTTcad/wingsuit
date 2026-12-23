@@ -18,6 +18,10 @@ enum InstantDetail: Equatable {
     case back([InstantBack])
     /// What was closed.
     case closed(InstantOpened)
+    /// It is the model in use already, or takes over once Claude is done with what it works on.
+    case model(isInUse: Bool, waits: Bool)
+    /// The user would rather not use it after all: the one that stays.
+    case modelStays(String)
 }
 
 /// Why a command came to nothing, as far as the user needs to know.
@@ -49,6 +53,10 @@ enum InstantFailure: Equatable {
     case asksBeforeClosing(String)
     /// It was told to close its window, which is still there. Claude would only close another one, once this one has gone.
     case takesLongToClose(String)
+    /// The model asked for, and those of that name there are.
+    case noSuchModel(String, others: [String])
+    /// It may cost extra, which the user has to agree to first, but not in the middle of what Claude does.
+    case asksAboutCost(String)
     case other
 
     /// Whether Claude may do better, so that it is worth asking. Not for what nobody can do, or what only the user may.
@@ -196,6 +204,14 @@ enum InstantWording {
             case .settings: return say("Opened Wingsuit’s Settings.", "J’ai ouvert les réglages de Wingsuit.")
             case .history: return say("Opened your history.", "J’ai ouvert ton historique.")
             case .mode(let mode): return say("Switched to “\(mode.title)”.", "Mode «\u{00A0}\(mode.title)\u{00A0}».")
+            case .model(let model):
+                switch detail {
+                case .modelStays(let title): return InstantLine(text: modelStays(title, language))
+                case .model(isInUse: true, _): return say("Already using \(model.title).", "C’est déjà \(model.title).")
+                case .model(_, waits: true): return InstantLine(text: modelWaits(model.title, language))
+                default: return say("Switched to \(model.title).", "C’est maintenant \(model.title).")
+                }
+            case .missingModel: return nil
             }
         case .putBack:
             guard case .back(let all) = detail, !all.isEmpty else { return nil }
@@ -218,6 +234,13 @@ enum InstantWording {
     private static func of(_ name: String) -> String {
         let first = name.lowercased().folding(options: .diacriticInsensitive, locale: nil).first
         return (first.map { "aeiouy".contains($0) } == true ? "d’" : "de ") + name
+    }
+
+    private static func modelStays(_ title: String, _ language: InstantLanguage) -> String {
+        language == .french ? "On reste avec \(title)." : "Still using \(title)."
+    }
+    private static func modelWaits(_ title: String, _ language: InstantLanguage) -> String {
+        language == .french ? "Ce sera \(title) dès que Claude aura fini." : "Switching to \(title) once Claude is done."
     }
 
     /// What came of putting one thing back.
@@ -245,6 +268,11 @@ enum InstantWording {
                 ?? say("The brightness has been changed since, so it stays as it is.", "La luminosité a été changée depuis, alors elle reste comme elle est.")
         case .leftAlone(.darkMode, _): return say("Dark Mode has been switched since, so it stays as it is.", "Le mode sombre a été changé depuis, alors il reste comme il est.")
         case .leftAlone(.window, _): return say("The window has been moved since, so it stays where it is.", "La fenêtre a été déplacée depuis, alors elle reste où elle est.")
+        case .model(let title): return say("Back to \(title).", "C’est de nouveau \(title).")
+        case .modelStays(let title): return modelStays(title, language)
+        case .modelWaits(let title): return modelWaits(title, language)
+        case .leftAlone(.model, _): return say("The model has been changed since, so it stays as it is.", "Le modèle a été changé depuis, alors il reste comme il est.")
+        case .failed(.model): return say("Wingsuit couldn’t switch the model back.", "Wingsuit n’a pas pu remettre le modèle d’avant.")
         case .leftAlone(.hiding, _): return say("There’s nothing hidden any more.", "Plus rien n’est masqué.")
         case .failed(.sound): return say("Wingsuit couldn’t put the volume back.", "Wingsuit n’a pas pu remettre le volume.")
         case .failed(.brightness): return say("Wingsuit couldn’t put the brightness back.", "Wingsuit n’a pas pu remettre la luminosité.")
@@ -443,6 +471,19 @@ enum InstantWording {
         case .asksBeforeClosing(let app):
             return isFrench ? "\(app) te demande quelque chose avant de fermer." : "\(app) is asking you something before it closes."
         case .takesLongToClose(let app): return isFrench ? "\(app) prend son temps pour fermer." : "\(app) is taking a while to close."
+        case .noSuchModel(let model, let others):
+            // It may be there all the same: Claude Code lists only some of the earlier ones, and runs others by their name.
+            let isMissing = isFrench ? "\(model) n’est pas dans la liste de Claude Code" : "\(model) isn’t in Claude Code’s list"
+            let there = Array(others.prefix(3))
+            guard !model.contains("."), let last = there.last else {
+                return isMissing + (isFrench ? ". Tu peux taper son nom sous «\u{00A0}Model\u{00A0}»." : ". You can type its name under Model.")
+            }
+            let list = others.count > there.count ? there.joined(separator: ", ") + (isFrench ? " et d’autres" : " and others")
+                : there.count > 1 ? there.dropLast().joined(separator: ", ") + (isFrench ? " et " : " and ") + last : last
+            return isMissing + (isFrench ? ", qui a \(list)." : ". It has \(list).")
+        case .asksAboutCost(let model):
+            return isFrench ? "\(model) peut coûter un supplément, alors Wingsuit doit d’abord te poser la question. Redemande-le quand Claude aura fini."
+                : "\(model) may cost extra, so Wingsuit has to ask you first. Ask for it again once Claude is done."
         case .other: return isFrench ? "Ça n’a pas marché." : "That didn’t work."
         }
     }
@@ -521,7 +562,7 @@ enum InstantWording {
         Examples(title: "Quick answers", symbol: "questionmark.bubble",
                  phrases: ["What time is it in Tokyo?", "What’s 15% of 80?", "5 miles in kilometers", "How long until Christmas?", "Flip a coin"]),
         Examples(title: "Timers", symbol: "timer", phrases: ["Set a timer for 5 minutes", "Remind me in 20 minutes to check the oven"], needsTimers: true),
-        Examples(title: "Wingsuit itself", symbol: "bolt", phrases: ["New conversation", "Open your settings", "Hide the chat"]),
+        Examples(title: "Wingsuit itself", symbol: "bolt", phrases: ["Switch to Opus", "New conversation", "Open your settings", "Hide the chat"]),
     ]
 }
 

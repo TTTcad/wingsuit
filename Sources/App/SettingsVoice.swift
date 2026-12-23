@@ -35,6 +35,7 @@ struct VoiceSettingsTab: View {
                     }
                 }
                 ClosestVoiceRow(app: app)
+                SendsSoonerRow(app: app)
                 Toggle("Open the chat while I talk", isOn: Binding(get: { app.opensBarWhileTalking },
                                                                    set: { app.setOpensBarWhileTalking($0) }))
                 WakeWordSettingsRows(app: app, listener: app.wakeListener)
@@ -50,7 +51,8 @@ struct VoiceSettingsTab: View {
     private var shortcutsFootnote: String {
         let staysClosed = !app.opensBarWhileTalking && (!app.pressOnceToTalk || app.voiceProblem == nil)
         return SettingsView.talkingFootnote(pressOnce: app.pressOnceToTalk, opensChat: app.opensBarWhileTalking,
-                                            shortcut: app.hotKey.title, voiceProblem: app.voiceProblem)
+                                            shortcut: app.hotKey.title, voiceProblem: app.voiceProblem,
+                                            sendsSooner: app.maySendSooner)
             + (staysClosed ? " In “Just answer”, it opens with the answer." : "")
             + (app.voiceProblem == nil ? SettingsView.whileWorkingFootnote : "")
             + (selectionRecorder != nil ? SelectionShortcutField.footnote(app.selectionHotKey) : "")
@@ -63,7 +65,7 @@ extension SettingsView {
 
     /// What the shortcut does, under the shortcuts. With `voiceProblem`, voice can't work
     /// right now, and a single press does what it does with "Press once to talk" off.
-    static func talkingFootnote(pressOnce: Bool, opensChat: Bool, shortcut: String, voiceProblem: VoiceProblem? = nil) -> String {
+    static func talkingFootnote(pressOnce: Bool, opensChat: Bool, shortcut: String, voiceProblem: VoiceProblem? = nil, sendsSooner: Bool = false) -> String {
         guard pressOnce else {
             return opensChat
                 ? "Tap the shortcut to open Wingsuit. Hold it to talk, and the chat opens while you do."
@@ -80,8 +82,25 @@ extension SettingsView {
             break
         }
         return "Press \(shortcut) once and say what you need. Wingsuit sends it once you’ve been quiet for 3 seconds, "
-            + "or stops listening if you say nothing. Press it again to send right away, or twice quickly to open the chat. "
+            + (sendsSooner ? SendsSoonerRow.inFootnotes : "") + "or stops listening if you say nothing. Press it again to send right away, or twice quickly to open the chat. "
             + (opensChat ? "The chat opens while you talk." : "The chat stays closed, and opens only if Claude needs you.")
+    }
+}
+
+/// “Send sooner when I sound finished”: see `SoundsFinished`.
+struct SendsSoonerRow: View {
+    @ObservedObject var app: AppState
+
+    static let title = "Send sooner when I sound finished"
+    static let footnote = "A plain request, such as “click the blue button”, goes after about a second and a half of quiet. In English and French."
+    /// What the footnotes that tell of the 3 seconds say of it.
+    static let inFootnotes = "sooner if you sound finished, "
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { app.sendsSoonerWhenFinished }, set: { app.setSendsSoonerWhenFinished($0) })) {
+            Text(Self.title)
+            Text(Self.footnote)
+        }
     }
 }
 

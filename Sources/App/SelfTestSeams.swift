@@ -634,6 +634,12 @@ extension SelfTest {
         _ = await ended(world)
         await isSaid("volume 20")
         check("while Claude waits for an answer, “undo that” goes to it", !(await isDoneHere("undo that")) && hands.done.isEmpty && hands.sound?.level == 0.2, otherwise: "\(hands.done)")
+        // What it has asked is about something else.
+        await afresh()
+        _ = await begin(world, "Sort them", [["say": "Shall I sort the others as well?"]])
+        _ = await ended(world)
+        await isSaid("volume 20")
+        check("unless undoing something isn't what it has asked about", await isDoneHere("undo that") && hands.done == ["volume 50"], otherwise: "\(hands.done)")
 
         // While Claude works, both are for Claude, who hears how things were.
         await afresh()

@@ -111,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showMainMenu: { [weak menus] in menus?.popUpMainMenu() }
         )))
         menus.installStatusItem()
+        state.agreesToExtraCost = { [weak menus] model in menus?.agreesToExtraCost(of: model.id, title: model.title) ?? false }
 
         let settings = SettingsWindowController(app: state, actions: SettingsActions(
             chooseModel: { [weak menus] option in

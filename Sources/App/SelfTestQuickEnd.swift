@@ -5,9 +5,16 @@ extension SelfTest {
 
     /// The microphone, made up: a piece of sound every tenth of a second, as the real one delivers them.
     @MainActor private final class MadeUpMicrophone {
-        enum Sound { case quiet, talking, click }
+        enum Sound { case quiet, talking, click, umm }
         /// What it hears from now on. The first piece of it is there at once.
-        var sound = Sound.quiet { didSet { if sound != oldValue { deliver() } } }
+        var sound = Sound.quiet {
+            didSet {
+                guard sound != oldValue else { return }
+                soundSince = SpeechController.clock()
+                deliver()
+            }
+        }
+        private var soundSince = 0.0
         /// When it last delivered a voice.
         private(set) var lastVoiceAt = 0.0
         private var task: Task<Void, Never>?
@@ -45,6 +52,10 @@ extension SelfTest {
                 lastVoiceAt = SpeechController.clock()
                 hand?(-25, 0.1)
             case .click: hand?(-25, 0)
+            case .umm:
+                // Held, and still going on.
+                lastVoiceAt = SpeechController.clock()
+                hand?(-25, max(lastVoiceAt - soundSince, 0.1))
             }
         }
 
@@ -85,10 +96,12 @@ extension SelfTest {
         var sounds: [ListeningSound] = []
         let soundsBefore = state.playListeningSound, soundsOnBefore = state.playsListeningSounds, timingsBefore = state.pressOnceTimings
         let pressOnceBefore = state.pressOnceToTalk, languageBefore = state.voiceLanguage, opensBarBefore = state.opensBarWhileTalking
+        let soonerBefore = state.sendsSoonerWhenFinished
         let microphone = MadeUpMicrophone()
         state.playListeningSound = { sounds.append($0) }
         state.setPlaysListeningSounds(true)
         state.setDoesSimpleThingsInstantly(true)
+        state.setSendsSoonerWhenFinished(true)
         state.setOpensBarWhileTalking(false)
         state.setPressOnceToTalk(true)
         state.pressOnceTimings = .pressOnce
@@ -113,6 +126,7 @@ extension SelfTest {
             state.playListeningSound = soundsBefore
             state.setPlaysListeningSounds(soundsOnBefore)
             state.setDoesSimpleThingsInstantly(false)
+            state.setSendsSoonerWhenFinished(soonerBefore)
             state.setOpensBarWhileTalking(opensBarBefore)
             state.setPressOnceToTalk(pressOnceBefore)
             state.pressOnceTimings = timingsBefore
@@ -154,6 +168,8 @@ extension SelfTest {
             await testWholeCommands(harness, hands, ear, microphone) { sounds }
             await testGoingOnAfterACommand(harness, hands, ear, microphone) { sounds }
             await testEndingWhileAsked(harness, hands, ear, microphone) { sounds }
+            await testSoundsFinished(harness, ear, microphone)
+            await testPressingTooLate(harness, ear, microphone)
             speech.hearsAgainForTesting = true
             listener.hearsAgainForTesting = true
             await testHearingAgain(harness, hands, ear, microphone)
@@ -163,6 +179,7 @@ extension SelfTest {
             check("\(ear.name): and all is over in the end", state.voiceState == .off && !ear.isAsking())
             microphone.stop()
         }
+        await testHoldingRightAfter(harness, wake, microphone)
         listener.hearsAgainForTesting = true
         await testOneBreath(harness, hands, microphone) { sounds }
         await testOthersTalking(harness, microphone) { sounds }
@@ -176,6 +193,9 @@ extension SelfTest {
         speech.hearsAgainForTesting = true
         await testTakingOverAndHearingAgain(harness, microphone)
         speech.hearsAgainForTesting = false
+        await testSoundsFinishedAfterAReply(harness, microphone)
+        await testSoundsFinishedAfterTakingOver(harness, microphone)
+        await testAnsweringClaude(harness, microphone)
     }
 
     /// On a busy Mac the test may be late. Where it has something to do before a command goes, the listeners wait longer.
@@ -189,6 +209,17 @@ extension SelfTest {
         state.speech.quietForCommand = quiet
         state.wakeListener.quietForCommand = quiet
     }
+
+    /// How long after the voice listening ended by itself, in seconds; nil if it never did. `waitUntil` gives a busy Mac several times as long as it is told, so
+    /// what waits is known by the time it took, and not by going on.
+    private func quietBeforeItGoes(_ state: AppState, _ microphone: MadeUpMicrophone) async -> Double? {
+        await waitUntil(3) { state.voiceState != .listening } ? SpeechController.clock() - microphone.lastVoiceAt : nil
+    }
+
+    /// As what sounds finished goes, and as everything else does: 3 seconds after the voice, or the last word.
+    private func isSooner(_ seconds: Double?) -> Bool { seconds.map { $0 > 1.3 && $0 < 2.4 } == true }
+    private func isUsual(_ seconds: Double?) -> Bool { seconds.map { $0 > 2.7 && $0 < 5 } == true }
+    private func afterVoice(_ seconds: Double?) -> String { seconds.map { String(format: "%.2f s after the voice", $0) } ?? "still listening" }
 
     /// Listening didn't even begin: there is nothing more to try.
     private func cannot(_ name: String, _ detail: String = "") { check(name, false, detail) }
@@ -326,6 +357,281 @@ extension SelfTest {
         ear.hear("Volume up.", true)
         let clicked = await waitUntil(1) { hands.done.count == 1 && state.voiceState == .off }
         check("\(ear.name): the clatter of a keyboard doesn’t hold it back for long", clicked && ear.recognition() - fourth <= 1, otherwise: "\(hands.done)")
+    }
+
+    /// A request for Claude goes sooner than after 3 seconds of quiet, if it plainly sounds finished.
+    private func testSoundsFinished(_ harness: TestHarness, _ ear: Ear, _ microphone: MadeUpMicrophone) async {
+        let state = harness.state, asked = harness.received.count
+        waitLonger(state, false)
+        func sinceVoice() -> Double { SpeechController.clock() - microphone.lastVoiceAt }
+        /// Says it, and tells how long after the voice listening ended.
+        func ends(_ words: String) async -> Double? {
+            await say(words, ear, microphone)
+            return await quietBeforeItGoes(state, microphone)
+        }
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts") }
+        let sooner = await ends("Click the blue button")
+        check("\(ear.name): what sounds finished doesn’t wait for 3 seconds", isSooner(sooner), afterVoice(sooner))
+        ear.hear("Click the blue button.", true)
+        check("\(ear.name): and goes to Claude whole", await waitUntil(3) { harness.received.count > asked } && harness.received.last?.contains("Click the blue button") == true,
+              otherwise: "“\(harness.received.last?.prefix(80) ?? "")”")
+        _ = await waitUntil(8) { state.phase == .idle }
+
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts again") }
+        let unfinished = await ends("Click the blue button next to the")
+        check("\(ear.name): what needs another word waits as ever", isUsual(unfinished), afterVoice(unfinished))
+        state.cancelVoice()
+
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts again") }
+        await say("Click the blue button", ear, microphone)
+        await snooze(0.7)
+        let goesOn = await ends("Click the blue button and write hello")
+        check("\(ear.name): who goes on after a pause has all the time there was", isUsual(goesOn) && state.draft == "Click the blue button and write hello",
+              "\(afterVoice(goesOn)), “\(state.draft)”")
+        state.cancelVoice()
+
+        // About two seconds after the last word, recognition marks the end of the phrase, and may write it another way.
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts again") }
+        await say("Right to Anna and Sam", ear, microphone)
+        await snooze(1.8)
+        let words = "Write to Anna and Sam."
+        if state.voiceSource == .wakeWord {
+            state.wakeListener.rehearse(hearing: "Hey Wingsuit, " + words, endsPhrase: true)
+        } else {
+            state.speech.rehearse(hearing: words, endsPhrase: true)
+        }
+        let isRewritten = state.draft == words, isOver = await waitUntil(2) { state.voiceState != .listening }
+        check("\(ear.name): what is only written another way at the end doesn’t wait all over again", isRewritten && isOver && sinceVoice() > 2.8 && sinceVoice() < 4.4,
+              "“\(state.draft)”, \(String(format: "%.2f", sinceVoice())) s after the voice")
+        state.cancelVoice()
+
+        // Somebody thinks with an “ummm”, and recognition writes nothing for it, but what it had in another way.
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts again") }
+        await say("click the blue button", ear, microphone)
+        await snooze(0.2)
+        microphone.sound = .umm
+        await snooze(0.9)
+        microphone.sound = .quiet
+        ear.hear("Click the blue button.", false)
+        let thinks = await quietBeforeItGoes(state, microphone)
+        check("\(ear.name): after an “ummm” it waits for 3 seconds, also when the words before it are written another way since",
+              isUsual(thinks) && state.draft == "Click the blue button.", "\(afterVoice(thinks)), “\(state.draft)”")
+        state.cancelVoice()
+
+        // Or it writes the “ummm”, and leaves it out again.
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts again") }
+        await say("Click the blue button", ear, microphone)
+        await snooze(0.2)
+        microphone.sound = .umm
+        await snooze(0.9)
+        microphone.sound = .quiet
+        ear.hear("Click the blue button um", false)
+        await snooze(0.3)
+        ear.hear("Click the blue button", false)
+        let stillThinks = await quietBeforeItGoes(state, microphone)
+        check("\(ear.name): so it does when the “ummm” was written, and is left out again", isUsual(stillThinks) && state.draft == "Click the blue button",
+              "\(afterVoice(stillThinks)), “\(state.draft)”")
+        state.cancelVoice()
+
+        state.setSendsSoonerWhenFinished(false)
+        defer { state.setSendsSoonerWhenFinished(true) }
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts again") }
+        let off = await ends("Click the blue button")
+        check("\(ear.name): with the switch off, everything waits for 3 seconds, and goes then", isUsual(off), afterVoice(off))
+        state.cancelVoice()
+        microphone.stop()
+    }
+
+    /// The user presses the shortcut to send what has just gone by itself.
+    private func testPressingTooLate(_ harness: TestHarness, _ ear: Ear, _ microphone: MadeUpMicrophone) async {
+        let state = harness.state, asked = harness.received.count, before = state.pressesDoNothingFor
+        waitLonger(state, false)
+        defer {
+            state.pressesDoNothingFor = before
+            state.cancelVoice()
+            microphone.stop()
+        }
+        func press() {
+            state.hotKeyDown()
+            state.hotKeyUp()
+        }
+        // Nothing is on its way when nothing was said, and only something typed earlier waits in the chat.
+        state.hidePanel()
+        state.draft = "Typed earlier"
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts, with something typed in the chat") }
+        guard await waitUntil(5, { state.voiceState == .finishing }) else { return cannot("\(ear.name): with nothing said, it ends", "\(state.voiceState)") }
+        press()
+        check("\(ear.name): with nothing said, a press at the end opens the chat, as ever, with what was typed in it", harness.panel.isVisible && state.draft == "Typed earlier",
+              otherwise: "\(state.voiceState), visible: \(harness.panel.isVisible), “\(state.draft)”")
+        ear.hear(nil, true)
+        _ = await waitUntil(5) { state.voiceState == .off }
+        state.draft = ""
+
+        state.hidePanel()
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts") }
+        await say("Click the blue button", ear, microphone)
+        guard await waitUntil(4, { state.voiceState == .finishing }) else { return cannot("\(ear.name): it goes by itself", "\(state.voiceState)") }
+        press()
+        check("\(ear.name): pressed while the last words are worked out, the shortcut doesn’t open the chat", !harness.panel.isVisible && state.voiceState == .finishing,
+              otherwise: "\(state.voiceState), visible: \(harness.panel.isVisible)")
+        // Longer than it really is, as the test may be late on a busy Mac.
+        state.pressesDoNothingFor = 20
+        ear.hear("Click the blue button.", true)
+        _ = await waitUntil(2) { state.voiceState == .off }
+        press()
+        let opensChat = harness.panel.isVisible    // a moment later, the answer may
+        await snooze(0.5)
+        check("\(ear.name): nor does it begin another listening right after that", state.voiceState == .off && !opensChat, otherwise: "\(state.voiceState), visible: \(opensChat)")
+        check("\(ear.name): and what was said goes, once", await waitUntil(3) { harness.received.count == asked + 1 } && harness.received.last?.contains("Click the blue button") == true,
+              otherwise: "\(harness.received.count - asked) sent")
+        _ = await waitUntil(8) { state.phase == .idle }
+        state.pressesDoNothingFor = 0
+        press()
+        check("\(ear.name): a later press talks, as ever", await waitUntil(3) { state.voiceState == .listening && state.voiceSource == .pressOnce }, otherwise: "\(state.voiceState)")
+        // Sent with a press of their own: they know that it has gone, and the next one is for something more. Not so soon that it is a double press.
+        await snooze(1)
+        state.speech.rehearse(hearing: "Click the red button")
+        state.pressesDoNothingFor = 20
+        press()
+        _ = await waitUntil(2) { state.voiceState == .finishing }
+        state.speech.rehearse(hearing: "Click the red button.", isFinal: true)
+        _ = await waitUntil(2) { state.voiceState == .off }
+        press()
+        check("\(ear.name): and so does one right after what the user sent with the shortcut", await waitUntil(3) { state.voiceState == .listening }, otherwise: "\(state.voiceState)")
+        state.cancelVoice()
+        _ = await waitUntil(8) { state.phase == .idle }
+    }
+
+    /// With “Press once to talk” off, a tap right after a request after “Hey Wingsuit” went by itself does nothing either, but holding the shortcut talks.
+    private func testHoldingRightAfter(_ harness: TestHarness, _ ear: Ear, _ microphone: MadeUpMicrophone) async {
+        let state = harness.state, before = state.pressesDoNothingFor
+        waitLonger(state, false)
+        state.setPressOnceToTalk(false)
+        defer {
+            state.pressesDoNothingFor = before
+            state.hotKeyUp()
+            state.cancelVoice()
+            state.setPressOnceToTalk(true)
+            microphone.stop()
+        }
+        state.hidePanel()
+        guard await ear.begin() else { return cannot("\(ear.name): listening starts, with “Press once to talk” off") }
+        await say("Click the blue button", ear, microphone)
+        _ = await waitUntil(4) { state.voiceState == .finishing }
+        // Longer than it really is, as the test may be late on a busy Mac.
+        state.pressesDoNothingFor = 20
+        ear.hear("Click the blue button.", true)
+        guard await waitUntil(2, { state.voiceState == .off }) else { return cannot("\(ear.name): it goes by itself", "\(state.voiceState)") }
+        state.hotKeyDown()
+        state.hotKeyUp()
+        let opensChat = harness.panel.isVisible
+        await snooze(0.5)
+        check("\(ear.name): with “Press once to talk” off, a tap right after that does nothing", state.voiceState == .off && !opensChat, otherwise: "\(state.voiceState), visible: \(opensChat)")
+        state.hotKeyDown()
+        check("\(ear.name): but holding the shortcut talks, as ever", await waitUntil(3) { state.voiceState == .listening && state.voiceSource == .holdingShortcut }, otherwise: "\(state.voiceState)")
+        state.cancelVoice()
+        state.hotKeyUp()
+        _ = await waitUntil(8) { state.phase == .idle }
+        state.pressesDoNothingFor = 0
+        state.hidePanel()
+        state.hotKeyDown()
+        state.hotKeyUp()
+        check("\(ear.name): and a later tap opens the chat", harness.panel.isVisible)
+        state.hidePanel()
+    }
+
+    /// The user presses the shortcut to add something, and recognition only then writes the last word of what they said before.
+    private func testSoundsFinishedAfterTakingOver(_ harness: TestHarness, _ microphone: MadeUpMicrophone) async {
+        let state = harness.state, speech = state.speech
+        waitLonger(state, false)
+        state.setPressOnceToTalk(true)
+        defer {
+            state.cancelVoice()
+            microphone.stop()
+        }
+        for addsMore in [false, true] {
+            state.startVoice(from: .followUp)
+            guard await waitUntil(3, { state.voiceState == .listening }) else { return cannot("Wingsuit listens on after a reply, to be taken over") }
+            microphone.start(for: speech)
+            await snooze(0.5)
+            microphone.sound = .talking
+            await snooze(0.4)
+            speech.rehearse(hearing: "Click the second")
+            microphone.sound = .quiet
+            state.hotKeyDown()
+            state.hotKeyUp()
+            await snooze(0.2)
+            speech.rehearse(hearing: "Click the second link")
+            if addsMore {
+                await snooze(0.6)
+                microphone.sound = .talking
+                await snooze(0.4)
+                microphone.sound = .quiet
+                speech.rehearse(hearing: "Click the second link and scroll down to the comments")
+            }
+            let source = state.voiceSource, quiet = await quietBeforeItGoes(state, microphone)
+            check(addsMore ? "once they have added it, it goes sooner" : "a last word that is only written after the shortcut was pressed is nothing the user has added",
+                  source == .pressOnce && (addsMore ? isSooner(quiet) : isUsual(quiet)), "\(source), \(afterVoice(quiet))")
+            state.cancelVoice()
+        }
+    }
+
+    /// What answers a question of Claude's may be the first of several things, however finished it sounds.
+    private func testAnsweringClaude(_ harness: TestHarness, _ microphone: MadeUpMicrophone) async {
+        let state = harness.state, focusedBefore = state.focusesOnClosestVoice
+        waitLonger(state, false)
+        state.setPressOnceToTalk(true)
+        state.keepFocusOnClosestVoice(true)
+        defer {
+            state.keepFocusOnClosestVoice(focusedBefore)
+            state.startNewConversation()
+            microphone.stop()
+        }
+        for (reply, isQuestion) in [("What should I add to the list?", true), ("Added it to the list.", false)] {
+            _ = await waitUntil(8) { state.phase == .idle }
+            _ = state.send(TestHarness.request("Add something", [["say": .string(reply)]]), mode: .act)
+            state.hidePanel()
+            _ = await waitUntil(8) { state.phase == .idle && harness.lastAssistantText == reply }
+            for source in [VoiceSource.followUp, .pressOnce] {
+                state.startVoice(from: source)
+                guard await waitUntil(3, { state.voiceState == .listening }) else { return cannot("Wingsuit listens for an answer") }
+                microphone.start(for: state.speech)
+                await snooze(0.5)
+                microphone.sound = .talking
+                await snooze(0.4)
+                microphone.sound = .quiet
+                state.speech.rehearse(hearing: "Open the second link")
+                let quiet = await quietBeforeItGoes(state, microphone)
+                check("\(isQuestion ? "an answer to Claude’s question waits for 3 seconds" : "after a reply that asks nothing it goes sooner") (\(source))",
+                      state.claudeAwaitsAnswer == isQuestion && (isQuestion ? isUsual(quiet) : isSooner(quiet)), "\(afterVoice(quiet)), awaited: \(state.claudeAwaitsAnswer)")
+                state.cancelVoice()
+            }
+        }
+    }
+
+    /// Listening on after a reply, which nobody asked for, it goes sooner only where a television can be told from the user.
+    private func testSoundsFinishedAfterAReply(_ harness: TestHarness, _ microphone: MadeUpMicrophone) async {
+        let state = harness.state, focusedBefore = state.focusesOnClosestVoice
+        waitLonger(state, false)
+        defer {
+            state.keepFocusOnClosestVoice(focusedBefore)
+            microphone.stop()
+        }
+        for isFocused in [true, false] {
+            state.keepFocusOnClosestVoice(isFocused)
+            state.startVoice(from: .followUp)
+            guard await waitUntil(3, { state.voiceState == .listening }) else { return cannot("Wingsuit listens on after a reply") }
+            microphone.start(for: state.speech)
+            await snooze(0.5)
+            microphone.sound = .talking
+            await snooze(0.4)
+            microphone.sound = .quiet
+            state.speech.rehearse(hearing: "Click the blue button")
+            let quiet = await quietBeforeItGoes(state, microphone)
+            check("after a reply, what sounds finished \(isFocused ? "goes sooner" : "waits for 3 seconds with “Focus on the closest voice” off")",
+                  isFocused ? isSooner(quiet) : isUsual(quiet), afterVoice(quiet))
+            state.cancelVoice()
+        }
     }
 
     /// As it is with a real microphone: a recognition that takes over hears all of it again.
@@ -597,6 +903,20 @@ extension SelfTest {
             await snooze(0.5)
             return true
         }
+
+        // Held down, it listens on whatever was said.
+        guard await hold() else { return cannot("holding the shortcut listens, first of all") }
+        microphone.sound = .talking
+        await snooze(0.4)
+        microphone.sound = .quiet
+        speech.rehearse(hearing: "Click the blue button")
+        await snooze(2.3)
+        check("while the shortcut is held, nothing goes, however finished it sounds", state.voiceState == .listening)
+        state.hotKeyUp()
+        _ = await waitUntil(1) { state.voiceState == .finishing }
+        speech.rehearse(hearing: "Click the blue button.", isFinal: true)
+        check("only once it is let go", await waitUntil(3) { harness.received.last?.contains("Click the blue button") == true && state.voiceState == .off })
+        _ = await waitUntil(8) { state.phase == .idle }
 
         // Let go in the middle of the last word.
         hands.forget()

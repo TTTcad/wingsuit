@@ -326,16 +326,21 @@ final class MenuController: NSObject, NSMenuDelegate {
             if id == ModelCatalog.autoID { app.retryAutoModels() }
             return
         }
-        if mayCostExtra, !app.hasAcceptedExtraCost(of: id) {
-            let alert = NSAlert()
-            alert.messageText = "Use \(title)?"
-            alert.informativeText = "Depending on your Claude plan, \(title) can use paid usage credits instead of what your plan includes. Claude Code doesn’t ask before it does."
-            alert.addButton(withTitle: "Use \(title)")
-            alert.addButton(withTitle: "Cancel")
-            guard withDialog({ alert.askWhereTheUserIs() }) == .alertFirstButtonReturn else { return }
-            app.acceptExtraCost(of: id)
-        }
+        guard !mayCostExtra || agreesToExtraCost(of: id, title: title) else { return }
         app.setModel(id)
+    }
+
+    /// Whether the user agrees to use a model that can cost extra. They are asked the first time only.
+    func agreesToExtraCost(of id: String, title: String) -> Bool {
+        if app.hasAcceptedExtraCost(of: id) { return true }
+        let alert = NSAlert()
+        alert.messageText = "Use \(title)?"
+        alert.informativeText = "Depending on your Claude plan, \(title) can use paid usage credits instead of what your plan includes. Claude Code doesn’t ask before it does."
+        alert.addButton(withTitle: "Use \(title)")
+        alert.addButton(withTitle: "Cancel")
+        guard withDialog({ alert.askWhereTheUserIs() }) == .alertFirstButtonReturn else { return false }
+        app.acceptExtraCost(of: id)
+        return true
     }
 
     func askForCustomModel() {

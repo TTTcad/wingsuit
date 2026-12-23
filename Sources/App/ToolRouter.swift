@@ -151,6 +151,8 @@ final class ToolRouter {
     private var actionsEndedEarly: Set<String> = []
     /// How far each list of actions of this request got, by Claude Code's name for the call.
     var listProgress: [String: ActionBatch.Progress] = [:]
+    /// The calls of use_app that went on in front of the user after all, with the app: the history doesn't say “in the background” then.
+    var wentOnInFront: [String: String] = [:]
     /// The user has answered a question during this request.
     private var hasAnswered = false
     /// The actions Claude has announced during this request, by Claude Code's
@@ -164,6 +166,9 @@ final class ToolRouter {
     /// The latest picture taken of the display Claude is working on during this
     /// request: what the screen looked like before the next action.
     private(set) var lastPicture: CGImage?
+    /// Where in Claude's work the next wait is, and in a list, the picture Claude had as it began (ToolRouter+Wait.swift).
+    var waitPlace = WaitPlace.byItself
+    var pictureBeforeList: CGImage?
     /// The display Claude is working on.
     private(set) var displayID = CGMainDisplayID()
     /// For Rewrite: during this request, keys go only to this app, where the text to type over is selected.
@@ -206,6 +211,7 @@ final class ToolRouter {
         refusedActions = []
         actionsEndedEarly = []
         listProgress = [:]
+        wentOnInFront = [:]
         hasAnswered = false
         announced = [:]
         keysOnlyFor = nil
@@ -299,6 +305,7 @@ final class ToolRouter {
     func userAdded(_ words: String) {
         guard isTurnActive, mode.mayOperate, keysOnlyFor == nil else { return }
         let wasBeside = background.isBeside
+        background.addedIn = usersOwnApp()
         background.hears(words)
         if background.isBeside, !wasBeside { onTakingScreen(false) }
     }
@@ -521,9 +528,10 @@ final class ToolRouter {
             if let refusal = try offLimitsRefusal(tool, arguments, points: []) { return .failure(refusal) }
             saysWhatItDoes(tool, arguments)
             frontBeforeAction = frontAppProcessID()
+            let windowsBefore = AppLookup.current.windowsInFront()
             if SafeMode.isOn {
                 openingRecorder?(.app(name))
-                return await afterAction("Opened \(name).", settle: .openedApp, stopped: stopped)
+                return await afterBringingForward("Opened \(name).", windowsBefore: windowsBefore, stopped: stopped)
             }
             let inFront = AppLookup.current.frontmostApp()
             let inputBefore = userInputCount()
@@ -541,7 +549,7 @@ final class ToolRouter {
                 if userInputCount() == inputBefore, await hideAgain(app) { return .failure(OffLimits.hiddenAgain(app.name)) }
                 return .failure("That opened \(app.name), which the user has put off limits. Don't use it; tell the user to do that part themselves.")
             }
-            return await afterAction("Opened \(name).", settle: .openedApp, stopped: stopped)
+            return await afterBringingForward("Opened \(name).", windowsBefore: windowsBefore, stopped: stopped)
 
         case .openURL:
             let (url, host) = try webAddress(arguments)
@@ -550,12 +558,12 @@ final class ToolRouter {
             frontBeforeAction = frontAppProcessID()
             if SafeMode.isOn {
                 openingRecorder?(.webPage(url))
-                return await afterAction("Opened \(host).", settle: .openedPage, stopped: stopped)
+                return await afterAction("Opened \(host).", settle: .loadingPage, stopped: stopped)
             }
             guard NSWorkspace.shared.open(url) else {
                 throw ToolFailure("The address could not be opened.")
             }
-            return await afterAction("Opened \(host).", settle: .openedPage, stopped: stopped)
+            return await afterAction("Opened \(host).", settle: .loadingPage, stopped: stopped)
 
         case .useApp, .bringToFront:
             throw ToolFailure("That can't be done here.")    // every call of theirs goes to ToolRouter+Background.swift
@@ -875,6 +883,7 @@ final class ToolRouter {
             workOn(shot.displayID)    // the main display, if the wanted one has been unplugged
             lastMapping = shot.mapping
             lastPicture = shot.image
+            noteAppThatCameUp()
             return shot
         } catch let error as CaptureError {
             if stopped() { throw ToolFailure(Self.stoppedMessage) }
@@ -887,14 +896,14 @@ final class ToolRouter {
     /// display Claude works on, or that display has moved or changed size.
     struct DisplayChanged: Error {}
 
-    /// A picture only to compare with others, between the actions of a list. Unlike a
+    /// A picture only to compare with others, between the actions of a list or while Claude waits. Unlike a
     /// screenshot for Claude, it changes nothing about which display Claude works on, or
     /// how coordinates from Claude's screenshot map to it. Throws `DisplayChanged` once the
     /// display is gone, or no longer as `mapping` has it.
-    func glance(at display: CGDirectDisplayID, as mapping: ScreenMapping?,
+    func glance(at display: CGDirectDisplayID, as mapping: ScreenMapping?, showsPointer: Bool = false,
                 stopped: @escaping () -> Bool) async throws -> Screenshot {
         let shot = try await standingStill(display, stopped: stopped) {
-            try await self.capturer.capture(displayID: display, showsPointer: false, shouldAbort: stopped)
+            try await self.capturer.capture(displayID: display, showsPointer: showsPointer, shouldAbort: stopped)
         }
         if stopped() { throw ToolFailure(Self.stoppedMessage) }
         guard shot.displayID == display, mapping?.covers(Displays.bounds(display)) ?? true else { throw DisplayChanged() }
@@ -923,11 +932,12 @@ final class ToolRouter {
     }
 
     /// Lets the screen settle after an action, then reports it with a fresh screenshot.
-    func afterAction(_ summary: String, settle: SettleRule, stopped: @escaping () -> Bool) async -> MCPToolResult {
+    /// `isThere`: see `settledPicture`.
+    func afterAction(_ summary: String, settle: SettleRule, stopped: @escaping () -> Bool, isThere: (() -> Bool)? = nil) async -> MCPToolResult {
         // Claude sees the window it works in, and nothing else of the screen.
         if background.isOn { return await afterBackgroundAction(summary, settle: settle, stopped: stopped) }
         do {
-            let shot = try await settledPicture(settle, stopped: stopped)
+            let shot = try await settledPicture(settle, stopped: stopped, isThere: isThere)
             let summary = summary + noteOnDisturbedHover()
             return try screenshotResult("\(summary) The screen now", shot)
         } catch let failure as ToolFailure {
@@ -940,9 +950,10 @@ final class ToolRouter {
 
     /// Waits for the screen to settle by the rule, looking at it again and again,
     /// and returns the last picture taken. Only the first look must succeed.
-    /// `look` takes each picture; by default, the screenshot Claude gets.
-    func settledPicture(_ rule: SettleRule, stopped: @escaping () -> Bool,
-                        look: (() async throws -> Screenshot)? = nil) async throws -> Screenshot {
+    /// `look` takes each picture; by default, the screenshot Claude gets. `isThere`: whether what was opened has a
+    /// window by now, asked before each picture.
+    func settledPicture(_ rule: SettleRule, stopped: @escaping () -> Bool, look: (() async throws -> Screenshot)? = nil,
+                        isThere: (() -> Bool)? = nil) async throws -> Screenshot {
         let start = Date()
         // The screen as it was before the action, to tell when the action has shown.
         var watch = SettleWatch(rule, before: rule.waitsForChange ? lastPicture.map { ScreenSignature($0) } : nil)
@@ -950,13 +961,15 @@ final class ToolRouter {
         if stopped() { throw ToolFailure(Self.stoppedMessage) }
         let take = look ?? { try await self.capture(stopped: stopped) }
         var began = Date()
+        var hasWindow = isThere?() ?? true
         var shot = try await take()
         var took = Date().timeIntervalSince(began)
         guard !rule.looksOnce else { return shot }
-        while let pause = watch.pause(afterSeeing: ScreenSignature(shot.image), at: Date().timeIntervalSince(start), lookTook: took) {
+        while let pause = watch.pause(afterSeeing: ScreenSignature(shot.image), at: Date().timeIntervalSince(start), lookTook: took, isThere: hasWindow) {
             await snooze(pause)
             if stopped() { throw ToolFailure(Self.stoppedMessage) }
             began = Date()
+            hasWindow = isThere?() ?? true
             // Should a later look fail, the picture before it is still good.
             guard let next = try? await take() else {
                 if stopped() { throw ToolFailure(Self.stoppedMessage) }
@@ -1033,7 +1046,7 @@ final class ToolRouter {
         case .openURL:
             _ = try webAddress(arguments)
         case .wait:
-            _ = try arguments.optionalDouble("seconds")
+            _ = try WaitCall(arguments)
         case .screenshot, .highlight, .clearHighlights, .requestApproval, .useApp, .bringToFront, .doActions, .remember, .forget,
              .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
             break
@@ -1118,8 +1131,12 @@ final class ToolRouter {
         let wanted = name.lowercased()
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let front = NSWorkspace.shared.frontmostApplication?.localizedName?.lowercased() ?? ""
+            let app = NSWorkspace.shared.frontmostApplication
+            let front = app?.localizedName?.lowercased() ?? ""
             if !front.isEmpty && (front == wanted || front.contains(wanted) || wanted.contains(front)) { return }
+            // In another language, an app goes by another name than its file, which it can be opened by as well: by all of it,
+            // so nothing less will do.
+            if app?.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() == wanted { return }
             if stopped() { return }
             await snooze(0.1)
         }
@@ -1359,20 +1376,26 @@ extension ToolRouter {
             }
 
         case .wait:
-            let seconds = min(max(try arguments.optionalDouble("seconds") ?? 1, 0.2), 10)
-            if ActionLabel.given(in: arguments) != nil {
-                saysWhatItDoes(tool, arguments, lasting: seconds)
-            } else if seconds > Self.shortWait {
+            let call = try WaitCall(arguments)
+            let hasLabel = ActionLabel.given(in: arguments) != nil
+            if hasLabel {
+                saysWhatItDoes(tool, arguments, lasting: call.seconds)
+            } else if call.seconds > Self.shortWait {
                 // Nothing to point out, but in a list the chat would go on saying what the action before it was. In the words it
                 // has for a wait by itself.
                 onActing(ActionLabel.words(tool, arguments))
             }
-            let deadline = Date().addingTimeInterval(seconds)
-            // Not any longer once the user has said something: Claude is to hear it.
-            while Date() < deadline && !stopped() && !talk.hasWordsForClaude {
-                await snooze(min(0.1, max(deadline.timeIntervalSinceNow, 0.01)))
+            // Not of another display than the one Claude works on, or once that has changed: `glance` fails then.
+            let display = displayID, mapping = lastMapping
+            // Begun in the background, and in no window: Claude may be waiting for the user to leave the only one it could use. Their own typing
+            // there changes the screen, and says nothing of that.
+            let isFree = { [background] in !background.hasBegun || background.consent == .given && background.front.isLent }
+            let waited = await carryOutWait(call, mayEnd: isFree, stopped: stopped) { over in
+                // With the pointer, as in the picture Claude has: the largest that macOS offers would count as a change.
+                try await self.glance(at: display, as: mapping, showsPointer: true, stopped: over).image
             }
-            return await then(.done("Waited.", settle: .none), stopped)
+            if hasLabel { overlay.cursor.stay() }    // not for the rest of the time it might have taken
+            return await then(.done(waited, settle: .none), stopped)
 
         case .screenshot, .openApp, .openURL, .useApp, .bringToFront, .doActions, .highlight, .clearHighlights, .requestApproval,
              .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:

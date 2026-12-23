@@ -149,6 +149,12 @@ final class AppState: ObservableObject {
     @Published private(set) var voiceState: VoiceState = .off
     @Published private(set) var voiceLevel: Float = 0
     @Published private(set) var modelID: String
+    /// A model asked for while Claude works: it takes over once that request is done.
+    var nextModel: ModelOption?
+    /// The question that was on the screen when it was asked for, if one was.
+    var questionBesideNextModel: UUID?
+    /// Asks the user whether to use a model that may cost more than their plan, and remembers a yes.
+    var agreesToExtraCost: ((ModelOption) -> Bool)?
     @Published private(set) var effort: EffortLevel
     @Published private(set) var voiceLanguage: VoiceLanguage
     @Published private(set) var hotKey: HotKeyChoice
@@ -197,6 +203,8 @@ final class AppState: ObservableObject {
     @Published private(set) var pressOnceToTalk: Bool
     /// A soft sound when listening starts and when it stops.
     @Published private(set) var playsListeningSounds: Bool
+    /// What is said is sent after a shorter quiet if it sounds finished: see `SoundsFinished`.
+    @Published private(set) var sendsSoonerWhenFinished: Bool
     /// Only the closest voice counts while Wingsuit listens; see AppState+ClosestVoice.swift. And how loud that usually is.
     @Published private(set) var focusesOnClosestVoice: Bool
     var usualLoudness: UsualLoudness { didSet { defaults.set(usualLoudness.saved, forKey: Keys.usualLoudness) } }
@@ -244,6 +252,8 @@ final class AppState: ObservableObject {
     @Published private(set) var chatSize: ChatSize
     /// Chosen in Settings: how the edge of the screen glows while Claude works.
     @Published private(set) var glowStyle: GlowStyle
+    /// Whether the edge of the screen glows while Claude works.
+    @Published private(set) var glowsWhileWorking: Bool
     /// Chosen in Settings: a few words beside Claude's cursor say what it is doing.
     @Published private(set) var showsWhatClaudeDoes: Bool
     /// Chosen in Settings: the shortcut that asks Claude about the text selected in any app. Nil while it is off.
@@ -327,7 +337,7 @@ final class AppState: ObservableObject {
     private var stepPictureAsShown: Screenshot?
     private var stepPictureSerial = 0
     /// What Claude has said during the request in progress.
-    private var turnTexts: [String] = []
+    private(set) var turnTexts: [String] = []
     /// Claude marked what it said as a step that has nothing to circle.
     private var turnMarkedStep = false
     /// The number Claude gave the step it showed during the request in progress, if any.
@@ -372,6 +382,7 @@ final class AppState: ObservableObject {
         static let playsDoneSound = "playsDoneSound"
         static let pressOnceToTalk = "pressOnceToTalk"
         static let playsListeningSounds = "playsListeningSounds"
+        static let sendsSoonerWhenFinished = "sendsSoonerWhenFinished"
         static let focusesOnClosestVoice = "focusesOnClosestVoice"
         static let usualLoudness = "usualLoudness"
         static let listensForWakeWord = "listensForWakeWord"
@@ -380,6 +391,7 @@ final class AppState: ObservableObject {
         static let advancesSteps = "advancesStepsByItself"
         static let chatSize = "chatSize"
         static let glowStyle = "glowStyle"
+        static let glowsWhileWorking = "glowsWhileWorking"
         static let showsWhatClaudeDoes = "showsWhatClaudeDoes"
         static let selectionHotKey = "selectionHotKey"
         static let updatesAutomatically = "updatesAutomatically"
@@ -462,11 +474,15 @@ final class AppState: ObservableObject {
     private var claudeEndedAt = Date.distantPast
     /// When Claude's last reply ended with a question, if it did: what comes next may be the answer.
     private(set) var claudeAskedAt: Date?
+    /// And what it asked: what the name of a model may be the answer to.
+    private var claudesQuestion = ""
     /// For the self-test: how many seconds later it is taken to be, for what counts only for so long after Claude was done.
     var secondsAhead = 0.0
     /// What the user can still answer once a request that has come by itself is over, such as after a timer: when Claude asked, where and
     /// how they wanted that done, in which words, and in which conversation.
-    private var questionLeft: (askedAt: Date?, place: BackgroundWish.Place?, mode: AssistMode?, request: Request, conversation: Int)?
+    private var questionLeft: (askedAt: Date?, question: String, place: BackgroundWish.Place?, mode: AssistMode?, request: Request, conversation: Int, exchange: String)?
+    /// What was said with that request, once it can be answered again.
+    private var exchangeLeft = ""
     private var isShutDown = false
     private var lastClaudeCheck = Date.distantPast
     private var approvalContinuation: CheckedContinuation<ApprovalAnswer, Never>?
@@ -526,6 +542,13 @@ final class AppState: ObservableObject {
     private var startingPressAt: Double?
     /// The chat was open and in use at that press, so that a double press puts it away.
     private var chatWasInUseAtPress = false
+    /// The user has ended the listening going on, or the last. And when it ended by itself instead, with words to send, on the speech controller's clock: a
+    /// press right after that does nothing, see `ShortcutPress.comesTooLateToSend`.
+    private var userEndsListening = false
+    private var endedByItselfAt: Double?
+    var pressesDoNothingFor = ShortcutPress.tooSoonToHaveHeard
+    /// The shortcut was pressed that soon, with "Press once to talk" off: let go again before it counts as held down, it does nothing.
+    private var tapDoesNothing = false
     /// The start sound played for the listening going on, so the stop sound goes with it.
     private var startSoundPlayed = false
     /// It waits, as a command said in the same breath as “Hey Wingsuit” may be all there is.
@@ -593,6 +616,7 @@ final class AppState: ObservableObject {
         playsDoneSound = defaults.bool(forKey: Keys.playsDoneSound)
         pressOnceToTalk = defaults.object(forKey: Keys.pressOnceToTalk) as? Bool ?? true
         playsListeningSounds = defaults.object(forKey: Keys.playsListeningSounds) as? Bool ?? true
+        sendsSoonerWhenFinished = defaults.object(forKey: Keys.sendsSoonerWhenFinished) as? Bool ?? true
         focusesOnClosestVoice = defaults.object(forKey: Keys.focusesOnClosestVoice) as? Bool ?? true
         usualLoudness = UsualLoudness(saved: defaults.stringArray(forKey: Keys.usualLoudness) ?? [])
         listensForWakeWord = defaults.bool(forKey: Keys.listensForWakeWord)
@@ -607,10 +631,12 @@ final class AppState: ObservableObject {
         worksInBackground = defaults.bool(forKey: Keys.worksInBackground)
         chatSize = ChatSize(rawValue: defaults.string(forKey: Keys.chatSize) ?? "") ?? .standard
         glowStyle = GlowStyle(rawValue: defaults.string(forKey: Keys.glowStyle) ?? "") ?? .standard
+        glowsWhileWorking = defaults.object(forKey: Keys.glowsWhileWorking) as? Bool ?? true
         showsWhatClaudeDoes = defaults.object(forKey: Keys.showsWhatClaudeDoes) as? Bool ?? true
         overlay.model.accent = accent
         overlay.model.glowStyle = glowStyle
         overlay.cursor.showsLabel = showsWhatClaudeDoes
+        overlay.allowsControlGlow = glowsWhileWorking
         overlay.cursor.labelScale = chatSize.scale
         setup.onVoiceChanged = { [weak self] in self?.updateVoiceProblem() }
         updateVoiceProblem()
@@ -752,6 +778,7 @@ final class AppState: ObservableObject {
             let shown = self.spokenRequest(text, from: self.voiceSource).words
             if self.heardWhileWorking(shown) { return }    // “Hey Wingsuit, stop”
             self.draft = self.voiceKeepsDraftAside ? shown : Self.joined(self.draftBeforeVoice, shown)
+            self.voiceInput.soundsFinished = self.whetherFinished()
             // Words were made out, so Dictation is on.
             if self.dictationSeemsOff, !text.trimmed.isEmpty {
                 self.dictationSeemsOff = false
@@ -762,6 +789,8 @@ final class AppState: ObservableObject {
             guard let self, self.voiceState != .off else { return }
             self.voiceState = .finishing
             self.voiceLevel = 0
+            // What was typed before is in there until the first words come.
+            self.noteEnd(withWords: self.draft != self.draftBeforeVoice && !self.draft.trimmed.isEmpty)
             if !self.hotKeyIsDown { self.pushToTalkActive = false }
             self.playStopSoundIfStarted()
         }
@@ -875,6 +904,8 @@ final class AppState: ObservableObject {
                 : stopNote == Self.plainStopNote ? .stopped : .didNotFinish(stopNote)
             requestEndedAtQuit(outcome, reply: turnTexts.last ?? "")
             phase = .idle
+            // “Switch to Opus”, said meanwhile, holds for the next time.
+            if let nextModel { defaults.set(nextModel.id, forKey: Keys.model) }
         }
         housekeeping?.cancel()
         shutDownWaiting()
@@ -1071,7 +1102,7 @@ final class AppState: ObservableObject {
         var answersClaude = claudeAwaitsAnswer
         questionLeft = nil
         if case .words(let words) = request {
-            if words.context != nil { questionLeft = (claudeAskedAt, placeSaid, answerMode, turnRequest, conversationEpoch) }
+            if words.context != nil { questionLeft = (claudeAskedAt, claudesQuestion, placeSaid, answerMode, turnRequest, conversationEpoch, latestExchange) }
             if words.context != nil || words.areMadeAgain || words.quickAction != nil { answersClaude = false }
         }
         makeWayForSomethingNew()
@@ -1084,6 +1115,8 @@ final class AppState: ObservableObject {
         let message: String
         // Whether the user wants it done in the background: then the screen stays theirs, and doesn't glow.
         var wish = BackgroundWish.none
+        // The app they are in, if Claude is told that it is most likely the one meant.
+        var here: MenuApp?
         var display = panel?.displayID ?? CGMainDisplayID()
         var attached: [Attachment] = []
         switch request {
@@ -1098,10 +1131,12 @@ final class AppState: ObservableObject {
             stepLeftForBack = nil
             placeSaid = BackgroundWish.place(in: words.text) ?? (answersClaude ? placeSaid : nil)
             askLevelSent = askLevel
+            wish = backgroundWish(mode: requestMode, typesOver: words.keysOnlyFor != nil)
+            here = appMeantInFront(words, mode: requestMode, wish: wish, attachments: attached.count)
             message = ConversationNotes.inserting(words.context, into:
                 Prompts.userMessage(words.text, mode: requestMode, ask: askLevel, time: Prompts.timeStamp(Date()),
-                                    watchesSteps: advancesStepsByItself, background: alwaysInBackground(typesOver: words.keysOnlyFor != nil)))
-            wish = backgroundWish(mode: requestMode, typesOver: words.keysOnlyFor != nil)
+                                    watchesSteps: advancesStepsByItself, background: alwaysInBackground(typesOver: words.keysOnlyFor != nil),
+                                    inFront: here?.name))
             // Claude works on the display a marked part of the screen is on.
             if let area = attached.last(where: { $0.area != nil })?.area { display = Displays.connected(area.displayID) }
         case .nextStep(let how):
@@ -1154,6 +1189,7 @@ final class AppState: ObservableObject {
         turnSawReply = false
         turnSawAction = false
         turnTexts = []
+        exchangeLeft = ""
         turnMarkedStep = false
         turnStepMark = nil
         turnFolderWish = nil
@@ -1187,9 +1223,12 @@ final class AppState: ObservableObject {
             keysOnlyFor = words.keysOnlyFor
             // What comes by itself, as after a timer, doesn't point at what is there by now.
             router.background.pointsAtScreen = words.context == nil && MeantInFront.isPlain(words.text, attachments: attached.count)
+            // Nor has the user asked for it from where they are at work by now.
+            if words.context != nil { router.background.askedIn = nil }
         }
         router.sendKeysOnly(to: keysOnlyFor)
         router.background.wish = wish
+        if let here { (router.background.askedIn, router.background.saysWhatIsInFront) = (here, true) }
         if requestMode.mayOperate { leaveScreenToUser(router.background.isBeside && keysOnlyFor == nil) }
         // Claude's typing must go to the user's app, not into this bar.
         typesWhileWorking = false
@@ -1205,10 +1244,11 @@ final class AppState: ObservableObject {
             quick = QuickRequest.isQuick(words.text, mode: requestMode, attachments: attached.count)
         }
         // What Claude would look at first goes along with the request. It is taken while Claude Code gets ready for that. After a
-        // request that was done in the background, Claude may go on there, and would rather see that window.
+        // request that was done in the background, Claude may go on there, and would rather see that window. Told what is in front of the user, it
+        // is to see that at once.
         var firstLook: Task<[JSONValue], Never>?
         if case .words(let words) = request, sendsFirstLook, words.areTheUsers, words.keysOnlyFor == nil,
-           FirstLook.isWorthIt(words.text, mode: requestMode, attachments: attached.count, isInBackground: router.background.isUsersScreen, folders: files.folders.folders.map(\.label)) {
+           FirstLook.isWorthIt(words.text, mode: requestMode, attachments: attached.count, isInBackground: here == nil && router.background.isUsersScreen, folders: files.folders.folders.map(\.label)) {
             firstLook = Task { await self.router.firstLook() }
         }
         let pending = sessionWork
@@ -1419,6 +1459,7 @@ final class AppState: ObservableObject {
                 : !isError ? .done : phase == .stopping ? .stopped : .failed
             setActionState(state, toolUseID: toolUseID)
             rewordFileChangeInHistory(ofCall: toolUseID)
+            if let app = router.wentOnInFront[toolUseID] { history.actionReworded(id: toolUseID, text: HistoryWording.workedInFront(app)) }
             // A list of actions: each of them, as far as it got.
             history.actionEnded(id: toolUseID, state: state, progress: router.listProgress[toolUseID])
             if phase == .working, approval == nil { statusLine = status("Thinking…") }
@@ -1683,10 +1724,11 @@ final class AppState: ObservableObject {
         stepLeftForBack = nil
         putBack(unread)
         claudeAskedAt = outcome.isDone && DoneNotice.question(in: turnTexts.last ?? "") != nil ? Date() : nil
+        claudesQuestion = ModelTalk.questions(in: turnTexts.last ?? "")
         if asksUser, turnMode != mode { answerMode = turnMode }
         // What Claude asked before a request that came by itself can still be answered, unless it has asked something else since.
         if let left = questionLeft, claudeAskedAt == nil, wish == nil, conversationEpoch == left.conversation, !stepGiverIsGone {
-            (claudeAskedAt, placeSaid, answerMode, turnRequest) = (left.askedAt, left.place, left.mode, left.request)
+            (claudeAskedAt, claudesQuestion, placeSaid, answerMode, turnRequest, exchangeLeft) = (left.askedAt, left.question, left.place, left.mode, left.request, left.exchange)
         }
         questionLeft = nil
 
@@ -1710,6 +1752,7 @@ final class AppState: ObservableObject {
         if voiceState == .off { releaseEndSounds(listeningOnSounded: false) }
         planUsageAfterRequest(outcome)
         teachAfterTurnIfAsked(isDone: outcome.isDone)
+        switchToNextModel()
     }
 
     // MARK: Stop
@@ -1825,6 +1868,7 @@ final class AppState: ObservableObject {
 
     func resolveApproval(_ answer: ApprovalAnswer) {
         guard approval != nil || approvalContinuation != nil else { return }
+        instant.lastDone.forget()    // “undo that” is about what they allowed, if anything
         if let approval, answer != .cancelled {
             append(.approval(action: approval.action, answer: answer))
             history.approvalAnswered(answer)
@@ -2113,7 +2157,22 @@ final class AppState: ObservableObject {
         if voiceState == .off {
             startVoice(from: .microphoneButton)
         } else {
-            voiceInput.finish()
+            finishListening()
+        }
+    }
+
+    /// The user ends listening, and what was heard goes.
+    private func finishListening(cutShort: Bool = false) {
+        userEndsListening = true
+        voiceInput.finish(cutShort: cutShort)
+    }
+
+    /// Listening is over, with words to send or without.
+    private func noteEnd(withWords: Bool) {
+        if !withWords || userEndsListening || !voiceSource.sendsWithShortcut {
+            endedByItselfAt = nil
+        } else if endedByItselfAt == nil {
+            endedByItselfAt = SpeechController.clock()
         }
     }
 
@@ -2128,6 +2187,7 @@ final class AppState: ObservableObject {
     func cancelVoice() {
         guard voiceState != .off else { return }
         startingPressAt = nil    // a press after this starts afresh
+        endedByItselfAt = nil
         voiceInput.cancel()
         endVoice()
         draft = draftBeforeVoice
@@ -2167,6 +2227,8 @@ final class AppState: ObservableObject {
         voiceSource = source
         voiceSerial += 1
         voiceStartedAt = SpeechController.clock()
+        userEndsListening = false
+        endedByItselfAt = nil
         startSoundPlayed = false
         voiceState = .starting
         // Claude starts nothing more from now on, not only once the microphone is on: the user is talking by then.
@@ -2336,6 +2398,7 @@ final class AppState: ObservableObject {
         let understood = !heard.trimmed.isEmpty
         // Listening on after a reply may have heard the room rather than the user: nothing is said about it.
         let soundedLikeTalking = voiceInput.heardSpeechLikeSound && !listenedOn && !understood
+        noteEnd(withWords: isComplete && !text.isEmpty)
         playStopSoundIfStarted()
         endVoice()
         setup.refreshPermissions()
@@ -2413,6 +2476,7 @@ final class AppState: ObservableObject {
         }
         playStopSoundIfStarted()
         endVoice()
+        endedByItselfAt = nil
         draft = draftBeforeVoice
         setup.refreshPermissions()
         // Listening on after a reply was not asked for: it ends without a fuss.
@@ -2445,6 +2509,13 @@ final class AppState: ObservableObject {
 
     func hotKeyDown() {
         guard !teachingIsInTheWay() else { return }
+        // Pressed to send what has just gone by itself. Letting go does nothing either, as the shortcut doesn't count as held down. With “Press once to
+        // talk” off, holding it is how to say something more, and only a tap does nothing.
+        if ShortcutPress.comesTooLateToSend(sinceEndedByItself: endedByItselfAt.map { SpeechController.clock() - $0 }, isFinishing: voiceState == .finishing,
+                                            within: pressesDoNothingFor) {
+            if !pressOnceToTalk { holdToTalkKeyDown(tapDoesNothing: true) }
+            return
+        }
         if voiceSource == .followUp, voiceState != .off {
             switch PressWhileListeningOn.of(isFinishing: voiceState == .finishing, pressOnceToTalk: pressOnceToTalk) {
             case .goesOnAsPressOnce: return takeOverListeningOn(holding: false)
@@ -2471,7 +2542,7 @@ final class AppState: ObservableObject {
             hotKeyTapped(putsAway: chatWasInUseAtPress)
         case .finishListening:
             // What was heard goes now. If nothing was, listening stops quietly.
-            voiceInput.finish()
+            finishListening()
         case .asWithSwitchOff:
             holdToTalkKeyDown()
         case .startListening:
@@ -2529,8 +2600,10 @@ final class AppState: ObservableObject {
         if opensBarWhileTalking, panel?.isVisible != true { showPanel(focus: false) }
     }
 
-    /// With "Press once to talk" off: a tap opens the chat, and holding the shortcut down talks.
-    private func holdToTalkKeyDown() {
+    /// With "Press once to talk" off: a tap opens the chat, and holding the shortcut down talks. `tapDoesNothing`: a tap was only meant to send
+    /// what has gone already.
+    private func holdToTalkKeyDown(tapDoesNothing: Bool = false) {
+        self.tapDoesNothing = tapDoesNothing
         // Whichever it is, the user has something to say.
         if phase == .working { router.talk.shortcutPressed() }
         hotKeyIsDown = true
@@ -2553,11 +2626,11 @@ final class AppState: ObservableObject {
         guard hotKeyIsDown else { return }
         hotKeyIsDown = false
         if pushToTalkActive {
-            if voiceState != .off { voiceInput.finish(cutShort: tookTooLong) }
+            if voiceState != .off { finishListening(cutShort: tookTooLong) }
             // It listens on until the voice is over, for half a second at most. Until then the chat goes on saying “Let go
             // to send”, not what would be true without the shortcut held.
             if voiceState != .listening { pushToTalkActive = false }
-        } else {
+        } else if !tapDoesNothing {
             hotKeyTapped()
         }
     }
@@ -2753,6 +2826,24 @@ final class AppState: ObservableObject {
         defaults.set(on, forKey: Keys.playsListeningSounds)
     }
 
+    func setSendsSoonerWhenFinished(_ on: Bool) {
+        sendsSoonerWhenFinished = on
+        defaults.set(on, forKey: Keys.sendsSoonerWhenFinished)
+    }
+
+    /// Whether that makes a difference: not in a language other than English and French. For what Settings says of the 3 seconds.
+    var maySendSooner: Bool { sendsSoonerWhenFinished && SoundsFinished.knows(voiceLanguage.identifier) }
+
+    /// Whether what was said so far, with what it would be sent with, sounds finished. Nil where it goes by the usual quiet whatever it is: with that
+    /// turned off, after the chat's microphone button, while the shortcut is held, and with a question of Claude's on screen, as the words may allow something.
+    /// And when Claude has just asked something: “pick up my dry cleaning” may be the first thing for a list, or all of a message, and no request of its own.
+    /// So also while it listens on after a reply with nothing to tell the user from a television: nobody asked for that, and it says finished sentences all day.
+    private func whetherFinished() -> Bool? {
+        guard sendsSoonerWhenFinished, voiceSource.endsQuietlyWhenNothingIsSaid, approval == nil, !claudeAwaitsAnswer,
+              voiceSource != .followUp || focusesOnClosestVoice else { return nil }
+        return SoundsFinished.isFinished(draft, language: voiceLanguage.identifier)
+    }
+
     /// See `setFocusesOnClosestVoice`.
     func keepFocusOnClosestVoice(_ on: Bool) {
         focusesOnClosestVoice = on
@@ -2827,6 +2918,12 @@ final class AppState: ObservableObject {
         glowStyle = style
         overlay.model.glowStyle = style
         defaults.set(style.rawValue, forKey: Keys.glowStyle)
+    }
+
+    func setGlowsWhileWorking(_ on: Bool) {
+        glowsWhileWorking = on
+        overlay.allowsControlGlow = on
+        defaults.set(on, forKey: Keys.glowsWhileWorking)
     }
 
     func setAdvancesStepsByItself(_ on: Bool) {
@@ -2931,6 +3028,51 @@ final class AppState: ObservableObject {
         changeModel(to: id)
         restartForNewSettings()
     }
+
+    /// “Switch to Opus”. Unlike a change in the menu, it keeps the conversation: Claude Code goes on with it on the other model, as it does
+    /// for Auto. Only one that can't is started again.
+    func switchModel(to id: String) {
+        guard phase == .idle, ModelCatalog.isPlausibleModelID(id), id != modelID else { return }
+        changeModel(to: id)
+        Log.write("The user asked for model \(id)")
+        if id == ModelCatalog.autoID { retryAutoModels() }
+        guard session.isAlive, claudeProcess?.answersControls == true else { return restartForNewSettings() }
+        switchRunningClaude()
+    }
+
+    /// The model asked for while Claude was at work has its turn.
+    private func switchToNextModel() {
+        guard let next = nextModel else { return }
+        nextModel = nil
+        switchModel(to: next.id)
+    }
+
+    /// What was said and shown since the user last asked Claude for something: what they asked for and added, what Claude said, did and shows,
+    /// and what it asks their OK for.
+    var latestExchange: String {
+        let rows = items.lastIndex { item in
+            if case .user = item.kind { return !item.isInstant && !item.isAddition } else { return false }
+        }.map { items[$0...] } ?? []
+        let shown = rows.compactMap { item -> String? in
+            switch item.kind {
+            case .user(let text), .assistant(let text), .action(let text, _, _), .approval(let text, _): return item.isInstant ? nil : text
+            default: return nil
+            }
+        }
+        // While a request that has come by itself runs, what Claude asked before it can still be answered.
+        let parts = [exchangeLeft, questionLeft?.exchange ?? "", lastWords.text] + router.talk.additions.all.map(\.text) + turnTexts + shown + [approval?.action ?? ""]
+        // The newest of a very long one.
+        return String(parts.joined(separator: "\n").suffix(20_000))
+    }
+
+    /// What Claude has asked, while that waits for its answer; also before a request that has come by itself.
+    var openQuestion: String? {
+        if let questionLeft { return canBeAnswered(questionLeft.askedAt) ? questionLeft.question : nil }
+        return claudeAwaitsAnswer ? claudesQuestion : nil
+    }
+
+    /// What Claude has asked in its last reply, also where it doesn't end with that: “Which codec should I use?”, and then a list. Nil if nothing.
+    var questionInReply: String? { phase == .idle && !claudesQuestion.isEmpty ? claudesQuestion : nil }
 
     /// Whether the user has agreed before to use a model that may cost more than their plan.
     func hasAcceptedExtraCost(of id: String) -> Bool {

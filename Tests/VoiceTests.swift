@@ -263,6 +263,14 @@ func runVoiceTests() {
         expectEqual(act(0.6, within: 0.7, listening: true), .doublePress, "with a slower double-click speed, a slower double press")
         expectEqual(act(0.7, within: 0.7, listening: true), .finishListening)
 
+        // What was said has just gone by itself, and the press was meant to send it.
+        func late(_ since: Double?, finishing: Bool = false) -> Bool { ShortcutPress.comesTooLateToSend(sinceEndedByItself: since, isFinishing: finishing) }
+        expect(late(0) && late(0.1) && late(0.39), "right after listening has ended by itself, a press does nothing: what was said is on its way")
+        expect(late(0.1, finishing: true) && late(1.5, finishing: true), "nor does it while the last words are worked out")
+        expect(!late(0.4) && !late(1) && !late(60), "whoever has heard the stop sound and presses it has more to say")
+        expect(!late(nil) && !late(nil, finishing: true), "when the user had ended it, or nothing was said, a press does what it always did")
+        expect(!late(-0.1, finishing: true), "and so with a clock that seems to go back")
+
         // How close together two presses must be: as for a double click at the speed set on this Mac, within limits.
         expectEqual(ShortcutPress.doublePressInterval(doubleClick: 0.5), 0.5, "macOS's usual double-click speed")
         expectEqual(ShortcutPress.doublePressInterval(doubleClick: 0.65), 0.65)

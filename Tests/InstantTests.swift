@@ -25,6 +25,196 @@ func runInstantTests() {
     testInstantNotes()
     testInstantHistory()
     testInstantPill()
+    testInstantModels()
+    testModelTalk()
+}
+
+// MARK: - Models
+
+private func testInstantModels() {
+    section("Instant commands: “switch to Opus”")
+    func option(_ title: String, _ id: String, earlier: Bool = false, extra: Bool = false) -> ModelOption {
+        ModelOption(id: id, title: title, detail: "", mayCostExtra: extra, isEarlierVersion: earlier)
+    }
+    let auto = option("Auto", ModelCatalog.autoID)
+    let offered = [auto, option("Sonnet 5.6", "sonnet"), option("Opus 5.6", "opus"), option("Haiku 5.5", "haiku"), option("Fable 5.2", "fable", extra: true),
+                   option("Opus 5.5", "claude-opus-5-5", earlier: true), option("Sonnet 5.5", "claude-sonnet-5-5", earlier: true),
+                   option("Opus 5", "claude-opus-5", earlier: true), option("Mythos 6", "claude-mythos-6")]
+    var context = InstantTestMac.context()
+    context.models = offered
+    func title(_ text: String) -> String {
+        guard let request = InstantParser.parse(text, knowing: context) else { return "Claude" }
+        return request.commands.map { command in
+            switch command {
+            case .wingsuit(.model(let model)): return model.title + (model.id == "claude-opus-4-1" ? " by name" : "")
+            case .wingsuit(.missingModel(let asked, let others)): return "no \(asked), but \(others.joined(separator: ", "))"
+            default: return InstantTestMac.brief(command, request.language)
+            }
+        }.joined(separator: " + ")
+    }
+    for (expected, phrases) in [
+        ("Opus 5.6", """
+            switch to Opus|Switch to Opus.|switch to the Opus model|switch to Opus model|switch to model Opus|switch the model to Opus|switch model to Opus|switch models to Opus
+            switch to Claude Opus|switch to Claude Opus 5.6|switch to Opus 5.6|switch to opus 5 6|switch to Opus 56|switch to opus five point six|switch to Opus 5 point 6|switch to opus5.6
+            switch to opus-5-6|please switch to Opus|can you switch to Opus?|could you switch to the Opus model please|Hey Wingsuit, switch to Opus|Wingsuit, switch to Opus now
+            use Opus|use the Opus model|use Claude Opus|start using Opus|use Opus from now on|use Opus instead|let's use Opus|change to Opus|change the model to Opus|change your model to Opus
+            change model to opus|change Wingsuit to Opus|change Wingsuit's model to Opus|set the model to Opus|set your model to Opus 5.6|go back to Opus|switch back to Opus|switch over to Opus
+            go to the Opus model|switch from Sonnet to Opus|switch from Sonnet 5.5 to Opus 5.6|switch to the latest Opus|switch to the newest Opus model|switch to Opus in Wingsuit|switch Claude to Opus
+            switch model Opus|I want you to switch to Opus|swap to Opus|move to the Opus model|switch to the Opus one|switch to Opus mode|use model Opus
+            """),
+        ("Opus 5.5", "switch to Opus 5.5|use Opus 5.5|switch to Opus 5.5 model|switch to Opus 55|change the model to Opus five point five"),
+        ("Opus 5", "switch to Opus 5|use the Opus 5 model|switch to opus five"),
+        ("Sonnet 5.6", "switch to Sonnet|use Sonnet|switch to the Sonnet model|change the model to sonnet"),
+        ("Haiku 5.5", "switch to Haiku|use Haiku|switch to the Haiku model"),
+        ("Fable 5.2", "switch to Fable|use Fable|switch to the Fable model|switch to Fable 5.2"),
+        ("Mythos 6", "switch to Mythos|use Mythos 6"),
+        ("Auto", "switch to Auto|switch back to Auto|go back to Auto|set the model to Auto|switch to the auto model|switch to automatic model|change the model to automatic|use the Auto model|use auto model"),
+        ("no Opus 4.1, but Opus 5.6, Opus 5.5, Opus 5", "switch to Opus 4.1|use Opus 4.1|switch to the Opus 4.1 model|set the model to Opus 4 1"),
+        ("no Haiku 9, but Haiku 5.5", "switch to the Haiku 9 model|switch the model to Haiku 9"),
+        ("no Haiku 5, but Haiku 5.5", "switch to Haiku 5"),
+        ("no Opus 4, but Opus 5.6, Opus 5.5, Opus 5", "switch to Opus 4"),
+        ("no Sonnet 3.5, but Sonnet 5.6, Sonnet 5.5", "switch to Claude 3.5 Sonnet|switch to Sonnet 3.5"),
+        // What is only said of models may come after the name.
+        ("Opus 5.6", """
+            use Opus for now|switch to Opus from now on|switch to the Opus model for now|switch to Opus for now please|switch to Opus in Wingsuit please|use Opus in Wingsuit for now|actually, switch to Opus
+            switch to Opus instead of Sonnet|use Opus instead of Sonnet 5.6|choose the Opus model|pick the Opus model|switch to the latest version of Opus|switch the AI model to Opus|go back to the Opus one
+            switch to Claude 5.6 Opus|switch from Auto to Opus|switch from the Sonnet model to Opus|switch Claude from Sonnet to Opus|switch to Opus instead
+            """),
+        ("Opus 5.5", "switch to Opus version 5.5|switch to Opus 5.5 for now|go to Opus 5.5"),
+        ("Opus 5", "switch to Opus 5.0|switch to Opus five point zero|go back to Opus 5"),
+        ("Sonnet 5.6", "go back to Sonnet|switch to the latest Sonnet|switch to the Sonnet 5.6|use the Sonnet model|change to Sonnet|switch from Haiku to Sonnet"),
+        // Not after what may have models of its own to choose from: “open Safari and switch to Opus”.
+        ("open Notes + Opus 5.6", "open Notes and switch to Opus"),
+        ("Opus 5.6 + open Safari", "switch to Opus and open Safari"),
+        ("Opus 5.6 + sound to 30", "switch to Opus and set the volume to 30"),
+        // The app, and what has nothing to do with models.
+        ("Claude", """
+            use Opus to write a poem|write a haiku|open Opus|put on Opus 1|put on Opus|play Opus|switch to Opus and write a poem|don't switch to Opus|should I switch to Opus?|what is Opus
+            go to Opus|set to auto|use auto|switch to auto mode|switch to the model|switch model|change the model|switch to a better model|use the latest model|switch to Sonnet 18|use Opus 1984
+            switch to Opus or Sonnet|opus|sonnet 5.6|switch to Opus 5.6.7|switch to Opus 5 point|move Opus to the left|change my sonnet|change your haiku|use a haiku template
+            switch from Opus|switch from Opus to|switch to the Opus tab|switch to Opus Dei|which model is this|set your sonnet to music
+            switch from MP3 to Opus|switch from AAC to Opus|change from Times New Roman to Opus|switch from dark mode to auto|switch from light to auto|switch from manual to auto
+            switch from the poem to the haiku|switch from tab 2 to Fable|switch from Claude to Opus|change to a sonnet|change a haiku|change a sonnet|use my sonnet|use a haiku|switch to my haiku
+            go back to the sonnet|go back to your sonnet|use your haiku|start using my sonnet|switch to the haiku|use the fable|use Claude's haiku|switch Claude to a haiku|use my new haiku|switch to an Opus
+            change to automatic|switch to automatic|switch on auto|switch to the auto|switch to my auto|use automatic|switch to auto brightness|set it to auto|set to automatic
+            put on Opus 5|go to Sonnet 5|move to Sonnet 5|set to Opus 5|go on Opus 5|go to sonnet 3|use haiku 2|go back to haiku 1|switch to sonnet 3|use fable 3|use my fable 2|switch to Haiku 9|use Opus 1|switch to Opus 2
+            open Safari and switch to Opus|use haiku one|go back to sonnet one|switch to Opus one|switch to mode auto
+            switch to Opus point 5|choose Opus|pick Opus|choose the model|pick the sonnet|switch to Opus instead of dark mode|switch to Opus for dinner|use Opus instead of
+            """),
+    ] {
+        for phrase in phrases.split(whereSeparator: { $0 == "|" || $0 == "\n" }).map({ $0.trimmingCharacters(in: .whitespaces) }) where !phrase.isEmpty {
+            expectEqual(title(phrase), expected, "“\(phrase)”")
+        }
+    }
+    for (expected, phrases) in [
+        ("Opus 5.6", """
+            passe à Opus|passe au modèle Opus|passer à Opus|peux-tu passer à Opus ?|change de modèle pour Opus|change le modèle pour Opus|mets le modèle sur Opus|mets-toi sur Opus|utilise Opus
+            passe de Sonnet à Opus|change le modèle de Sonnet à Opus|passe du modèle Sonnet au modèle Opus|switch à Opus|switch sur Opus|repasse à Opus|remets le modèle sur Opus|remets-toi sur Opus
+            passe en mode Opus|utilise plutôt Opus|utilise Opus plutôt|prends le modèle Opus|choisis le modèle Opus|passe à Opus pour l'instant|utilise Opus à partir de maintenant|passe à Opus désormais
+            passe à Opus dans Wingsuit|passe à Opus au lieu de Sonnet|passe à la dernière version d'Opus|passe a Opus|en fait, passe à Opus|commence à utiliser Opus|change à Opus|change le modèle d'IA pour Opus
+            utilise le modèle Opus|reviens à Opus|bascule sur Opus|passe à Opus 5.6|passe à Opus 5,6|passe à Opus 5 virgule 6|utilise Claude Opus|change pour Opus|passe à Opus s'il te plaît|passe au dernier Opus
+            """),
+        ("Auto", "passe à Auto|passe au modèle automatique|reviens à Auto|repasse à Auto|remets le modèle sur auto|passe au modèle auto|mets le modèle en automatique"),
+        ("Sonnet 5.6", "passe à Sonnet|passe en Sonnet|passe au modèle Sonnet|reviens à Sonnet"),
+        ("no Opus 4.1, but Opus 5.6, Opus 5.5, Opus 5", "passe à Opus 4.1"),
+        ("Claude", """
+            mets Opus|écris un haïku|utilise Opus pour écrire un poème|passe Opus|passe en automatique|change en haïku|change pour un sonnet|utilise un haïku|utilise la fable|passe à ma fable|reviens au sonnet
+            change le modèle de l'auto|change de modèle d'auto|passe au modèle d'auto|reviens à mon auto|retourne à l'auto|va au sonnet 5|passe à la fable 2|passe de MP3 à Opus|passe du mode sombre à auto
+            choisis Opus|prends Opus|change de modèle|passe au modèle|repasse en auto|passe en auto|passe en mode auto|passe au mode auto|bascule en mode auto|passe du modèle Haiku|change le modèle de Haiku
+            """),
+    ] {
+        for phrase in phrases.split(whereSeparator: { $0 == "|" || $0 == "\n" }).map({ $0.trimmingCharacters(in: .whitespaces) }) where !phrase.isEmpty {
+            expectEqual(title(phrase), expected, "“\(phrase)”")
+            if expected != "Claude" { expectEqual(InstantParser.parse(phrase, knowing: context)?.language, .french, "the language of “\(phrase)”") }
+        }
+    }
+
+    // Where an app goes by the name, that is meant, unless a model plainly is.
+    context.apps = InstantApps([InstantApp(bundleID: "test.fable", name: "Fable"), InstantApp(bundleID: "com.anthropic.claudefordesktop", name: "Claude")])
+    for (phrase, expected) in [("switch to Fable", "open Fable"), ("open Fable", "open Fable"), ("switch to the Fable model", "Fable 5.2"), ("switch to Fable 5.2", "Fable 5.2"),
+                               ("switch to Claude Fable", "Fable 5.2"), ("switch to Claude", "open Claude"), ("switch to Opus", "Opus 5.6")] {
+        expectEqual(title(phrase), expected, "“\(phrase)”, with an app called Fable")
+    }
+    // A name of two words, and a family Claude Code has no version of among others that it has.
+    context.apps = InstantTestMac.context().apps
+    context.models = offered + [ModelOption(id: "claude-saga-preview", title: "Saga Preview", detail: ""), ModelOption(id: "epic", title: "Epic", detail: "")]
+    for (phrase, expected) in [("switch to Saga Preview", "Saga Preview"), ("use the Saga Preview model", "Saga Preview"), ("switch to Saga", "Saga Preview"), ("switch to my Saga Preview", "Claude"),
+                               ("switch to Epic", "Epic"), ("switch to Epic 1", "Claude"), ("switch the model to Epic 1.2", "Claude")] {
+        expectEqual(title(phrase), expected, "“\(phrase)”")
+    }
+    // Before Claude Code has said which versions there are, one is asked for by its exact name.
+    context = InstantTestMac.context()
+    for (phrase, expected) in [("switch to Opus", "Opus"), ("switch to Opus 4.1", "Opus 4.1 by name"), ("switch the model to Opus 41", "Opus 4.1 by name"), ("switch to Opus 1", "Claude"),
+                               ("switch to Opus 41", "Claude"), ("switch to sonnet 2", "Claude")] {
+        expectEqual(title(phrase), expected, "“\(phrase)”, with no list yet")
+    }
+    // What is said of Wingsuit is not about the app in front, or the Mac.
+    context.models = offered
+    for phrase in ["close the window in Wingsuit", "mute in Wingsuit", "turn off the sound in Wingsuit", "dark mode in Wingsuit", "passe en mode sombre dans Wingsuit", "undo in Wingsuit",
+                   "scroll down in Wingsuit", "search youtube for fastest man in wingsuit", "google how fast can you fly in wingsuit"] {
+        expect(InstantParser.parse(phrase, knowing: context) == nil, "“\(phrase)” is for Claude")
+    }
+
+    // How long a quiet is enough: a version may follow, but nothing after “the Opus model”.
+    context.models = offered
+    func quiet(_ text: String) -> CommandQuiet? {
+        InstantParser.parse(text, knowing: context).map { InstantQuiet.quiet(for: $0, words: text.split(separator: " ").count) }
+    }
+    for text in ["switch to the Opus model", "switch to Opus 5.6", "switch to Haiku", "switch to Fable", "switch the model to Auto", "change the model to Opus 5.5"] {
+        expect(quiet(text)?.goesAtOnce == true && quiet(text)?.seconds == 0.55, "“\(text)” goes at once: \(String(describing: quiet(text)))")
+    }
+    for text in ["switch to Opus", "switch to Opus 5", "use Haiku", "use Opus 5.6", "switch to Opus 4.1", "switch to Auto"] {
+        expect(quiet(text)?.goesAtOnce == false && quiet(text)?.seconds == 1.1, "“\(text)” may go on: \(String(describing: quiet(text)))")
+    }
+    expect(InstantBeginnings.isOne("switch to the", knowing: context), "“switch to the” may be the beginning of one")
+
+    // When: also while Claude works or has asked something, unless that is about models. More of that in ModelTalkTests.swift.
+    let command = InstantCommand.wingsuit(.model(offered[2]))
+    expect(!command.actsOnTheMac && !command.isWorthKeeping && !command.changesSomething && command.mayGoWhileClaudeWorks, "nothing on the Mac changes")
+    for mode in AssistMode.allCases {
+        for ask in AskLevel.allCases {
+            for isAboutModels in [false, true] {
+                let request = InstantRequest(commands: [command], language: .english, model: InstantModelWords(isBare: true))
+                var situation = InstantRules.Situation(mode: mode, ask: ask, talk: ModelTalk(isAboutModels: isAboutModels))
+                expect(InstantRules.allows(request, in: situation), "“switch to Opus” with \(mode), \(ask)")
+                situation.hasAttachments = true
+                expect(InstantRules.allows(request, in: situation), "what is attached stays for the next request")
+                situation.claudeAsked = true
+                expectEqual(InstantRules.allows(request, in: situation), !isAboutModels, "after a question, about models: \(isAboutModels)")
+                (situation.claudeAsked, situation.isWorking) = (false, true)
+                expectEqual(InstantRules.allows(request, in: situation), !isAboutModels, "while Claude works, about models: \(isAboutModels)")
+                (situation.isWorking, situation.isWaitingForUser) = (false, true)
+                expectEqual(InstantRules.allows(request, in: situation), !isAboutModels, "with a step on the screen, about models: \(isAboutModels)")
+            }
+        }
+    }
+    // “Light, Dark or Auto?”: “switch to Auto” is the answer then, and “switch to the Auto model” isn't.
+    func toAuto(isBare: Bool) -> InstantRequest { InstantRequest(commands: [.wingsuit(.model(auto))], language: .english, model: InstantModelWords(isBare: isBare)) }
+    let isAboutAuto = ModelTalk(isAboutAuto: true)
+    expect(InstantRules.allows(toAuto(isBare: true), in: .init(talk: isAboutAuto)))
+    for situation in [InstantRules.Situation(isWorking: true, talk: isAboutAuto), .init(isWaitingForUser: true, talk: isAboutAuto), .init(claudeAsked: true, talk: isAboutAuto)] {
+        expect(!InstantRules.allows(toAuto(isBare: true), in: situation) && InstantRules.allows(toAuto(isBare: false), in: situation), "“Auto” may be about something else")
+    }
+
+    func line(_ detail: InstantDetail, _ language: InstantLanguage) -> String { InstantWording.line(for: command, detail, language)?.text ?? "nothing" }
+    expectEqual([InstantLanguage.english, .french].flatMap { language in
+        [InstantDetail.model(isInUse: false, waits: false), .model(isInUse: true, waits: false), .model(isInUse: false, waits: true)].map { line($0, language) }
+    }, ["Switched to Opus 5.6.", "Already using Opus 5.6.", "Switching to Opus 5.6 once Claude is done.",
+        "C’est maintenant Opus 5.6.", "C’est déjà Opus 5.6.", "Ce sera Opus 5.6 dès que Claude aura fini."])
+    let missing = InstantFailure.noSuchModel("Opus 4.1", others: ["Opus 5.6", "Opus 5.5", "Opus 5", "Opus 4.8"])
+    expectEqual(InstantWording.text(for: missing, .english), "Opus 4.1 isn’t in Claude Code’s list. You can type its name under Model.")
+    expectEqual(InstantTestMac.plain(InstantWording.text(for: missing, .french)), "Opus 4.1 n’est pas dans la liste de Claude Code. Tu peux taper son nom sous « Model ».")
+    expectEqual(InstantWording.text(for: .noSuchModel("Opus 4", others: ["Opus 4.8", "Opus 4.7"]), .english), "Opus 4 isn’t in Claude Code’s list. It has Opus 4.8 and Opus 4.7.")
+    expectEqual(InstantWording.text(for: .noSuchModel("Opus 4", others: ["Opus 4.8", "Opus 4.7"]), .french), "Opus 4 n’est pas dans la liste de Claude Code, qui a Opus 4.8 et Opus 4.7.")
+    expectEqual(InstantWording.text(for: .noSuchModel("Opus 4", others: ["Opus 5.6", "Opus 5.5", "Opus 5", "Opus 4.8"]), .english), "Opus 4 isn’t in Claude Code’s list. It has Opus 5.6, Opus 5.5, Opus 5 and others.")
+    expectEqual([InstantLanguage.english, .french].map { line(.modelStays("Sonnet 5.6"), $0) }, ["Still using Sonnet 5.6.", "On reste avec Sonnet 5.6."])
+    for language in InstantLanguage.allCases {
+        let asks = InstantWording.text(for: .asksAboutCost("Fable 5.2"), language)
+        expect(asks.hasPrefix("Fable 5.2 ") && asks.hasSuffix(".") && !asks.contains("'"), asks)
+    }
+    expect(!InstantFailure.asksAboutCost("Fable 5.2").isForClaude)
+    expectEqual(InstantWording.text(for: .noSuchModel("Haiku 9", others: ["Haiku 5.5"]), .english), "Haiku 9 isn’t in Claude Code’s list. It has Haiku 5.5.")
+    expect(!missing.isForClaude, "Claude can’t do better")
 }
 
 // MARK: - Phrases

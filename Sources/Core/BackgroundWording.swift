@@ -40,6 +40,26 @@ enum BackgroundWording {
     static func userIsIn(_ app: String) -> String {
         "Not done: the user is in that very window of \(app) right now. What you do there would change what they are doing. \(leaveItToThem)"
     }
+    /// The same where that is no reason to stop: they asked for it from there, and it is Claude's to do in front of them.
+    static func isHereWithThem(_ app: String) -> String {
+        "The user is in \(app) themselves, where they asked for this, so there is nothing to take from them: do it right here, on the whole screen, the ordinary way. No bring_to_front is needed. use_app still takes you to another app in the background."
+    }
+    /// They have asked from this app, and are somewhere else by now: before Claude has begun, or while it waited for a pause in their typing.
+    static func wentElsewhere(_ app: String) -> String {
+        "Not done yet: the user was in \(app) and has just gone to another app. Call use_app for \(app) to work there in the background now. If that can't be done, call bring_to_front with its name, which asks them."
+    }
+    /// Goes after that, if they have added something since, in the app they are in now.
+    static func saidMoreIn(_ app: String) -> String {
+        " But if what they have said since is about \(app), where they are now, call bring_to_front for \(app) with user_agreed."
+    }
+    /// An app that Wingsuit was still opening for them as they asked is in front by now, and Claude has only seen what was there before.
+    static func hasComeUp(_ app: String) -> String {
+        "Not done yet: \(app) has just come to the front, which the user had opened right before they asked for this. Take a screenshot first, then do it there if that is what they mean."
+    }
+    /// bring_to_front without an app, where what is in front isn't sure to be the one that is meant. `left`: the one they asked from, if they are in another now.
+    static func whichApp(left: String?) -> String {
+        "Not done: say which app, by its name." + (left.map { " The user was in \($0) as they asked, and has gone to another app since." } ?? "")
+    }
     /// They have come to the window Claude works in, and are typing or clicking there.
     static let userIsHere = "Not done yet: the user has come to the window you work in, and is using it right now. \(leaveItToThem)"
     /// Why keys that were going to the window ended part-way.
@@ -139,7 +159,12 @@ enum BackgroundWording {
     /// The same before Claude has begun anywhere, when the user wants the background.
     static let wantsBackground = "Not done: the user wants this done in the background, and that would take over their screen. Begin with use_app. If it can't be done that way, call bring_to_front, which asks them."
     /// The same when only the switch in Settings says so.
-    static let prefersBackground = "Not done: the user wants things done in the background when possible, and that would take over their screen. Begin with use_app. If they mean what is in front of them, call bring_to_front with user_agreed; if they want to see it on their screen right away, with user_wants_to_see. If it can't be done in the background otherwise, call it without, and it asks them."
+    static let prefersBackground = "\(prefers) If they mean what is in front of them, call bring_to_front with user_agreed and no app; if they want to see it on their screen right away, with user_wants_to_see. If it can't be done in the background otherwise, call it without, and it asks them."
+    /// The same where they can't mean what is in front of them: they didn't ask from there.
+    static let prefersBackgroundElsewhere = "\(prefers) If they want to see it on their screen right away, call bring_to_front with the app's name and user_wants_to_see. If it can't be done in the background otherwise, call it with the name alone, and it asks them."
+    private static let prefers = "Not done: the user wants things done in the background when possible, and that would take over their screen. Begin with use_app."
+    /// Told what is in front of the user, but the picture that was to come with that didn't.
+    static let looksFirst = "Not done: no picture of the screen came with this request. Take a screenshot first, then do it there."
     /// The window was only Claude's until its last turn ended, and it goes on as if it still were.
     static let windowWasLeft = "Not done: you left the window you worked in when your last turn ended, and this would now go to whatever the user is doing. Call use_app to go on there. If you mean the whole screen, take a screenshot first."
     static let opensInFront = "Not done: that would bring the app to the front. use_app opens it in the background instead."

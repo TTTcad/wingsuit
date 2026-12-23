@@ -120,6 +120,8 @@ final class OverlayController {
     private(set) var glowIsFading = false
     /// Goes up whenever the glow is turned on or off, so a fade that has been overtaken leaves the window alone.
     private var glowSerial = 0
+    /// Whether Claude has the screen, also where the user has turned the glow off.
+    private var hasControl = false
     private var displayOptionsObserver: NSObjectProtocol?
     private var watchers: Set<AnyCancellable> = []
 
@@ -283,7 +285,19 @@ final class OverlayController {
         }
     }
 
+    /// Whether the edge of the screen may glow at all: the user can turn that off in Settings, also while Claude works.
+    var allowsControlGlow = true {
+        didSet { if allowsControlGlow != oldValue { showControlGlow(hasControl) } }
+    }
+
+    /// Whether Claude has the screen, which the glow says.
     func setControlGlow(_ on: Bool) {
+        hasControl = on
+        showControlGlow(on)
+    }
+
+    private func showControlGlow(_ wanted: Bool) {
+        let on = wanted && allowsControlGlow
         guard model.showsControlGlow != on else { return }
         model.showsControlGlow = on
         glowSerial += 1

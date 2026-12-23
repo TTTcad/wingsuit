@@ -393,7 +393,7 @@ final class RealClaudeStage {
         for case .problem(let text) in state.items.dropFirst(earlier.rows).map(\.kind) { trouble = text }
         for case .chooseFolder(let wish) in state.items.dropFirst(earlier.rows).map(\.kind) { outcome.folderWished = wish.path ?? "" }
         // In a rehearsal, what the stand-in is to do goes with the words, and would be taken for some of them.
-        outcome.hadFirstLook = rehearses ? FirstLook.isWorthIt(scene.words, mode: scene.mode, isInBackground: BackgroundWish.of(scene.words, always: scene.prefersBackground) != .none, folders: scene.folder.map { [$0.name] } ?? [])
+        outcome.hadFirstLook = rehearses ? FirstLook.isWorthIt(scene.words, mode: scene.mode, isInBackground: BackgroundWish.of(scene.words, always: scene.prefersBackground) == .asked, folders: scene.folder.map { [$0.name] } ?? [])
             : notes.dropFirst(earlier.notes).first { $0["sent"] != nil }?["sent"]?.stringValue?.contains(Prompts.firstLook) == true
         takeNumbers(notes.dropFirst(earlier.notes), into: &outcome)
         outcome.verdicts = scene.verdicts(outcome)

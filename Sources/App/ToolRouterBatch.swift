@@ -79,6 +79,8 @@ extension ToolRouter {
         let display = displayID
         let mapping = lastMapping
         var displayChanged = false
+        pictureBeforeList = lastPicture
+        defer { (waitPlace, pictureBeforeList) = (.byItself, nil) }
         // To tell whether the list brings an off-limits app forward (ToolRouter+OffLimits.swift).
         let appsBefore = appsInFront()
         /// Ends the list before its end, saying how far it got. Should an action of the list have
@@ -149,6 +151,7 @@ extension ToolRouter {
             let keysLater = steps[(index + 1)...].contains(where: ActionBatch.sendsKeys)
             let end: StepEnd
             let watch = keysGoTo
+            waitPlace = ActionBatch.waitPlace(at: index, in: steps)
             do {
                 end = try await act(step.tool, ToolArguments(step.arguments), keysGoTo: watch.map { watch in { watch.check() } },
                                     stopped: stopped) { outcome, stopped in

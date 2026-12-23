@@ -87,6 +87,10 @@ struct QuickEnd: Equatable {
         var mayHaveMore = false
         /// Others can be heard, too, and the voice is the closest: no television's.
         var isClosestVoice = false
+        /// When the words last said more than before, and weren't only written another way; nil where nobody keeps that.
+        var newWordsAt: Double?
+        /// When the user took over what was being listened to, with the shortcut.
+        var takenOverAt: Double?
 
         fileprivate func hasVoice(since time: Double) -> Bool { lastVoiceAt.map { $0 > time } == true }
     }

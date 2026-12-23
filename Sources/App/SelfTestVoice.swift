@@ -72,6 +72,16 @@ extension SelfTest {
             first.setPlaysListeningSounds(false)
             let reread = AppState(defaults: fresh)
             check("and both switches are remembered", !reread.pressOnceToTalk && !reread.playsListeningSounds)
+            first.setSendsSoonerWhenFinished(false)
+            check("what sounds finished goes sooner at first, and that switch is remembered, too",
+                  reread.sendsSoonerWhenFinished && !AppState(defaults: fresh).sendsSoonerWhenFinished)
+            let hasNoSay = !first.maySendSooner
+            first.setSendsSoonerWhenFinished(true)
+            let saysSooner = [VoiceLanguage.french, .english, .spanish].map { language in
+                first.setVoiceLanguage(language)
+                return first.maySendSooner
+            }
+            check("Settings says so only while it is on, and in the languages it is told in", hasNoSay && saysSooner == [true, true, false], otherwise: "\(saysSooner)")
             fresh.removePersistentDomain(forName: freshSuite)
         }
         let onText = SettingsView.talkingFootnote(pressOnce: true, opensChat: false, shortcut: "⌃Space")
@@ -79,6 +89,9 @@ extension SelfTest {
               onText.hasPrefix("Press ⌃Space once and say what you need.") && onText.contains("quiet for 3 seconds")
                   && onText.contains("if you say nothing") && onText.contains("again to send right away")
                   && onText.contains("twice quickly to open the chat") && onText.hasSuffix("opens only if Claude needs you."), onText)
+        let soonerText = SettingsView.talkingFootnote(pressOnce: true, opensChat: false, shortcut: "⌃Space", sendsSooner: true)
+        check("and that what sounds finished goes sooner, while that is on",
+              soonerText.contains("quiet for 3 seconds, sooner if you sound finished, or stops listening") && !onText.contains("sooner"), soonerText)
         check("and, with the switch off, what a tap and holding do, as before",
               SettingsView.talkingFootnote(pressOnce: false, opensChat: false, shortcut: "⌃Space")
                   == "Tap the shortcut to open Wingsuit. Hold it to talk: the chat stays closed, and opens only if Claude needs you."

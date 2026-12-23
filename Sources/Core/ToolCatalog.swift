@@ -118,6 +118,9 @@ enum ToolCatalog {
     private static func secondsProperty(_ words: String) -> JSONValue {
         ["type": "number", "minimum": 0.2, "maximum": 10, "description": .string(words)]
     }
+    private static let wholeTimeProperty: JSONValue = [
+        "type": "boolean", "description": "True only when the time itself matters, whatever the screen shows, as for a game or a recording that is to run for so long, or a countdown: then it lasts all of it. Defaults to false.",
+    ]
     private static let labelProperty: JSONValue = [
         "type": "string", "description": "Two to five words for the user, in their language, saying what this does, such as \"Opening Settings\".",
     ]
@@ -286,7 +289,7 @@ enum ToolCatalog {
             name: ToolName.bringToFront.rawValue,
             description: "For what can't be done in the background: bring the app forward and go on with the whole screen, the ordinary way. It interrupts the user, so Wingsuit asks them first and waits for the answer; don't ask yourself as well. Once your turn ends, they are back where they were, unless user_wants_to_see. Returns a screenshot.",
             inputSchema: schema([
-                "app": ["type": "string", "description": "The application's name. Leave it out for the one you are working in."],
+                "app": ["type": "string", "description": "The application's name. Leave it out for the one you are working in, or, before you work in any, for the one in front of the user, if that is what they mean. Once they have gone to another app since they asked, it takes the name."],
                 "why": ["type": "string", "description": "Why it can't be done in the background, in a few words for the user, in their language, such as \"the photo has to be dragged into the album\"."],
                 "user_agreed": ["type": "boolean", "description": "True only if the user has said themselves, in their request or in what they added to it since, that you may take over the screen, or means what is in front of them. Then they aren't asked."],
                 "user_wants_to_see": ["type": "boolean", "description": "True only if the user has said that they want to see it on their screen, as with \"I want to read it\". Then it stays there, and they aren't asked."],
@@ -294,14 +297,15 @@ enum ToolCatalog {
         ),
         MCPTool(
             name: ToolName.wait.rawValue,
-            description: "Pause, then take a new screenshot. Use this while something is loading.",
+            description: "Wait for something to come, such as a page or an app that is loading, or another player's move, then take a new screenshot. It ends by itself once the screen has changed since your latest screenshot and has come to rest: \"seconds\" is only the longest it may last. The result says how long it waited, and why it ended.",
             inputSchema: schema([
-                "seconds": secondsProperty("How long. Defaults to 1."),
+                "seconds": secondsProperty("The longest to wait. Defaults to 1."),
+                WaitCall.whole: wholeTimeProperty,
             ])
         ),
         MCPTool(
             name: ToolName.doActions.rawValue,
-            description: "Do a few actions in one go, in order, with one screenshot at the end. Each action takes the same arguments as the tool of that name, with all coordinates from the latest screenshot. Wingsuit waits between actions only as long as the screen needs, stops at the first one that cannot be done, and says how far it got. If any action is not right, none is done.",
+            description: "Do a few actions in one go, in order, with one screenshot at the end. Each action takes the same arguments as the tool of that name, with all coordinates from the latest screenshot. Wingsuit waits between actions only as long as the screen needs, stops at the first one that cannot be done, and says how far it got. If any action is not right, none is done. Put a wait for something that is to come last: with more actions after it, it lasts its whole time.",
             inputSchema: schema([
                 "actions": [
                     "type": "array",
@@ -320,7 +324,7 @@ enum ToolCatalog {
                             "hold_seconds": holdSecondsProperty, "hold_keys": holdKeysProperty,
                             "path": pathProperty, "app": menuAppProperty,
                             "by_x": byXProperty, "by_y": byYProperty,
-                            "seconds": secondsProperty(""),
+                            "seconds": secondsProperty(""), WaitCall.whole: wholeTimeProperty,
                             "label": labelProperty,
                         ]).merging(["action": ["type": "string", "enum": .array(ActionBatch.tools.map { .string($0.rawValue) }),
                                                "description": "Which tool this action is. The other fields are that tool's arguments."]]) { $1 }),

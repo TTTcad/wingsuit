@@ -28,6 +28,8 @@ enum InstantChangeKind: String, Equatable, CaseIterable {
     case sound, brightness, darkMode, window
     /// Apps that were hidden.
     case hiding
+    /// Which of Claude's models Wingsuit uses.
+    case model
 }
 
 /// Something that was changed at once: how it was right before, and how it was right after.
@@ -39,6 +41,9 @@ enum InstantChange: Equatable {
     case window(WindowChange)
     /// The apps that were hidden, by identifier. `name`: of the one that was; nil for all the others. `wasInFront`: it was the one in use.
     case hiding(apps: [String], name: String?, wasInFront: Bool)
+    case model(from: ModelOption, to: ModelOption)
+    /// The one that takes over once Claude is done, if any, and the one in use until then.
+    case nextModel(from: ModelOption?, to: ModelOption?, inUse: ModelOption)
 
     /// The screen gets a little brighter or darker by itself as the light in the room changes. That is nobody's doing.
     static let brightnessDrift = 0.03
@@ -50,6 +55,7 @@ enum InstantChange: Equatable {
         case .darkMode: return .darkMode
         case .window: return .window
         case .hiding: return .hiding
+        case .model, .nextModel: return .model
         }
     }
 
@@ -61,6 +67,8 @@ enum InstantChange: Equatable {
         case .darkMode(let from, let to): return from != to
         case .window(let change): return !change.before.isAbout(change.after)
         case .hiding(let apps, _, _): return !apps.isEmpty
+        case .model(let from, let to): return from.id != to.id
+        case .nextModel(let from, let to, _): return from?.id != to?.id
         }
     }
 
@@ -70,6 +78,8 @@ enum InstantChange: Equatable {
         case (.sound(let from, _), .sound(let then, let to)) where from.output == then.output: return .sound(from: from, to: to)
         case (.brightness(let from, _), .brightness(_, let to)): return .brightness(from: from, to: to)
         case (.darkMode(let from, _), .darkMode(_, let to)): return .darkMode(from: from, to: to)
+        case (.model(let from, _), .model(_, let to)): return .model(from: from, to: to)
+        case (.nextModel(let from, _, let inUse), .nextModel(_, let to, _)): return .nextModel(from: from, to: to, inUse: inUse)
         case (.window(let first), .window(let then)) where first.window == then.window:
             return .window(WindowChange(processID: first.processID, bundleID: first.bundleID, app: first.app, window: first.window, before: first.before, after: then.after))
         default: return nil
@@ -96,6 +106,11 @@ enum InstantBack: Equatable {
     case window(WindowState)
     /// The app that shows again; nil for all the others.
     case hiding(String?)
+    /// The one in use again.
+    case model(String)
+    /// No other takes over once Claude is done, or the one asked for before that: the one in use stays, or this one comes next.
+    case modelStays(String)
+    case modelWaits(String)
     /// The user has changed it since, so it stays as it is now. `level`: of the sound and the brightness.
     case leftAlone(InstantChangeKind, level: Double?)
     /// The same for the sound, which is off now.
@@ -117,6 +132,7 @@ enum InstantBack: Equatable {
         case .darkMode: return .darkMode
         case .window: return .window
         case .hiding: return .hiding
+        case .model, .modelStays, .modelWaits: return .model
         case .leftAlone(let kind, _), .failed(let kind): return kind
         }
     }
@@ -141,6 +157,8 @@ struct InstantLastDone {
     static let mostSteps = 20
     /// “That” is what was just done for this long, in seconds.
     static let secondsItIsMeant = 120.0
+    /// While Claude works, it is something Claude does soon after that. And “cancel that” stops Claude.
+    static let secondsItIsMeantWhileWorking = 30.0
 
     /// What each request changed, the last one last. “Undo that” takes back one at a time, as ⌘Z does: “volume up” said three
     /// times takes three to undo, and each says how loud it is then. All at once, there would be no way to take back only the
@@ -211,6 +229,13 @@ struct InstantLastDone {
         }
         return meant.isNothing ? nil : meant
     }
+
+    /// The same while Claude works: nothing, as “that” is for Claude then, unless the last thing done here was to choose the model that comes next.
+    func meantWhileWorking(at now: Date) -> InstantJustDone? {
+        guard let at, now.timeIntervalSince(at) < Self.secondsItIsMeantWhileWorking else { return nil }
+        let latest = steps.reversed().prefix { step in step.allSatisfy { if case .nextModel = $0 { return true } else { return false } } }
+        return latest.contains { $0.contains(where: \.changedSomething) } ? InstantJustDone(steps: [[.model]], claudeWorks: true) : nil
+    }
 }
 
 /// What words such as “undo that” and “close it” stand for now: for reading them (`InstantContext`).
@@ -225,6 +250,8 @@ struct InstantJustDone: Equatable {
     var wentBack = false
     /// Something was opened that can be closed.
     var opened = false
+    /// Claude is at work meanwhile, so that only what is plainly about what was done here counts.
+    var claudeWorks = false
 
     var isNothing: Bool { steps.isEmpty && !isAllBack && !wentBack && !opened }
 }
@@ -278,6 +305,8 @@ enum InstantAfterwards {
             (.english, .putBack(saysThat: true, .brightness), named("brightness/screen_brightness")),
             (.english, .putBack(saysThat: true, .window), ["put/bring/move window/this_window/that_window back [again]",
                                                            "put/bring/move window/this_window/that_window back [to] \(before)"]),
+            (.english, .putBack(saysThat: true, .model), named("model", back: "put/set/change/switch")
+                + ["switch/go/change back to previous_model/last_model/old_model"]),
             // Not “shut it down”, which may be about the Mac.
             (.english, .close, ["close it/that/this [again/down/up]", "close it/that back [up]", "shut it/that/this [again]"]),
 
@@ -292,6 +321,8 @@ enum InstantAfterwards {
             (.french, .putBack(saysThat: true, .brightness), namedInFrench("la_luminosite/luminosite", "elle")),
             (.french, .putBack(saysThat: true, .window), namedInFrench("la_fenetre/cette_fenetre/fenetre", "elle")
                 + ["remets la_fenetre/cette_fenetre ou elle etait [avant]", "remets la_fenetre/cette_fenetre en_place/a_sa_place"]),
+            (.french, .putBack(saysThat: true, .model), namedInFrench("le_modele/modele", "il")
+                + ["reviens/retourne/repasse au modele_precedent/modele_d_avant", "reviens/retourne/repasse a l ancien_modele"]),
             (.french, .close, ["ferme/referme [moi] ca/cela/le/la", "le/la ferme/refermer"]),
         ]
     }()
@@ -303,6 +334,13 @@ enum InstantAfterwards {
         }
         return known
     }()
+
+    /// Whether a question of Claude's is about undoing something: “Shall I leave it, or undo that?”
+    static func isAsked(in question: String) -> Bool { InstantText.words(of: question).contains { undoing.contains($0.key) } }
+    private static let undoing: Set<String> = [
+        "undo", "undoing", "undone", "revert", "reverse", "restore", "back", "cancel",
+        "annule", "annuler", "defaire", "defasse", "remette", "remettre", "retablir", "retablisse", "revenir", "revienne",
+    ]
 
     /// For the unit tests: every phrase there is.
     static var phrases: [(phrase: String, wish: Wish, language: InstantLanguage)] {
@@ -325,7 +363,8 @@ extension InstantAfterwards {
         case .sound(let from, _): return "The volume was \(percent(from.level))\(from.isMuted ? ", and muted," : "") before."
         case .brightness(let from, _): return "The brightness was \(percent(from)) before."
         case .darkMode(let from, _): return "Dark Mode was \(from ? "on" : "off") before."
-        case .window, .hiding: return nil
+        case .model(let from, _): return "It was \(from.title) before."
+        case .window, .hiding, .nextModel: return nil
         }
     }
 

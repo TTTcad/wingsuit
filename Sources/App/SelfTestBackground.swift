@@ -29,7 +29,7 @@ extension SelfTest {
     private var backgroundParts: [(name: String, test: (BackgroundRig) async -> Void)] {
         [("use_app", testUsingAnApp), ("windows", testWhichAppAndWindow), ("clicks", testClicksInTheBackground), ("places", testNumbersAndPlaces),
          ("typing", testTypingInTheBackground), ("keys", testKeysInTheBackground), ("menus", testScrollingAndMenus), ("coming", testWindowsComeAndGo),
-         ("front", testUsersAppStaysInFront), ("lending", testScreenIsGivenBack), ("beside", testUserInTheSameApp), ("hands", testUsersHands), ("lastkey", testLastKey), ("seen", testSeenAndLent), ("next", testNextRequest),
+         ("front", testUsersAppStaysInFront), ("lending", testScreenIsGivenBack), ("beside", testUserInTheSameApp), ("asked here", testAskedInFront), ("hands", testUsersHands), ("lastkey", testLastKey), ("seen", testSeenAndLent), ("next", testNextRequest),
          ("text", testWhereTextGoes), ("once", testTextIsPutInOnce), ("dialogs", testDialogsAndSmallWindows), ("open menus", testMenusAreClosed),
          ("allowed", testWhatIsAllowedIsDone), ("numbers", testNumbersStay), ("screen", testTakingOverTheScreen), ("rules", testRulesInTheBackground),
          ("lists", testListsInTheBackground), ("stop", testStoppedInTheBackground), ("pages", testPagesInTheBackground)]
@@ -580,6 +580,24 @@ extension SelfTest {
         check("what was planned for one window isn't done in another", away.text.contains("The rest was not done: it was meant for the window before") && rig.app.log == ["AXPress Pinned"], otherwise: away.text)
         let waits = await rig.call("do_actions", ["actions": [["action": "wait", "seconds": 0.2]]])
         check("a list of nothing but waits waits", !waits.isError && waits.text.hasPrefix("Waited."), otherwise: waits.text)
+        // Something comes up in the window while Claude waits for it.
+        for comes in [true, false] {
+            _ = await rig.enter()
+            let mapping = rig.router.background.place?.mapping
+            let began = Date()
+            let coming = Task { @MainActor in
+                await snooze(0.7)
+                if comes { rig.node("Search").text = "Bread" }
+            }
+            let waited = await rig.call("wait", ["seconds": comes ? 8 : 2])
+            let took = Date().timeIntervalSince(began)
+            await coming.value
+            check(comes ? "a wait ends soon after the window has changed" : "and lasts when it doesn’t",
+                  waited.hasPicture && rig.leftUserAlone && rig.router.background.place?.mapping == mapping
+                      && waited.text.hasPrefix(comes ? "Waited " : "Waited the whole 2 seconds: next to nothing in the window has changed.")
+                      && (comes ? waited.text.contains(": the window has changed and come to rest.") && took >= 0.7 + WaitWatch.stillFor && took < 4.5 : took >= 1.95),
+                  otherwise: String(format: "%.2f s; ", took) + waited.text)
+        }
         // The user's own clicks and keys meanwhile are their own business.
         let anew = JSONValue.int(await rig.enter().number("text field “Title”"))
         rig.router.keyboardFocus = { KeyboardFocus(app: 990_002, clicks: UInt32.random(in: 0..<1_000_000)) }

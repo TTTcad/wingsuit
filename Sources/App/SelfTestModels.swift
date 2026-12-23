@@ -62,15 +62,26 @@ extension SelfTest {
             await testFirstModels(harness, poster)
             await testNewModelsArriving(harness, looks, poster)
             await testModelMenu(harness)
+            await testSayingWhichModel(harness)
+            await testModelBesideClaude(harness)
             await testMadeUpModel(harness, poster)
             await testAutoWithoutItsSonnet(harness)
             await testNewerClaudeCodeMeanwhile(harness, poster)
             await testLookingForUpdates(harness, looks)
         }
+        // What was to change once Claude is done holds for the next time, if Wingsuit quits before that.
+        harness.state.setDoesSimpleThingsInstantly(true)
+        _ = harness.state.send(TestHarness.request("Something that isn’t done yet", [["sleep": 20], ["say": "Never said"]]), mode: .act)
+        _ = await waitUntil(5) { harness.state.phase == .working && harness.received.last?.contains("isn’t done yet") == true }
+        harness.state.draft = "switch to Haiku"
+        harness.state.submitDraft()
+        _ = await waitUntil(3) { harness.state.nextModel != nil }
         harness.panel.hide()
         let pids = harness.launches.compactMap { $0["pid"]?.intValue }
         harness.quit()
         let gone = await waitUntil(4) { pids.allSatisfy { kill(pid_t($0), 0) != 0 } }
+        check("a model asked for while Claude worked is there the next time", UserDefaults(suiteName: suite)?.string(forKey: "model") == "haiku",
+              otherwise: UserDefaults(suiteName: suite)?.string(forKey: "model") ?? "none")
         check("quitting leaves no Claude Code running", gone, otherwise: "\(pids.filter { kill(pid_t($0), 0) == 0 })")
         UserDefaults().removePersistentDomain(forName: suite)
     }
@@ -256,7 +267,247 @@ extension SelfTest {
         _ = await askFully(harness, "Back on Auto")
     }
 
-    // MARK: A model there isn't
+    // MARK: Asked for by name, and a model there isn't
+
+    /// “Switch to Opus”: Wingsuit does it by itself, and the conversation goes on.
+    private func testSayingWhichModel(_ harness: TestHarness) async {
+        let state = harness.state
+        state.setDoesSimpleThingsInstantly(true)
+        defer {
+            state.setDoesSimpleThingsInstantly(false)
+            state.agreesToExtraCost = nil
+            harness.setRefusesControls(false)
+        }
+        func say(_ words: String) async -> InstantRow? { await self.say(words, harness) }
+        func runs(_ model: String) async -> Bool { await waitUntil(5) { state.claudeProcess?.settings.model == model } }
+
+        let launches = harness.launches.count, asked = harness.received.count, controls = harness.controls.count
+        let switched = await say("switch to Opus")
+        let isLive = await runs("opus")
+        check("“switch to Opus” is done at once, without Claude: the running Claude Code goes on with it",
+              switched == InstantRow(text: "Switched to Opus 5.6.", state: .done) && state.modelID == "opus" && state.modelTitle == "Opus 5.6" && isLive
+                  && harness.received.count == asked && harness.launches.count == launches && harness.controls.count == controls + 1,
+              otherwise: "\(switched?.text ?? "nothing"), \(state.modelID), \(harness.launches.count - launches) started, \(harness.controls.count - controls) changes")
+        let rows = state.items.count
+        let answered = await askFully(harness, "And on Opus")
+        let goesOn = !harness.kinds.dropFirst(rows).contains { if case .divider = $0 { return true } else { return false } }
+        check("the next request goes to it, in the same conversation", answered && goesOn && harness.launches.count == launches
+              && ["opus", "claude-opus-5-6"].contains(harness.receivedSettings.last?.model ?? "none") && isTickedOnce("Opus 5.6", state),
+              otherwise: "\(harness.receivedSettings.last?.model ?? "none"), \(harness.launches.count - launches) started; \(harness.summary(last: 3))")
+        let again = await say("use the Opus model")
+        check("asked for again, it says it is in use already", again?.text == "Already using Opus 5.6.", otherwise: again?.text ?? "nothing")
+        let missing = await say("switch to Opus 4.1")
+        check("one that isn’t in Claude Code’s list is not switched to, and the line says where its name can be typed",
+              missing?.text == "Opus 4.1 isn’t in Claude Code’s list. You can type its name under Model." && missing?.state == .failed && state.modelID == "opus",
+              otherwise: "\(missing?.text ?? "nothing"), \(state.modelID)")
+
+        // One that may cost extra: the user is asked once.
+        var questions: [String] = [], agrees = false
+        state.agreesToExtraCost = { model in
+            questions.append(model.title)
+            if agrees { state.acceptExtraCost(of: model.id) }
+            return agrees
+        }
+        let declined = await say("switch to Fable")
+        check("for a model that may cost extra, the user is asked first, and a no leaves it as it was", questions == ["Fable 5.2"] && state.modelID == "opus"
+              && declined?.text == "Still using Opus 5.6.", otherwise: "\(questions), \(state.modelID), \(declined?.text ?? "nothing")")
+
+        // In the middle of what Claude does, there is no such question.
+        state.draft = ""
+        _ = state.send(TestHarness.request("Something long", [["sleep": 1.5], ["say": "Done with that one."]]), mode: .act)
+        _ = await waitUntil(5) { state.phase == .working && harness.received.last?.contains("Something long") == true }
+        let notNow = await say("switch to Fable")
+        check("while Claude works, one that may cost extra has to wait, and no question comes up", notNow?.text.hasPrefix("Fable 5.2 may cost extra") == true
+              && notNow?.state == .failed && questions.count == 1 && state.nextModel == nil, otherwise: "\(notNow?.text ?? "nothing"), \(questions)")
+        _ = await waitUntil(8) { state.phase == .idle }
+
+        // Where models are what Claude works on, “use Opus” is for Claude.
+        _ = state.send(TestHarness.request("Compare the Sonnet model with the others", [["sleep": 1.5], ["say": "Compared."]]), mode: .act)
+        _ = await waitUntil(5) { state.phase == .working && harness.received.last?.contains("Compare the Sonnet") == true }
+        state.draft = "use Haiku instead"
+        state.submitDraft()
+        await snooze(0.3)
+        let isAdded = state.items.contains { $0.isAddition && $0.kind == .user("use Haiku instead") }
+        check("while Claude works on something about models, it gets “use Haiku instead”", isAdded && state.nextModel == nil && state.modelID == "opus",
+              otherwise: "\(state.nextModel?.title ?? "no other model"), \(harness.summary(last: 3))")
+        _ = await waitUntil(12) { state.phase == .idle && !state.instant.isRunning }
+        await snooze(0.3)
+        _ = await waitUntil(12) { state.phase == .idle }
+        agrees = true
+        let fable = await say("switch to Fable")
+        let isFable = await runs("fable")
+        _ = await say("switch to Opus")
+        _ = await runs("opus")
+        let fableAgain = await say("switch to Fable")
+        let back = await say("undo that")
+        check("“undo that” goes back to the model before it", back?.text == "Back to Opus 5.6." && state.modelID == "opus", otherwise: "\(back?.text ?? "nothing"), \(state.modelID)")
+        _ = await say("switch to Fable")
+        check("after a yes it is switched to, and never asked about again", fable?.text == "Switched to Fable 5.2." && isFable
+              && fableAgain?.text == "Switched to Fable 5.2." && questions == ["Fable 5.2", "Fable 5.2"], otherwise: "\(questions), \(fable?.text ?? "nothing")")
+        _ = await runs("fable")
+
+        // While Claude works, the request under way is left alone.
+        state.draft = ""
+        _ = state.send(TestHarness.request("Something longer", [["sleep": 1.5], ["say": "Done with that."]]), mode: .act)
+        _ = await waitUntil(5) { state.phase == .working && harness.received.last?.contains("Something longer") == true }
+        let meanwhile = await say("switch to Haiku")
+        check("while Claude works, it says that the other model comes after that", meanwhile?.text == "Switching to Haiku 5.5 once Claude is done."
+              && state.modelID == "fable" && state.phase == .working, otherwise: "\(meanwhile?.text ?? "nothing"), \(state.modelID)")
+        let then = await waitUntil(8) { state.phase == .idle && state.modelID == "haiku" }
+        let isHaiku = await runs("haiku")
+        check("and then it does", then && isHaiku && state.nextModel == nil && harness.launches.count == launches, otherwise: "\(state.modelID), \(harness.summary(last: 2))")
+
+        // A Claude Code that won't switch makes way for one that is started on that model.
+        harness.setRefusesControls(true)
+        let started = await startsAnother(harness) {
+            state.draft = "switch to Sonnet"
+            state.submitDraft()
+        }
+        check("one that turns the switch down makes way for one started on it", started && startedOn(harness) == "sonnet" && state.modelID == "sonnet",
+              otherwise: "started on \(startedOn(harness)), \(state.modelID)")
+        harness.setRefusesControls(false)
+
+        // Back on Auto, a conversation that has needed the stronger model keeps it.
+        _ = await say("switch to Opus")
+        _ = await runs("opus")
+        _ = await askFully(harness, "The hard part")
+        let auto = await say("switch back to Auto")
+        let isBack = await runs("claude-sonnet-5-6")
+        check("back on Auto, the running Claude Code goes on with the stronger model at once", isBack && state.claudeProcess?.settings.tier == .full,
+              otherwise: "\(state.claudeProcess?.settings.model ?? "none")")
+        _ = await say("switch to Fable")
+        _ = await runs("fable")
+        _ = await askFully(harness, "Something for Fable")
+        harness.setRefusesControls(true)
+        let another = await startsAnother(harness) {
+            state.draft = "switch back to Auto"
+            state.submitDraft()
+        }
+        check("if it won’t, one started for Auto takes its place, and nothing more goes to Fable", another && startedOn(harness) == "sonnet"
+              && state.modelID == ModelCatalog.autoID, otherwise: "started on \(startedOn(harness)), \(state.modelID)")
+        harness.setRefusesControls(false)
+        let onAuto = await askFully(harness, "Back on Auto once more")
+        check("“switch back to Auto” does that too", auto?.text == "Switched to Auto." && state.modelID == ModelCatalog.autoID && onAuto
+              && harness.receivedSettings.last?.model == "claude-sonnet-5-6", otherwise: "\(auto?.text ?? "nothing"), \(harness.receivedSettings.last?.model ?? "none")")
+    }
+
+    /// Types `words`, which are done right here, and returns the line that says so; nil if there is none.
+    private func say(_ words: String, _ harness: TestHarness) async -> InstantRow? {
+        let state = harness.state, rows = state.items.count
+        state.draft = words
+        state.submitDraft()
+        _ = await waitUntil(3) { !state.instant.isRunning && state.items.count >= rows + 2 }
+        for kind in harness.kinds.dropFirst(rows).reversed() { if case .instant(let row) = kind { return row } }
+        return nil
+    }
+
+    /// What the name of a model is about while something is attached, once Claude has asked something, and while it works.
+    private func testModelBesideClaude(_ harness: TestHarness) async {
+        let state = harness.state
+        state.setDoesSimpleThingsInstantly(true)
+        defer { state.setDoesSimpleThingsInstantly(false) }
+        /// Types `words`, and tells whether Claude got them.
+        func goesToClaude(_ words: String) async -> Bool {
+            let asked = harness.received.count
+            state.draft = words
+            state.submitDraft()
+            let came = await waitUntil(5) { harness.received.count > asked && harness.received.last?.contains(words) == true }
+            _ = await waitUntil(8) { state.phase == .idle && !state.instant.isRunning }
+            return came
+        }
+
+        // Something attached waits for what is asked about it.
+        let wasOpen = harness.panel.isVisible
+        state.showPanel(focus: false)
+        _ = await waitUntil(2) { harness.panel.isVisible }
+        var passage = Attachment(kind: .selection)
+        passage.text = "A passage"
+        passage.source = SelectionSource(appName: "TextEdit", processID: 4242, bundleID: "com.apple.TextEdit")
+        state.tray.add(passage)
+        let asked = harness.received.count
+        let switched = await say("switch to Opus", harness)
+        check("with something attached, “switch to Opus” is done at once, and what is attached stays", switched?.text == "Switched to Opus 5.6." && state.modelID == "opus"
+              && state.tray.attachments.count == 1 && harness.received.count == asked, otherwise: "\(switched?.text ?? "nothing"), \(state.tray.attachments.count) attached")
+        let withIt = await goesToClaude("use haiku")
+        check("but “use haiku” may be about it, and goes to Claude with it", withIt && state.modelID == "opus" && state.tray.isEmpty, otherwise: "\(state.modelID), \(harness.summary(last: 2))")
+        state.tray.clear()
+        if !wasOpen { state.hidePanel() }
+
+        // The answer to a question that is open, or a yes to one that isn't, is Claude's.
+        _ = await turn(harness, "Something about snow", [["say": "Sure. What style would you like?"]])
+        let style = await goesToClaude("use haiku")
+        check("“use haiku” is the answer to “What style would you like?”", style && state.modelID == "opus", otherwise: "\(state.modelID), \(harness.summary(last: 2))")
+        _ = await turn(harness, "Export the song", [["say": "Which codec should I use?\n- AAC\n- Opus\n- MP3"]])
+        let codec = await goesToClaude("use Opus")
+        check("so is “use Opus” where a list comes after the question", codec, otherwise: harness.summary(last: 2))
+        _ = await turn(harness, "Tidy up my files", [["say": "I found 12 files. Should I rename them all?"]])
+        let beside = await say("switch to Haiku", harness)
+        let back = await say("undo that", harness)
+        check("after a question that wants a yes, “switch to Haiku” is done at once, and so is “undo that”", beside?.text == "Switched to Haiku 5.5." && back?.text == "Back to Opus 5.6."
+              && state.modelID == "opus", otherwise: "\(beside?.text ?? "nothing"), \(back?.text ?? "nothing"), \(state.modelID)")
+        let yes = await goesToClaude("Yes, and use Haiku")
+        check("“Yes, and use Haiku” goes to Claude, with the yes", yes && state.modelID == "opus", otherwise: "\(state.modelID), \(harness.summary(last: 2))")
+
+        // A model that is to come once Claude is done can be taken back until then.
+        state.draft = ""
+        _ = state.send(TestHarness.request("Something that takes long", [["sleep": 15], ["say": "Never said"]]), mode: .act)
+        _ = await waitUntil(5) { state.phase == .working && harness.received.last?.contains("that takes long") == true }
+        for words in ["cancel that", "undo that"] {
+            let waits = await say("switch to Haiku", harness)
+            let stays = await say(words, harness)
+            check("“\(words)”, right after “switch to Haiku” while Claude works, takes that back, and Claude works on", waits?.text == "Switching to Haiku 5.5 once Claude is done."
+                  && stays?.text == "Still using Opus 5.6." && state.nextModel == nil && state.phase == .working, otherwise: "\(waits?.text ?? "nothing"), \(stays?.text ?? "nothing"), \(state.phase)")
+        }
+        _ = await say("switch to Sonnet", harness)
+        _ = await say("switch to Haiku", harness)
+        let former = await say("undo that", harness)
+        check("the one asked for before it comes next again", former?.text == "Switching to Sonnet 5.6 once Claude is done." && state.nextModel?.id == "sonnet" && state.phase == .working,
+              otherwise: "\(former?.text ?? "nothing"), \(state.nextModel?.title ?? "none")")
+        let rather = await say("use Haiku instead", harness)
+        check("“use Haiku instead” is about the switch then, and not about Claude’s work", rather?.text == "Switching to Haiku 5.5 once Claude is done." && state.nextModel?.id == "haiku",
+              otherwise: "\(rather?.text ?? "nothing"), \(state.nextModel?.title ?? "none")")
+        state.draft = "cancel"
+        state.submitDraft()
+        let stopped = await waitUntil(5) { state.phase == .idle }
+        check("“cancel” still stops Claude, right after a switch as well", stopped && state.modelID == "haiku" && !harness.summary(last: 3).contains("Never said"),
+              otherwise: "\(state.phase), \(state.modelID), \(harness.summary(last: 3))")
+
+        // A question stays open while something runs that came by itself, such as after a timer.
+        _ = await turn(harness, "Make a table", [["say": "Should I put Opus or Sonnet in it?"]])
+        var later = RequestWords(TestHarness.request("What was to come later", [["sleep": 1.5], ["say": "Did that."]]))
+        later.context = "The timer is over."
+        _ = state.send(later, mode: .act)
+        _ = await waitUntil(5) { state.phase == .working && harness.received.last?.contains("What was to come later") == true }
+        state.draft = "use Opus"
+        state.submitDraft()
+        await snooze(0.3)
+        let isAdded = state.items.contains { $0.isAddition && $0.kind == .user("use Opus") }
+        check("the answer to what Claude asked before that is still Claude’s", isAdded && state.nextModel == nil && state.modelID == "haiku",
+              otherwise: "\(state.nextModel?.title ?? "no other model"), \(harness.summary(last: 3))")
+        _ = await waitUntil(12) { state.phase == .idle && !state.instant.isRunning }
+        await snooze(0.3)
+        _ = await waitUntil(12) { state.phase == .idle }
+
+        // Once the user has allowed something, “undo that” may be about that.
+        state.draft = ""
+        _ = state.send(TestHarness.request("Send the note", [["sleep": 1.5], ["tool": "request_approval", "args": ["action": "Send it"]], ["sleep": 3], ["say": "Sent."]]), mode: .act)
+        _ = await waitUntil(5) { state.phase == .working && harness.received.last?.contains("Send the note") == true }
+        _ = await say("switch to Opus", harness)
+        let asks = await waitUntil(8) { state.approval != nil }
+        state.resolveApproval(.allowed)
+        state.draft = "undo that"
+        state.submitDraft()
+        await snooze(0.3)
+        let isAboutThat = state.items.contains { $0.isAddition && $0.kind == .user("undo that") }
+        check("after an OK, “undo that” goes to Claude, and the switch stays", asks && isAboutThat && state.nextModel?.id == "opus",
+              otherwise: "\(asks), \(state.nextModel?.title ?? "no other model"), \(harness.summary(last: 3))")
+        _ = await waitUntil(12) { state.phase == .idle && !state.instant.isRunning }
+        await snooze(0.3)
+        _ = await waitUntil(12) { state.phase == .idle }
+        _ = await startsAnother(harness) { state.setModel(ModelCatalog.autoID) }
+        _ = await waitUntil(5) { state.claudeProcess?.settings.model == "claude-sonnet-5-6" }
+        _ = await askFully(harness, "On Auto again")
+    }
 
     /// “Sonnet 56”, typed in for 5.6. Claude Code lists it all the same, for as long as it is started on it.
     private func testMadeUpModel(_ harness: TestHarness, _ poster: RecordingPoster) async {

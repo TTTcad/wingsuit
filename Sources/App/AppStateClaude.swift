@@ -130,7 +130,7 @@ extension AppState {
     }
 
     /// What a request wants of the running Claude Code.
-    private func settings(forQuick quick: Bool, current: ClaudeSettings) -> ClaudeSettings {
+    private func settings(forQuick quick: Bool?, current: ClaudeSettings) -> ClaudeSettings {
         ClaudeSettings.forRequest(quick: quick, chosenModel: modelID, chosenEffort: effort,
                                   thinksLess: thinksLessOnQuickRequests, auto: autoModels, current: current)
     }
@@ -216,6 +216,39 @@ extension AppState {
         }
         Log.write("Claude Code \(what) while getting ready; a fresh one takes its place, and models are not switched ahead for a while")
         restartForNewSettings()
+    }
+
+    /// Has the running Claude Code go on with the conversation on the model just chosen, right away rather than with the next request, which would
+    /// wait for it. If it can't, it makes way for one that is started on that model: should Claude turn that down as well, the request says so.
+    func switchRunningClaude() {
+        let epoch = sessionEpoch, pending = sessionWork, chosen = modelID
+        // Back on Auto, a conversation that is under way goes on with the stronger model, whichever model it has had since.
+        if chosen == ModelCatalog.autoID, let process = claudeProcess, process.requests > 0, process.settings.tier == nil { claudeProcess?.settings.tier = .full }
+        sessionWork = Task {
+            await pending?.value
+            @MainActor func isWanted() -> Bool { self.modelID == chosen && self.sessionEpoch == epoch && self.session.isAlive }
+            guard await self.claudeHasStartedUp(epoch: epoch, while: isWanted), let before = self.claudeProcess else {
+                // It takes long to start up, and would get the first request as it is.
+                guard isWanted(), self.claudeProcess?.requests == 0 else { return }
+                Log.write("Claude Code is not ready to switch to model \(chosen); a fresh one is started on it")
+                return await self.startAfresh()
+            }
+            let model = self.settings(forQuick: nil, current: before.settings).model
+            if before.runs(model, listed: self.listedModels) { return }
+            let change = ClaudeSettingsChange.model(model)
+            let answer = await self.session.control([change.request], timeout: self.controlTimeout).first ?? nil
+            guard self.sessionEpoch == epoch, self.session.isAlive, var process = self.claudeProcess else { return }
+            process.apply([change], answers: [answer], listed: self.listedModels)
+            self.claudeProcess = process
+            if answer != nil, process.runs(model, listed: self.listedModels) { return Log.write("Claude Code goes on with model \(model)") }
+            Log.write("Claude Code \(answer == nil ? "did not answer a switch to" : "turned down") model \(model); a fresh one is started on it")
+            await self.startAfresh()
+        }
+    }
+
+    /// Another Claude Code, set as it is chosen now, takes the place of the one running. A request that waits for this starts it itself.
+    private func startAfresh() async {
+        if phase == .idle { restartForNewSettings() } else { await session.stop() }
     }
 
     private func tuneClaude(quick: Bool, wanted: () -> Bool) async {

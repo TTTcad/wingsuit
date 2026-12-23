@@ -172,6 +172,12 @@ enum ActionBatch {
         }
     }
 
+    /// Where in a list a wait is.
+    static func waitPlace(at index: Int, in steps: [Step]) -> WaitPlace {
+        guard index == steps.count - 1 else { return .inList }
+        return steps[..<index].contains { $0.tool.operatesComputer } ? .afterAction : .byItself
+    }
+
     /// How long the screen gets between two actions: a moment after anything that
     /// can open a menu, move the content or take the keyboard elsewhere, and as long
     /// as a pointer move by itself gets, for whatever shows once the pointer rests.

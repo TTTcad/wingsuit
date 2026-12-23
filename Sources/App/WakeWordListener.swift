@@ -125,6 +125,8 @@ final class WakeWordListener: ObservableObject {
         /// When the words were heard; on `Self.clock`.
         var startedAt: Double
         var lastWordsAt: Double?
+        /// As the speech controller's: when the words last said more, and weren't only written another way.
+        var newWordsAt: Double?
         /// What was said after the words, so far.
         var words = ""
         /// Recognition hears no more, and the last words are being worked out.
@@ -177,6 +179,8 @@ final class WakeWordListener: ObservableObject {
     /// After what was heard so far of a request, a quiet of this many seconds ends it. Nil: as its timings have it.
     /// The app sets it whenever new words come in.
     var quietThatEnds: Double?
+    /// Whether what was heard so far of a request sounds finished; see `VoiceInput`.
+    var soundsFinished: Bool?
     /// What the recognition going on gets of the microphone's sound.
     private var sound: RecognitionSound?
     private var task: SFSpeechRecognitionTask?
@@ -723,17 +727,18 @@ final class WakeWordListener: ObservableObject {
         if case .nothing = following {
             if !phraseDealtWith { lookForPhrase(nothingMore: isFinal || endsPhrase) }
         } else {
-            followingChanged(isHeardAnew: wasHearingAgain)
+            followingChanged(isHeardAnew: wasHearingAgain, endsPhrase: endsPhrase)
         }
         guard isOver, id == recognitionID else { return }
         recognitionOver(trouble: trouble)
     }
 
     /// Something more may have been made out of what follows the words. `isHeardAnew`: by a recognition that has just heard all of it once more.
-    private func followingChanged(isHeardAnew: Bool = false) {
+    /// `endsPhrase`: the report is marked as the end of a phrase.
+    private func followingChanged(isHeardAnew: Bool = false, endsPhrase: Bool = false) {
         switch following {
         case .nothing: break
-        case .request: takeDown(isHeardAnew: isHeardAnew)
+        case .request: takeDown(isHeardAnew: isHeardAnew, endsPhrase: endsPhrase)
         case .stopWord: lookForStopWord()
         }
     }
@@ -791,6 +796,7 @@ final class WakeWordListener: ObservableObject {
         case .request(let timings):
             gate.isHeld = true
             quietThatEnds = nil
+            soundsFinished = nil
             following = .request(Request(timings: timings, startedAt: Self.clock(), quickEnd: QuickEnd(longestWait: longestWaitForCommand)))
             lastRequestHeardSpeech = false
             onStarted?()
@@ -825,19 +831,28 @@ final class WakeWordListener: ObservableObject {
 
     // MARK: Taking down a request
 
-    private func takeDown(isHeardAnew: Bool = false) {
+    private func takeDown(isHeardAnew: Bool = false, endsPhrase: Bool = false) {
         guard case .request(var request) = following, let transcript else { return }
         let words = WakePhrase.tidied(transcript.request)
         guard words != request.words else {
             if isHeardAnew, again == nil { checkWhetherDone() }    // their voice no longer counts for words that aren't written
             return
         }
+        // Where a request goes as soon as it can, one that is only written another way at the end of the phrase doesn't wait all over again.
+        let waitsNoLonger = soundsFinished != nil && endsPhrase && !request.quickEnd.isAsking && SoundsFinished.saysNoMore(words, than: request.words)
+        let saysMore = SoundsFinished.saysMore(words, than: request.words)
         request.words = words
-        request.lastWordsAt = isHeardAnew ? gate.activity.whenHeardAnew(before: request.lastWordsAt, now: Self.clock()) : Self.clock()
+        if isHeardAnew {
+            request.lastWordsAt = gate.activity.whenHeardAnew(before: request.lastWordsAt, now: Self.clock())
+        } else if !waitsNoLonger || request.lastWordsAt == nil {
+            request.lastWordsAt = Self.clock()
+        }
+        if request.newWordsAt == nil || (saysMore && !isHeardAnew) { request.newWordsAt = request.lastWordsAt }
         if words.isEmpty {
             // Nothing is left: all of it was somebody else's. Or the user has said “Hey Wingsuit” once more, and what they want comes now. So the time for
             // the first words counts from when they were last heard.
             request.lastWordsAt = nil
+            request.newWordsAt = nil
             request.startedAt = max(request.startedAt, gate.lastVoiceAt ?? request.startedAt)
         }
         following = .request(request)
@@ -861,7 +876,7 @@ final class WakeWordListener: ObservableObject {
                        voiceEndedAt: gate.activity.voiceEndedAt, lastSoundAt: gate.activity.lastUserSoundAt, lastFillerAt: fillerAfterWords(request),
                        voicedSince: gate.voicedSince, ignoredUntil: gate.activity.ignoredUntil,
                        isInOneBreath: request.startSound != nil && canHearAgain, mayHaveMore: Self.clock() < hearsAgainUntil + CatchingUp.longestTail,
-                       isClosestVoice: near?.tellsClosest == true)
+                       isClosestVoice: near?.tellsClosest == true, newWordsAt: request.newWordsAt.map(gate.activity.whenSaid))
     }
 
     /// When there were last new words, but no later than words of the user's can come in after they were last heard: any others were somebody else's.
@@ -951,10 +966,16 @@ final class WakeWordListener: ObservableObject {
 
     /// What the request's rules say now.
     private func verdict(_ request: Request, at now: Double) -> ListeningTimings.Verdict {
-        request.timings.ending(afterQuiet: quietThatEnds)
+        endingSooner(request)
             .verdict(startedAt: request.startedAt, now: now, lastWordsAt: lastSaidAt(request),
                      lastFillerAt: fillerAfterWords(request), lastVoiceAt: voiceAfterWords(request),
                      voicedSince: gate.voicedSince)
+    }
+    /// As the speech controller's: what sounds finished goes sooner.
+    private func endingSooner(_ request: Request) -> ListeningTimings {
+        let timings = request.timings.ending(afterQuiet: quietThatEnds)
+        guard soundsFinished == true, again == nil, !request.quickEnd.isAsking, near?.othersAreThere != true else { return timings }
+        return timings.endingSooner(facts(request), mayChangeUntil: hearsAgainUntil + CatchingUp.longestTail)
     }
     /// As the speech controller's: while another recognition hears it all once more, the user's voice counts for the words that aren't written yet.
     private func lastSaidAt(_ request: Request) -> Double? {

@@ -385,6 +385,19 @@ enum ShortcutPress: Equatable {
         if isFinishing || isBusy { return .asWithSwitchOff }
         return .startListening
     }
+
+    /// This soon after the microphone went off, in seconds, nobody can have heard the stop sound yet and pressed the shortcut because of it.
+    static let tooSoonToHaveHeard = 0.4
+
+    /// Whether the press was meant to send what has just gone by itself. That is on its way already, so the press does nothing: it would begin another
+    /// listening, which Claude waits for, or open the chat.
+    /// - Parameters:
+    ///   - sinceEndedByItself: how many seconds ago listening ended with words to send, if the user hadn't ended it.
+    ///   - isFinishing: the last words are still being worked out.
+    static func comesTooLateToSend(sinceEndedByItself: Double?, isFinishing: Bool, within seconds: Double = tooSoonToHaveHeard) -> Bool {
+        guard let sinceEndedByItself, sinceEndedByItself >= 0 else { return false }
+        return isFinishing || sinceEndedByItself < seconds
+    }
 }
 
 /// Where the dot that shows while Wingsuit listens goes: at the top middle of the screen

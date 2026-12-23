@@ -153,6 +153,8 @@ final class BackgroundRig {
     /// Apps that belong to macOS, such as the one that asks for a password.
     var ofMacOS: Set<pid_t> = []
     var ownWindowIsOpen = false
+    /// Whose window lies at a place on the screen.
+    var appAtPlace: (CGPoint) -> MenuApp? = { _ in nil }
     var posted: [(event: CGEvent, app: pid_t)] = []
     var onPosted: (CGEvent) -> Void = { _ in }
     /// Whether nothing of any window can be seen.
@@ -257,7 +259,7 @@ final class BackgroundRig {
             openMenus: openMenus.places,
             isInstalled: { [unowned self] name in self.installed.contains { OffLimits.namesMatch(name, $0.name) } })
         AppLookup.override = AppLookup(
-            appAtPoint: { _ in nil },
+            appAtPoint: { [unowned self] in self.appAtPlace($0).map { AppIdentity(bundleID: $0.bundleID ?? "", name: $0.name) } },
             frontmostApp: { [unowned self] in AppIdentity(bundleID: self.front.bundleID ?? "", name: self.front.name) },
             keyboardApp: { [unowned self] in AppIdentity(bundleID: self.front.bundleID ?? "", name: self.front.name) },
             namesOf: { [unowned self] id in self.running.filter { $0.bundleID == id }.map(\.name) },
@@ -407,6 +409,7 @@ final class BackgroundRig {
         openMenus.add(nil)
         sinceSwipe = .infinity
         hidden = []
+        appAtPlace = { _ in nil }
         offLimits = []
         onPosted = { _ in }
         outOfSight.withValue { $0 = false }

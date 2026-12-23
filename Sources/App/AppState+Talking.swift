@@ -107,6 +107,7 @@ extension AppState {
         case .nothing:
             break
         case .stop:
+            if takesBackNextModel(text, spoken: true) { return typingEndedUnlessMoreIsWritten() }
             stop()
         case .almostAllow:
             setHint(Hint(text: Self.plainAnswerHint), seconds: 8)
@@ -149,6 +150,7 @@ extension AppState {
             return
         case .stop:
             editDraft("")
+            if takesBackNextModel(words.text, spoken: false) { return router.talk.typingEnded() }
             stop()
         case .allow, .almostAllow:
             editDraft("")
@@ -171,6 +173,7 @@ extension AppState {
     /// Adds something to the request in progress: it shows in the chat where it was said, and Claude gets it as soon as it can.
     /// `alreadyDone`: what was done of it instantly.
     func addToRequest(_ words: RequestWords, spoken: Bool, alreadyDone: InstantNotes.Thing? = nil) {
+        instant.lastDone.forget()    // “undo that” is about what comes now
         // What is attached goes along while it shows, as with a request.
         let attached = panel?.isVisible == true ? tray.takeAll() : []
         let row = append(.user(words.shown), attachments: attached.map(\.label), isAddition: true)

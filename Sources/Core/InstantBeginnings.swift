@@ -12,7 +12,7 @@ enum InstantBeginnings {
 
     private static let endings = [
         "up", "down", "off", "on", "30", "it", "back", "left", "window", "the window", "tab", "new tab", "a new tab", "song", "the music",
-        "screen", "screenshot", "a screenshot", "volume up", "the volume up", "brightness down",
+        "screen", "screenshot", "a screenshot", "Opus model", "volume up", "the volume up", "brightness down",
         "le son", "son", "la musique", "musique", "la fenêtre", "fenêtre", "onglet", "un nouvel onglet", "capture d’écran", "une capture d’écran",
     ]
 

@@ -93,8 +93,22 @@ final class BackgroundWork {
     /// The request is plainly about something on the screen, as “archive this” is (`MeantInFront`). With the switch in Settings alone, that is done where
     /// it is, without a question.
     var pointsAtScreen = false
+    /// The app the user was in as they asked, unless it is one that Claude keeps out of.
+    var askedIn: MenuApp?
+    /// The app they were in when they last added something to it.
+    var addedIn: MenuApp?
+    /// Claude has been told so with the request, which names no other app (`[in front: …]`).
+    var saysWhatIsInFront = false
+    /// And has gone to work right there.
+    fileprivate(set) var goesOnInFront = false
+    /// Whether the user's words in the request name an app. Supplied by the app (AppState+Background.swift).
+    var isNamed: (MenuApp) -> Bool = { _ in false }
+    /// The app that Wingsuit was opening for them right before they asked, by its bundle identifier, unless it is the one they were in.
+    var stillToCome: String?
+    /// Claude has been told that this one has come up by now.
+    fileprivate var knowsWhatCameUp = false
     /// Nothing but the switch asks for the background, and what the user means is in front of them.
-    fileprivate var isMeantInFront: Bool { pointsAtScreen && wish == .always && !hasBegun && !windowWasLeft }
+    fileprivate var isMeantInFront: Bool { (pointsAtScreen || goesOnInFront) && wish == .always && !hasBegun && !windowWasLeft }
     /// It has begun in the background during this request: the user keeps the screen until they say otherwise.
     var hasBegun = false
     /// Claude's last turn ended in a window, which is left then. Until it has gone back there, or looked at the screen, it
@@ -266,17 +280,163 @@ extension ToolRouter {
     /// or the user wants it there.
     func refusalToTakeScreen(_ tool: ToolName, _ arguments: JSONValue) -> String? {
         let work = background
+        // Each action is looked at anew, until one is done there.
+        work.goesOnInFront = false
+        if let refusal = refusalAfterLeaving(tool) { return refusal }
         // What goes over a selection is typed where that is, in front, and nowhere else (`keysOnlyFor`).
-        if work.isUsersScreen, !work.isMeantInFront, keysOnlyFor == nil {
+        if work.isUsersScreen, !work.isMeantInFront, keysOnlyFor == nil, !isDoneInFront(tool, arguments) {
+            if needsPictureFirst(tool, arguments) { return BackgroundWording.looksFirst }
             // Unless they have asked for the background, an app or a page that Claude opens is what they want to see.
             let isToBeSeen = !work.hasBegun && work.wish != .asked && [.openApp, .openURL].contains(tool)
             if !isToBeSeen {
                 Log.write("Not done: \(tool.rawValue) on the whole screen, which the user keeps")
                 return work.hasBegun ? BackgroundWording.takesScreen
-                    : work.windowWasLeft ? BackgroundWording.windowWasLeft : work.wish == .always ? BackgroundWording.prefersBackground : BackgroundWording.wantsBackground
+                    : work.windowWasLeft ? BackgroundWording.windowWasLeft : work.wish == .always ? refusalByTheSwitch() : BackgroundWording.wantsBackground
             }
         }
         return ToolArguments(arguments).has("control") ? BackgroundWording.noControls : nil
+    }
+
+    // MARK: In the app the user is in
+
+    /// The app the user is in, if Claude may work there.
+    func usersOwnApp() -> MenuApp? {
+        guard let app = menuHooks.appInFront(), app.processID != getpid(), app.bundleID != Bundle.main.bundleIdentifier, backgroundHooks.isOrdinary(app),
+              !OffLimits.contains(offLimitsApps(), app.bundleID) else { return nil }
+        return app
+    }
+
+    /// The app the user made this request in, while they are still there, nothing but the switch in Settings asks for the background, and Claude hasn't
+    /// begun in it.
+    private var appAskedFrom: MenuApp? {
+        let work = background
+        guard work.wish == .always, !work.hasBegun, work.consent == .notAsked, let app = work.askedIn, isStillIn(app) else { return nil }
+        return app
+    }
+    /// The same if the request is about that app, as far as Wingsuit can tell. Then there is nothing to take from them, and nothing to ask. With
+    /// anything else, such as “search the web for flights”, the window they are reading in is theirs.
+    private var appAtHand: MenuApp? {
+        let work = background
+        return appAskedFrom.flatMap { work.saysWhatIsInFront || work.pointsAtScreen || work.isNamed($0) ? $0 : nil }
+    }
+    /// The app in front, where that can be what the user means: the one they asked from, or one that Claude has put there since. Nil once they have
+    /// gone to another, where they are at work on something else.
+    private var appTheyMayMean: MenuApp? {
+        guard let here = usersOwnApp(), here.processID == background.askedIn?.processID || background.front.hasBrought(here) else { return nil }
+        return here
+    }
+    private func isStillIn(_ app: MenuApp) -> Bool {
+        backgroundHooks.frontApp()?.processID == app.processID && !OffLimits.contains(offLimitsApps(), app.bundleID)
+    }
+    /// Whether they are in another app by now. One of Wingsuit's own windows is none, and for a moment there may be nothing in front at all.
+    private func hasLeft(_ app: MenuApp) -> Bool { menuHooks.appInFront().map { $0.processID != app.processID } ?? false }
+
+    /// What Claude is told once they are in another app: a terminal can't be used in the background instead, and nor can what they have quit.
+    private func wentElsewhere(from app: MenuApp) -> String {
+        guard backgroundHooks.isRunning(app) else { return BackgroundWording.hasQuit(app.name) }
+        return CommandApps.contains(app.bundleID) ? BackgroundWording.runsCommands(app.name) : BackgroundWording.wentElsewhere(app.name)
+    }
+    /// The same before Claude has begun. An app that only comes up now, as they had asked for it before, may be what they mean.
+    private func isNoLonger(in app: MenuApp) -> String {
+        guard let here = usersOwnApp() else { return wentElsewhere(from: app) }
+        if let coming = background.stillToCome, here.bundleID?.lowercased() == coming {
+            background.knowsWhatCameUp = true
+            return BackgroundWording.hasComeUp(here.name)
+        }
+        // What they have added there since may be about that one.
+        let addedThere = background.addedIn?.processID == here.processID && here.processID != app.processID
+        return wentElsewhere(from: app) + (addedThere ? BackgroundWording.saidMoreIn(here.name) : "")
+    }
+
+    /// Claude has a new picture of the whole screen. Told before that the app Wingsuit was still opening as the user asked has come up, it knows what it
+    /// sees, and it is as if they had asked from there. A picture alone doesn't do: an app is in front before its windows are, one that is only starting
+    /// by a second or more, and until then the picture shows what the user was in before.
+    func noteAppThatCameUp() {
+        let work = background
+        guard work.knowsWhatCameUp, let coming = work.stillToCome, !work.hasBegun, !work.usedScreen, let here = usersOwnApp(), here.bundleID?.lowercased() == coming else { return }
+        (work.askedIn, work.stillToCome) = (here, nil)
+    }
+
+    /// The user pointed at something in the app they asked from, as with “delete this email”, and is in another by now: what Claude has chosen for that
+    /// would do something there, such as delete a file. Not once Claude has done something on the screen, as it may have opened that app itself.
+    private func refusalAfterLeaving(_ tool: ToolName) -> String? {
+        let work = background
+        guard work.pointsAtScreen, work.isMeantInFront, work.isUsersScreen, !work.usedScreen, keysOnlyFor == nil, ![.openApp, .openURL].contains(tool),
+              let app = work.askedIn, hasLeft(app) else { return nil }
+        Log.write("Not done: \(tool.rawValue), as the user has gone to another app since they asked")
+        return isNoLonger(in: app)
+    }
+
+    /// Why nothing is done on the screen with nothing but the switch in Settings against it. That what is in front of them may be meant is only said
+    /// while that can be.
+    private func refusalByTheSwitch() -> String {
+        let work = background
+        if appTheyMayMean != nil { return BackgroundWording.prefersBackground }
+        if work.saysWhatIsInFront, !work.usedScreen, let app = work.askedIn, hasLeft(app) { return isNoLonger(in: app) }
+        return BackgroundWording.prefersBackgroundElsewhere
+    }
+
+    /// Whether Claude does something in the app in front that it was told of with the request, and nowhere else. A click on another app's window or in
+    /// the Dock, and a shortcut to another app, are what the user keeps the screen from.
+    private func isDoneInFront(_ tool: ToolName, _ arguments: JSONValue) -> Bool {
+        guard background.saysWhatIsInFront, !background.windowWasLeft, let app = appAtHand, let steps = steps(tool, arguments), !steps.isEmpty else { return false }
+        // Where the pointer is left for a click that names no place.
+        var pointer = input.pointerLocation()
+        func isThere(_ place: CGPoint) -> Bool { app.bundleID != nil && AppLookup.current.appAtPoint(place)?.bundleID == app.bundleID }
+        for step in steps {
+            let arguments = ToolArguments(step.arguments)
+            switch step.tool {
+            case .wait, .typeText: break
+            case .pressKey:
+                if (try? KeyPresses(arguments))?.combo?.leadsElsewhere == true { return false }
+            case .chooseMenu:
+                if let name = (try? MenuPath.namedApp(arguments)) ?? nil, menuHooks.app(name)?.processID != app.processID { return false }
+            case .click, .drag, .scroll, .moveMouse:
+                guard let spots = try? spots(of: step), (spots.isEmpty ? [pointer] : spots).allSatisfy(isThere) else { return false }
+                pointer = spots.last ?? pointer
+            default: return false
+            }
+        }
+        background.goesOnInFront = true
+        return true
+    }
+
+    /// The same, but the picture that was to come with the request wasn't there in time: Claude can't know any place yet.
+    private func needsPictureFirst(_ tool: ToolName, _ arguments: JSONValue) -> Bool {
+        background.saysWhatIsInFront && !background.windowWasLeft && lastMapping == nil && appAtHand != nil && steps(tool, arguments)?.contains { ActionBatch.spotCount($0) > 0 } == true
+    }
+
+    private func steps(_ tool: ToolName, _ arguments: JSONValue) -> [ActionBatch.Step]? {
+        tool == .doActions ? try? ActionBatch.steps(from: arguments) : [ActionBatch.Step(tool: tool, arguments: arguments)]
+    }
+
+    /// Claude meant to work in the background in the very app the user has asked from, where nothing but their own window is left. Rather than have it ask for
+    /// what they have in front of them anyway, it goes on right there, to the end of the request, as without the switch.
+    /// - Parameter window: where their window is.
+    private func goOnInFront(in app: MenuApp, window: CGRect?, useID: String?, stopped: @escaping () -> Bool) async -> MCPToolResult {
+        let work = background
+        // The rest of their sentence would mix with what Claude types.
+        if !(await userPauses(stopped: stopped)) {
+            if stopped() { return .failure(Self.stoppedMessage) }
+            noteEndedEarly(useID)
+            return .text(BackgroundWording.screenInUse(app.name))
+        }
+        // They may have said something else meanwhile, or gone away.
+        guard work.wish == .always else { return .failure(BackgroundWording.userIsIn(app.name)) }
+        guard isStillIn(app) else { return .failure(wentElsewhere(from: app)) }
+        Log.write("The user is in the app that is meant, so Claude goes on in front of them")
+        if let useID { wentOnInFront[useID] = app.name }
+        (work.hasBegun, work.windowWasLeft, work.wish, work.usedScreen) = (false, false, .none, true)
+        work.front.lend(backgroundHooks)
+        onTakingScreen(true)
+        work.touchesAfterAction = userTouchCount()
+        workOnDisplay(with: window)
+        return await afterAction(BackgroundWording.isHereWithThem(app.name), settle: .none, stopped: stopped)
+    }
+
+    private func workOnDisplay(with window: CGRect?) {
+        guard let window, let display = Displays.all().first(where: { Displays.bounds($0).contains(CGPoint(x: window.midX, y: window.midY)) }) else { return }
+        workOn(display)
     }
 
     /// Claude is about to use the pointer, the keyboard or what is in front, and may: apps come forward as it opens them.
@@ -298,6 +458,8 @@ extension ToolRouter {
         work.front.sinceSpaceChange = { [weak self] in self?.spaces.sinceChange() ?? .infinity }
         work.front.isOffLimits = { [weak self] app in self.map { OffLimits.contains($0.offLimitsApps(), app.bundleID) } ?? false }
         work.front.hide = { [weak self] app in self?.hideApp(AppIdentity(bundleID: app.bundleID ?? "", name: app.name)) ?? false }
+        work.askedIn = usersOwnApp()
+        work.stillToCome = work.front.comingForUser(backgroundHooks).flatMap { $0 == work.askedIn?.bundleID?.lowercased() ? nil : $0 }
     }
 
     /// The user has gone to work themselves since Claude's last action on the screen: what is in front is theirs.
@@ -321,6 +483,8 @@ extension ToolRouter {
         work.hasBegun = false
         work.wish = .none
         work.pointsAtScreen = false
+        (work.askedIn, work.addedIn, work.saysWhatIsInFront, work.goesOnInFront) = (nil, nil, false, false)
+        (work.stillToCome, work.knowsWhatCameUp) = (nil, false)
         work.consent = .notAsked
         work.usedScreen = false
         work.givesScreenBack = false
@@ -374,7 +538,13 @@ extension ToolRouter {
             }
             let step = ActionBatch.Step(tool: tool, arguments: input)
             if tool == .useApp {
-                if let refusal = try offLimitsRefusal(tool, arguments, points: []) ?? terminalRefusal(arguments) { return .failure(refusal) }
+                if let refusal = try offLimitsRefusal(tool, arguments, points: []) { return .failure(refusal) }
+                // In a terminal the user is in themselves, they see what is run.
+                if keysOnlyFor == nil, askLevel != .everyAction, let app = appAtHand, CommandApps.contains(app.bundleID), arguments.names("app"),
+                   let name = try arguments.optionalString("app")?.trimmed, menuHooks.app(name)?.processID == app.processID {
+                    return await goOnInFront(in: app, window: nil, useID: useID, stopped: stopped)
+                }
+                if let refusal = try terminalRefusal(arguments) { return .failure(refusal) }
             } else {
                 try checkInBackground(step)
             }
@@ -424,6 +594,8 @@ extension ToolRouter {
         // Asked for by name, it would only show its chat.
         guard !OffLimits.namesMatch(name, "Wingsuit") else { return .failure(BackgroundWording.itself) }
         let title = try arguments.optionalString("window")
+        // Asked about before every action, the user has only allowed what was to happen in the background.
+        let atHand = askLevel == .everyAction ? nil : appAtHand
         // Whether it works out or not: from here on, the user keeps the screen until they say otherwise.
         background.hasBegun = true
         background.windowWasLeft = false
@@ -466,7 +638,9 @@ extension ToolRouter {
         }
         guard let app else { return .failure("No application named “\(BackgroundWording.shown(name))” was found on this Mac.") }
         switch await enter(app, titled: title, justOpened: isNew, stopped: stopped) {
-        case .failure(let message): return .failure(message.text)
+        case .failure(let message):
+            if message.isUsersPlace, let atHand, atHand.processID == app.processID { return await goOnInFront(in: atHand, window: message.window, useID: useID, stopped: stopped) }
+            return .failure(message.text)
         case .success(let notes):
             return await afterBackgroundAction(notes.joined(separator: " "), settle: isNew ? .openedApp : .none, whole: true, isFirst: true, stopped: stopped)
         }
@@ -480,7 +654,20 @@ extension ToolRouter {
 
     struct Message: Error {
         var text: String
+        /// Only the window the user is in themselves would do, and where that is.
+        var isUsersPlace = false
+        var window: CGRect?
         init(_ text: String) { self.text = text }
+        static func usersPlace(_ text: String, _ window: BackgroundWindow?) -> Message {
+            Log.write("Not done: working in the background where the user is themselves")
+            var message = Message(text)
+            (message.isUsersPlace, message.window) = (true, window?.frame)
+            return message
+        }
+        static func elsewhere(_ app: String) -> Message {
+            Log.write("Not done: working in the background in an app that only has windows in another Space")
+            return Message(BackgroundWording.onlyElsewhere(app))
+        }
     }
 
     /// Makes an app the one Claude works in. Returns what to tell Claude about it.
@@ -513,13 +700,13 @@ extension ToolRouter {
                 let isElsewhere = Date().timeIntervalSince(began) > 3 && self.spaces.isOnlyElsewhere(app.processID)
                 return hasOne(now) || isElsewhere ? now : nil
             } ?? found
-            if found != nil, !hasOne(found), spaces.isOnlyElsewhere(app.processID) { return .failure(.init(BackgroundWording.onlyElsewhere(app.name))) }
+            if found != nil, !hasOne(found), spaces.isOnlyElsewhere(app.processID) { return .failure(.elsewhere(app.name)) }
         }
         // Where the user is themselves, nothing is opened, and their window is theirs.
         let userIsThere = background.front.userIsIn(app.processID, backgroundHooks)
         if !justOpened, found != nil, !hasOne(found) {
-            if spaces.isOnlyElsewhere(app.processID) { return .failure(.init(BackgroundWording.onlyElsewhere(app.name))) }
-            if userIsThere { return .failure(.init(BackgroundWording.userIsInOnly(app.name))) }
+            if spaces.isOnlyElsewhere(app.processID) { return .failure(.elsewhere(app.name)) }
+            if userIsThere { return .failure(.usersPlace(BackgroundWording.userIsInOnly(app.name), nil)) }
             // As a click on its icon in the Dock would, but in the background: most apps open a window then.
             background.front.acting(in: app.processID)
             _ = await backgroundHooks.open(app.name)
@@ -540,10 +727,10 @@ extension ToolRouter {
         if userIsThere {
             if !asked.isEmpty {
                 // Without a word from the app about which it is, any may be.
-                if theirs == nil || window?.element == theirs?.element { return .failure(.init(BackgroundWording.userIsIn(app.name))) }
+                if theirs == nil || window?.element == theirs?.element { return .failure(.usersPlace(BackgroundWording.userIsIn(app.name), theirs)) }
             } else {
                 window = theirs.flatMap { theirs in WindowGuess.pick(titled: nil, among: found.filter { $0.isUsual && $0.element != theirs.element }) }
-                if window == nil { return .failure(.init(BackgroundWording.userIsInOnly(app.name))) }
+                if window == nil { return .failure(.usersPlace(BackgroundWording.userIsInOnly(app.name), theirs ?? found.first)) }
             }
         }
         if let window { await wake(engine, bare, window, of: app, stopped: stopped) }
@@ -652,6 +839,7 @@ extension ToolRouter {
         /// Nil if it isn't open yet.
         let app: MenuApp?
         let name: String
+        let saysTheyAgree = try arguments.optionalBool("user_agreed") == true
         if arguments.names("app"), let asked = try arguments.optionalString("app")?.trimmed {
             if let refusal = try offLimitsRefusal(.bringToFront, arguments, points: []) { return .failure(refusal) }
             guard !OffLimits.namesMatch(asked, "Wingsuit") else { return .failure(BackgroundWording.itself) }
@@ -666,14 +854,20 @@ extension ToolRouter {
             name = try app?.name ?? appName(ToolArguments(["name": .string(asked)]))
         } else if let place = background.place {
             (app, name) = (place.app, place.app.name)
+        } else if let here = appTheyMayMean, saysTheyAgree || appAskedFrom != nil {
+            // What is in front of them is what is meant, unless Claude says otherwise.
+            (app, name) = (here, here.name)
         } else {
-            return .failure("Not done: say which app, by its name.")
+            return .failure(BackgroundWording.whichApp(left: background.askedIn.flatMap { appTheyMayMean == nil && hasLeft($0) ? $0.name : nil }))
         }
         if let app {
             guard app.processID != getpid(), app.bundleID != Bundle.main.bundleIdentifier else { return .failure(BackgroundWording.itself) }
             guard !OffLimits.contains(offLimitsApps(), app.bundleID) else { return .failure(OffLimits.refusal(app.name)) }
         }
         let isInFront = app != nil && backgroundHooks.frontApp()?.processID == app?.processID
+        // Where they have asked from, there is nothing to take from them. With “Before every action”, they are asked all the same.
+        let isWhereTheyAsked = isInFront && askLevel != .everyAction && appAskedFrom?.processID == app?.processID
+        let isAtHand = isWhereTheyAsked && appAtHand != nil
         let wantsToSee = try arguments.optionalBool("user_wants_to_see") == true
         if background.isToBeSeen, !wantsToSee, !isInFront { await leaveToBeSeen() }
 
@@ -687,8 +881,8 @@ extension ToolRouter {
             if background.consent == .refused { return notDone(BackgroundWording.screenRefused) }
             // A yes from an earlier request doesn't stand against what they have asked for in this one. With “Before every action”,
             // what Claude has understood isn't enough, but a yes to its own question just now is.
-            let hasAgreed = try arguments.optionalBool("user_agreed") == true && background.wish != .asked
-            let asks = askLevel == .everyAction ? !coveredByApproval : askLevel != .never && !hasAgreed && !(wantsToSee && background.wish != .asked)
+            let wishBefore = background.wish, hasAgreed = saysTheyAgree && wishBefore != .asked
+            let asks = askLevel == .everyAction ? !coveredByApproval : askLevel != .never && !hasAgreed && !isAtHand && !(wantsToSee && background.wish != .asked)
             if asks {
                 let answer = await askUser(BackgroundWording.takeOver(name, why: try arguments.optionalString("why") ?? ""))
                 Log.write("Approval to take over the screen: \(answer)")
@@ -704,13 +898,21 @@ extension ToolRouter {
                     return notDone(BackgroundWording.screenNoAnswer)
                 case .cancelled: return .failure("The question was withdrawn before the user answered. Do not do it.")
                 }
-            } else if !(await userIsReady(stopped: stopped)) {
+            } else if !(isInFront && !background.hasBegun && (hasAgreed || isAtHand) ? await userPauses(stopped: stopped) : await userIsReady(stopped: stopped)) {
+                // Where nothing comes forward, they need no notice of it.
                 return stopped() ? .failure(Self.stoppedMessage) : notDone(BackgroundWording.screenInUse(name))
             }
-            if hasAgreed, isInFront, !background.hasBegun {
+            // While Wingsuit waited for a pause, they may have asked for the background, or have left, and are at work somewhere else now.
+            let isStillInFront = isInFront && app.map(isStillIn) == true
+            if !asks {
+                if background.wish == .asked, wishBefore != .asked { return notDone(BackgroundWording.wantsBackground) }
+                if isWhereTheyAsked, !isStillInFront, !wantsToSee, let app { return notDone(wentElsewhere(from: app)) }
+            }
+            if hasAgreed || isAtHand, isStillInFront, !background.hasBegun {
                 // What they mean is in front of them, and done there to its end, as without the switch: see `isMeantInFront`.
                 background.wish = .none
             } else {
+                // Brought forward from behind another app, it goes back there afterwards.
                 background.consent = .given
                 background.isOnlyToSee = wantsToSee && !hasAgreed && !asks && askLevel != .everyAction
             }
@@ -753,23 +955,34 @@ extension ToolRouter {
                 _ = ui.perform(window.element, .raise)
             }
         }
+        // The user may have gone elsewhere since it was asked for.
+        let isThereAlready = menuHooks.appInFront()?.processID == app.processID
         await menuHooks.bringForward(app)
         let isThere: Bool? = await waiting(3, stopped, looking: 0.05) { self.menuHooks.appInFront()?.processID == app.processID ? true : nil }
         if stopped() { return .failure(Self.stoppedMessage) }
         guard isThere == true else { return .failure("\(app.name) didn't come to the front. You may use the whole screen now: try open_app.") }
         background.touchesAfterAction = userTouchCount()
-        if let frame = window?.frame, let display = Displays.all().first(where: { Displays.bounds($0).contains(CGPoint(x: frame.midX, y: frame.midY)) }) {
-            workOn(display)
-        }
+        workOnDisplay(with: window?.frame)
         await waitForSpace(stopped: stopped)
-        return await afterAction(BackgroundWording.hasScreen(app.name), settle: .openedApp, stopped: stopped)
+        // In front already, there is nothing to wait for.
+        return await afterAction(BackgroundWording.hasScreen(app.name), settle: isThereAlready && place == nil ? .none : .openedApp, stopped: stopped)
     }
 
     /// An app or a page that Claude opens for the user to see comes up over what they do, although they have the screen. If they
     /// are typing just then, it waits for a pause, as bring_to_front does. Returns what to tell Claude if there is none.
     func whyNotSeenNow(_ tool: ToolName, useID: String?, stopped: @escaping () -> Bool) async -> MCPToolResult? {
-        guard background.isUsersScreen, keysOnlyFor == nil, background.front.moves.sinceKey < background.pauseInTyping,
-              !(await userIsReady(stopped: stopped)) else { return nil }
+        guard background.isUsersScreen, keysOnlyFor == nil, background.front.moves.sinceKey < background.pauseInTyping else { return nil }
+        if await userIsReady(stopped: stopped) {
+            // They have asked for the background meanwhile.
+            if background.wish == .asked {
+                background.goesOnInFront = false
+                return .failure(BackgroundWording.wantsBackground)
+            }
+            // They have gone to another app meanwhile, and what Claude has seen is no longer in front.
+            guard background.goesOnInFront, let app = background.askedIn, !isStillIn(app) else { return refusalAfterLeaving(tool).map { .failure($0) } }
+            background.goesOnInFront = false
+            return .failure(isNoLonger(in: app))
+        }
         if stopped() { return .failure(Self.stoppedMessage) }
         Log.write("Not done: \(tool.rawValue), as the user has been typing all along")
         noteEndedEarly(useID)
@@ -786,6 +999,12 @@ extension ToolRouter {
             UsersMoves.now - began >= work.noticeShows && work.front.moves.sinceKey >= work.pauseInTyping ? true : nil
         }
         return isReady == true && !stopped()
+    }
+
+    /// The same where the user is and stays: they need no notice that something comes up, and only the end of a sentence is waited for.
+    private func userPauses(stopped: @escaping () -> Bool) async -> Bool {
+        if background.front.moves.sinceKey >= background.pauseInTyping { return !stopped() }
+        return await userIsReady(stopped: stopped)
     }
 
     // MARK: What Claude sees
@@ -1001,7 +1220,7 @@ extension ToolRouter {
         }
     }
 
-    private func captureWindow(stopped: @escaping () -> Bool) async throws -> Screenshot {
+    func captureWindow(stopped: @escaping () -> Bool) async throws -> Screenshot {
         guard let place = background.place, let window = place.window else { throw ToolFailure("There is no window.") }
         var neighbours = WindowNeighbours(others: place.others + place.theirs)
         if case .beside = await presence(in: place) {

@@ -162,7 +162,7 @@ struct ConversationNotes: Equatable {
 
     /// On one line, and without square brackets, so text from the user or an app's
     /// name can never end the list early or pass for one of Wingsuit's tags.
-    private static func oneLine(_ text: String) -> String {
+    static func oneLine(_ text: String) -> String {
         MemoryBook.cleaned(text)
             .replacingOccurrences(of: "[", with: "(")
             .replacingOccurrences(of: "]", with: ")")

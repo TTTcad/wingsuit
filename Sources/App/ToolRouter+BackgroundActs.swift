@@ -277,13 +277,10 @@ extension ToolRouter {
             return try await openPageInBackground(arguments, place, stopped: stopped)
 
         case .wait:
-            let seconds = min(max(try arguments.optionalDouble("seconds") ?? 1, 0.2), 10)
+            let call = try WaitCall(arguments)
             // In a list, the chat would go on saying what the action before it was.
-            if seconds > Self.shortWait { onActing(ActionLabel.words(tool, arguments)) }
-            let deadline = Date().addingTimeInterval(seconds)
-            // Not any longer once the user has said something: Claude is to hear it.
-            while Date() < deadline, !stopped(), !talk.hasWordsForClaude { await snooze(min(0.1, max(deadline.timeIntervalSinceNow, 0.01))) }
-            return .done("Waited.", settle: .none)
+            if call.seconds > Self.shortWait { onActing(ActionLabel.words(tool, arguments)) }
+            return .done(await waitInBackground(call, stopped: stopped), settle: .none)
 
         case .moveMouse: return .notDone(BackgroundWording.noPointer)
         default: return .notDone("\(tool.rawValue) can't be done here.")
@@ -982,7 +979,10 @@ extension ToolRouter {
             return await afterBackgroundAction("\(lead) Then: \(reason)", settle: .none, stopped: stopped)
         }
 
+        pictureBeforeList = lastPicture
+        defer { (waitPlace, pictureBeforeList) = (.byItself, nil) }
         for (index, step) in steps.enumerated() {
+            waitPlace = ActionBatch.waitPlace(at: index, in: steps)
             // The user is saying something: the list waits. Once there are words for Claude, it ends here.
             if index > 0, let place = background.place, case .cutShort(let said)? = await givingWayInBackground(place, stopped: stopped) { return await stop(said) }
             if step.tool.operatesComputer, let refusal = refusalToAct(step.tool, useID) ?? countAction() { return await stop(refusal.words) }

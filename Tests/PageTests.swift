@@ -461,6 +461,9 @@ private func testPageFacts() {
            "how long a quiet ends it")
     expect(listens.contains("it listens for \(seconds) more seconds") && guide.text.contains("it listens for \(seconds) more seconds"),
            "for how long Wingsuit listens on, here and in the guide: \(listens)")
+    // Not noise: a fan is still in what recognition hears.
+    expect(!listens.contains("noise") && listens.contains("whoever is closest and loudest") && guide.text.contains("**It follows the closest voice.**") && guide.text.contains("Turn off **Focus on the closest voice** in Settings"),
+           "whom it listens to, and how to change that")
     let simple = MarkdownPage.matches("Something simple, such as “([^”]+)”", in: listens).first ?? ""
     let quiet = InstantParser.parse(simple, knowing: InstantTestMac.context()).map { InstantQuiet.seconds(for: $0, words: simple.split(separator: " ").count) }
     // Recognizing the words takes a moment as well.

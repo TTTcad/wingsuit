@@ -702,6 +702,17 @@ extension SelfTest {
         check("what was done shows in the chat, and can be undone", world.rows.contains { if case .fileChange(let line) = $0.kind { return line.canUndo && line.text.hasSuffix("then stopped") } else { return false } },
               otherwise: harness.summary())
 
+        // What was done right here since is what “undo that” is about first, and then the files again.
+        let asked = harness.received.count, level = world.hands.sound?.level ?? 0
+        world.hands.usersWork = UsersWork()
+        _ = state.sendWithChatClosed("volume 30", mode: .act)
+        _ = await waitUntil(3) { !state.instant.isRunning }
+        _ = state.sendWithChatClosed("undo that", mode: .act)
+        _ = await waitUntil(3) { !state.instant.isRunning && world.hands.done.count > 1 }
+        check("“undo that” after “volume 30” puts the volume back, and leaves the files alone", world.hands.done == ["volume 30", "volume \(Int((level * 100).rounded()))"] && harness.received.count == asked && !files.undoable.isEmpty,
+              otherwise: "\(world.hands.done), \(harness.received.count - asked) sent")
+        world.hands.forget()
+
         // “Undo”, right after that, isn't about the text in the app in front.
         let received = harness.received.count
         _ = state.sendWithChatClosed("undo", mode: .act)

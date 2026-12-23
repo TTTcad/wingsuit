@@ -14,6 +14,10 @@ enum InstantDetail: Equatable {
     case count(Int)
     /// The answer to a question.
     case answer(String)
+    /// What was put back, and what wasn't.
+    case back([InstantBack])
+    /// What was closed.
+    case closed(InstantOpened)
 }
 
 /// Why a command came to nothing, as far as the user needs to know.
@@ -37,12 +41,21 @@ enum InstantFailure: Equatable {
     case nothingPlaying
     case nothingCopied
     case noTimer
+    /// All that was changed here has been put back, or the last of it changed nothing.
+    case nothingToPutBack
+    /// It was changed by hand since, or didn't go back.
+    case notPutBack(InstantBack)
+    /// The app asks something before it closes a window, such as what to do with a document that isn't saved.
+    case asksBeforeClosing(String)
+    /// It was told to close its window, which is still there. Claude would only close another one, once this one has gone.
+    case takesLongToClose(String)
     case other
 
     /// Whether Claude may do better, so that it is worth asking. Not for what nobody can do, or what only the user may.
     var isForClaude: Bool {
         switch self {
         case .didNotOpen, .noWindow, .windowStays, .other: return true
+        case .notPutBack(.failed): return true
         default: return false
         }
     }
@@ -78,7 +91,7 @@ struct InstantLine: Equatable {
     var severalTimes: String?
 
     struct Listed: Equatable {
-        enum Verb { case opened, quit, hid }
+        enum Verb { case opened, quit, hid, closed }
         var verb: Verb
         var name: String
     }
@@ -184,6 +197,60 @@ enum InstantWording {
             case .history: return say("Opened your history.", "J’ai ouvert ton historique.")
             case .mode(let mode): return say("Switched to “\(mode.title)”.", "Mode «\u{00A0}\(mode.title)\u{00A0}».")
             }
+        case .putBack:
+            guard case .back(let all) = detail, !all.isEmpty else { return nil }
+            return InstantLine(text: all.map { back($0, language) }.joined(separator: " "))
+        case .closeOpened:
+            guard case .closed(let opened) = detail else { return say("Closed the window.", "J’ai fermé la fenêtre.") }
+            switch opened.thing {
+            case .app: return say("Closed the \(opened.app.name) window.", "J’ai fermé la fenêtre \(of(opened.app.name)).")
+            case .page(let name?, _): return listed(.closed, name, language)
+            case .page(nil, _): return say("Closed the search.", "J’ai fermé la recherche.")
+            case .folder(.trash): return say("Closed the Trash.", "J’ai fermé la corbeille.")
+            case .folder(.home): return say("Closed your home folder.", "J’ai fermé ton dossier personnel.")
+            case .folder(let folder): return say("Closed \(folder.name(in: .english)).", "J’ai fermé \(folder.name(in: .french)).")
+            case .settings: return say("Closed System Settings.", "J’ai fermé les réglages du Mac.")
+            }
+        }
+    }
+
+    /// “de Safari”, “d’Aperçu”
+    private static func of(_ name: String) -> String {
+        let first = name.lowercased().folding(options: .diacriticInsensitive, locale: nil).first
+        return (first.map { "aeiouy".contains($0) } == true ? "d’" : "de ") + name
+    }
+
+    /// What came of putting one thing back.
+    private static func back(_ back: InstantBack, _ language: InstantLanguage) -> String {
+        let isFrench = language == .french
+        func say(_ english: String, _ french: String) -> String { isFrench ? french : english }
+        func now(_ level: Double) -> String { percent(level, isFrench: isFrench) }
+        switch back {
+        case .sound(let volume):
+            return volume.isMuted ? say("Muted again.", "Le son est de nouveau coupé.") : say("Volume is back to \(now(volume.level)).", "Le volume est revenu à \(now(volume.level)).")
+        case .brightness(let level): return say("Brightness is back to \(now(level)).", "La luminosité est revenue à \(now(level)).")
+        case .darkMode(true): return say("Dark Mode is on again.", "Le mode sombre est de nouveau activé.")
+        case .darkMode(false): return say("Dark Mode is off again.", "Le mode sombre est de nouveau désactivé.")
+        case .window(let state):
+            return state.isFullScreen ? say("The window is full screen again.", "La fenêtre est de nouveau en plein écran.")
+                : say("The window is back where it was.", "La fenêtre est revenue à sa place.")
+        case .hiding(let app?): return say("\(app) is showing again.", "\(app) est de nouveau affiché.")
+        case .hiding(nil): return say("Your other apps are showing again.", "Tes autres apps sont de nouveau affichées.")
+        case .leftAlone(.sound, let level):
+            return level.map { say("The volume has been changed since, so it stays at \(now($0)).", "Le volume a été changé depuis, alors il reste à \(now($0)).") }
+                ?? say("The volume has been changed since, so it stays as it is.", "Le volume a été changé depuis, alors il reste comme il est.")
+        case .staysMuted: return say("The sound is off now, so it stays that way.", "Le son est coupé maintenant, alors il le reste.")
+        case .leftAlone(.brightness, let level):
+            return level.map { say("The brightness has been changed since, so it stays at \(now($0)).", "La luminosité a été changée depuis, alors elle reste à \(now($0)).") }
+                ?? say("The brightness has been changed since, so it stays as it is.", "La luminosité a été changée depuis, alors elle reste comme elle est.")
+        case .leftAlone(.darkMode, _): return say("Dark Mode has been switched since, so it stays as it is.", "Le mode sombre a été changé depuis, alors il reste comme il est.")
+        case .leftAlone(.window, _): return say("The window has been moved since, so it stays where it is.", "La fenêtre a été déplacée depuis, alors elle reste où elle est.")
+        case .leftAlone(.hiding, _): return say("There’s nothing hidden any more.", "Plus rien n’est masqué.")
+        case .failed(.sound): return say("Wingsuit couldn’t put the volume back.", "Wingsuit n’a pas pu remettre le volume.")
+        case .failed(.brightness): return say("Wingsuit couldn’t put the brightness back.", "Wingsuit n’a pas pu remettre la luminosité.")
+        case .failed(.darkMode): return say("Wingsuit couldn’t switch Dark Mode back.", "Wingsuit n’a pas pu remettre le mode sombre comme avant.")
+        case .failed(.window): return say("Wingsuit couldn’t put the window back.", "Wingsuit n’a pas pu remettre la fenêtre à sa place.")
+        case .failed(.hiding): return say("Wingsuit couldn’t show that again.", "Wingsuit n’a pas pu réafficher ça.")
         }
     }
 
@@ -312,6 +379,7 @@ enum InstantWording {
         case .opened: return (isFrench ? "J’ai ouvert " : "Opened ") + list + end
         case .quit: return (isFrench ? "J’ai quitté " : "Quit ") + list + end
         case .hid: return (isFrench ? "J’ai masqué " : "Hid ") + list + end
+        case .closed: return (isFrench ? "J’ai fermé " : "Closed ") + list + end
         }
     }
 
@@ -370,6 +438,11 @@ enum InstantWording {
         case .nothingPlaying: return isFrench ? "Rien ne joue en ce moment." : "Nothing is playing."
         case .nothingCopied: return isFrench ? "Rien n’était sélectionné." : "Nothing was selected."
         case .noTimer: return isFrench ? "Aucun minuteur n’est en marche." : "No timer is running."
+        case .nothingToPutBack: return isFrench ? "Il n’y a plus rien à remettre comme avant." : "There’s nothing more to put back."
+        case .notPutBack(let why): return back(why, language)
+        case .asksBeforeClosing(let app):
+            return isFrench ? "\(app) te demande quelque chose avant de fermer." : "\(app) is asking you something before it closes."
+        case .takesLongToClose(let app): return isFrench ? "\(app) prend son temps pour fermer." : "\(app) is taking a while to close."
         case .other: return isFrench ? "Ça n’a pas marché." : "That didn’t work."
         }
     }
@@ -419,6 +492,8 @@ enum InstantWording {
         case .answer: return "questionmark.bubble"
         case .timer: return "timer"
         case .wingsuit: return "bolt"
+        case .puttingBack: return "arrow.uturn.backward"
+        case .closing: return "xmark"
         }
     }
 
@@ -460,6 +535,8 @@ struct InstantNotes: Equatable {
         var outcome: String
         /// ⌘Z takes it back, as it does what was pasted. It can't turn Dark Mode off again.
         var isForUndoKey = false
+        /// How things were before, or what was opened (`InstantAfterwards.note`), for “undo that” and “close it” that go to Claude.
+        var more: String?
     }
 
     static let mostThings = 5
@@ -486,7 +563,7 @@ struct InstantNotes: Equatable {
     func line(now: Date) -> String? {
         let recent = things.filter { (0..<Self.longestAgo).contains(now.timeIntervalSince($0.date)) }
         guard !recent.isEmpty else { return nil }
-        let told = recent.map { "\"\(Self.oneLine($0.request, 160))\" - \(Self.oneLine($0.outcome, 240))" }
+        let told = recent.map { "\"\(Self.oneLine($0.request, 160))\" - \(Self.oneLine($0.outcome, 240))\($0.more.map { " (" + Self.oneLine($0, 240) + ")" } ?? "")" }
         return "\(Self.tag) \(told.joined(separator: " | "))]"
     }
 

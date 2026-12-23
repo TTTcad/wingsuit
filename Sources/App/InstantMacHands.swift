@@ -116,6 +116,18 @@ final class InstantMacHands: InstantHands {
         return true
     }
 
+    var appsShowing: Set<String> {
+        Set(NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() && !$0.isHidden }.compactMap(\.bundleIdentifier))
+    }
+
+    func showAgain(_ bundleIDs: [String], inFront: Bool) async -> Bool {
+        let apps = bundleIDs.flatMap(running)
+        for app in apps { app.unhide() }
+        // The way every app comes to the front here: macOS turns down one that is told to by an app that isn't in front itself.
+        guard inFront, let first = apps.first?.bundleIdentifier else { return !apps.isEmpty }
+        return await open(InstantApp(bundleID: first, name: first)) == .opened
+    }
+
     // MARK: Pages and folders
 
     var usualBrowser: InstantApp? {
@@ -171,6 +183,7 @@ final class InstantMacHands: InstantHands {
     func volume() async -> InstantVolume? { await InstantSound.volume() }
     func setVolume(_ level: Double) async -> Bool { await InstantSound.setVolume(level) }
     func setMuted(_ on: Bool) async -> Bool { await InstantSound.setMuted(on) }
+    func putBack(_ volume: InstantVolume) async -> Bool { await InstantSound.putBack(volume) }
     func appsPlaying() async -> [String]? { await InstantSound.appsPlaying(besides: getpid()) }
 
     var playerIsOpen: Bool {
@@ -292,21 +305,88 @@ final class InstantMacHands: InstantHands {
 
     var canControl: Bool { InputController.hasPermission }
 
-    func window(_ action: InstantWindowAction, of app: InstantFrontApp) async -> InstantWindowOutcome {
-        await InstantWindows.carryOut(action, processID: app.processID)
+    func window(_ action: InstantWindowAction, of app: InstantFrontApp) async -> (outcome: InstantWindowOutcome, change: WindowChange?) {
+        let (outcome, change) = await InstantWindows.carryOut(action, processID: app.processID)
+        return (outcome, change.map { WindowChange(processID: app.processID, bundleID: app.bundleID, app: app.name, window: $0.window, before: $0.before, after: $0.after) })
     }
+
+    func putBack(_ change: WindowChange) async -> WindowPutBack {
+        guard Self.isRunning(change.processID) else { return .gone }
+        return await AppInterface.live(change.processID).asking { $0.putBack(change) }
+    }
+
+    private nonisolated static func isRunning(_ processID: pid_t) -> Bool { kill(processID, 0) == 0 || errno == EPERM }
+
+    func windows(of bundleID: String) -> AppWindows {
+        let processes = Set(running(bundleID).map(\.processIdentifier))
+        guard !processes.isEmpty else { return AppWindows() }
+        guard let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return AppWindows(isOpen: true, list: nil) }
+        return AppWindows(isOpen: true, list: all.compactMap { window in
+            (window[kCGWindowOwnerPID as String] as? pid_t).map(processes.contains) == true ? AppWindows.Window(window) : nil
+        })
+    }
+
+    func windowInUse(of app: InstantFrontApp, besides before: Set<UInt32>, countsTabs: Bool) async -> AppWindowInUse? {
+        let processID = app.processID, inOrder = largeWindows(of: processID)
+        guard var window = await AppInterface.live(processID).asking({ ui in
+            ui.windowInUse(besides: before, countsTabs: countsTabs) { element in
+                BackgroundWindow.one(element, of: ui).flatMap { AppInterface.number(of: $0, in: processID) }
+            }
+        }) else { return nil }
+        window.listed = windows(of: app.bundleID)
+        window.inOrder = inOrder
+        return window
+    }
+
+    /// The large windows of an app on the screen, front to back, by number.
+    private func largeWindows(of processID: pid_t) -> [UInt32] {
+        AppLookup.current.windowsInFront().filter { $0.processID == processID && AppWindows.Window.isLarge($0.frame, layer: $0.layer) }.map(\.windowID)
+    }
+
+    func isStillInUse(_ window: AppWindowInUse, of app: InstantFrontApp) -> Bool {
+        !NSRunningApplication.current.isActive && appInFront?.processID == app.processID && window.isStillInUse(largeWindows(of: app.processID))
+    }
+
+    func close(_ window: AppWindowInUse, of app: InstantFrontApp) async -> InstantClosing {
+        let processID = app.processID
+        return await AppInterface.live(processID).asking { ui in ui.close(window.element, isRunning: { Self.isRunning(processID) }) }
+    }
+
+    func closeTab(of window: AppWindowInUse, of app: InstantFrontApp, with keys: InstantKeys, mayGo: () -> Bool) async -> InstantClosing? {
+        let processID = app.processID, ui = AppInterface.live(processID)
+        let dialogs = await ui.asking { $0.dialogs }
+        // A browser that hangs takes seconds to say so. Once more at the very last, as getting ready to press takes a moment, too.
+        var isMeant = mayGo()
+        guard isMeant else { return nil }
+        guard await press(keys, mayGo: {
+            isMeant = mayGo()
+            return isMeant
+        }) else { return isMeant ? .stays : nil }
+        // The window has the title of another tab then, or is gone with its last one. Two tabs may well be called the same.
+        return await ui.asking { ui in
+            ui.closing(of: window.element, besides: dialogs, isGone: {
+                !Self.isRunning(processID) || ui.isClosed(window.element) || ui.value(window.element, .title)?.text != window.title
+            }) ?? .closed
+        }
+    }
+
+    private let watch = InstantUsersWatch()
+    func followUser() { watch.start() }
+    var usersWork: UsersWork { watch.work }
 
     func hasWindow(_ app: InstantFrontApp) async -> Bool {
         await InstantWindows.hasWindow(processID: app.processID)
     }
 
-    func press(_ keys: InstantKeys) async -> Bool {
+    func press(_ keys: InstantKeys) async -> Bool { await press(keys, mayGo: { true }) }
+
+    private func press(_ keys: InstantKeys, mayGo: () -> Bool) async -> Bool {
         guard canControl, var combo = try? KeyCombo.parse(keys.combo) else { return false }
         if let otherwise = keys.otherwise, case .character(let character) = combo.key,
            KeyboardLayout.key(for: character, commandHeld: true) == nil, KeyboardLayout.key(for: character, commandHeld: false)?.needsShift != false,
            let other = try? KeyCombo.parse(otherwise) { combo = other }
         defer { input.restoreInputSource() }
-        return (try? await input.press(combo, repeatCount: keys.times)) == keys.times
+        return (try? await input.press(combo, repeatCount: keys.times, mayGo: mayGo)) == keys.times
     }
 
     /// Presses the keys of one of macOS's own shortcuts, by its number, as the user has set them; `usual` when they never

@@ -182,6 +182,8 @@ final class PracticeInterface: @unchecked Sendable {
         case .isSelected: return node.isSelected != nil
         case .selectedRows: return node.isTable
         case .manualAccessibility, .enhancedInterface: return node.more[attribute] != nil
+        case .position, .size: return node.role == "AXWindow"
+        case .isMinimized, .isFullScreen: return node.role == "AXWindow" && node.more[attribute] != nil
         default: return false
         }
     }
@@ -234,6 +236,9 @@ final class PracticeInterface: @unchecked Sendable {
         case (.manualAccessibility, .flag), (.enhancedInterface, .flag):
             node.more[attribute] = value
             noted.append("\(attribute.rawValue) \(value.flag == true ? "on" : "off")")
+        case (.isMinimized, .flag), (.isFullScreen, .flag): node.more[attribute] = value
+        case (.position, .point(let point)): node.frame.origin = point
+        case (.size, .size(let size)): node.frame.size = size
         default: return .notPossible
         }
         return nil

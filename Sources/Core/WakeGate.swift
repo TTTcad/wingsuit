@@ -46,6 +46,8 @@ struct WakeGate: Equatable {
     var isRecognizing: Bool { recognizingSince != nil }
     /// When speech-like sound was last heard; nil if it never was.
     var lastSpeechAt: Double? { activity.lastSpeechAt }
+    /// The same, but only what may be the user's.
+    var lastUserSpeechAt: Double? { activity.lastUserSpeechAt }
     /// When an “umm” was last heard; nil if one never was. See `VoiceActivity.lastFillerAt`.
     var lastFillerAt: Double? { activity.lastFillerAt }
     /// When a voice was last heard; nil if one never was. See `VoiceActivity.lastVoiceAt`.
@@ -55,10 +57,10 @@ struct WakeGate: Equatable {
 
     /// Takes the level of one piece of the microphone's sound, in dBFS, heard at `time`; for how long steady voiced
     /// sound had gone on at the most in it, and for how long that still going on at its end had, in seconds (see
-    /// `VoiceActivity.hear` and `VoicedSound`). Any speech-like sound starts recognition.
-    mutating func hear(_ level: Double, voicedFor: Double = 0, stillVoicedFor: Double? = nil, at time: Double) -> Decision {
+    /// `VoiceActivity.hear` and `VoicedSound`), and `near`, what is known of the closest voice. Any speech-like sound starts recognition.
+    mutating func hear(_ level: Double, voicedFor: Double = 0, stillVoicedFor: Double? = nil, near: NearReport? = nil, at time: Double) -> Decision {
         let speechBefore = activity.lastSpeechAt
-        let speechLike = activity.hear(level, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time)
+        let speechLike = activity.hear(level, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, near: near, at: time)
         guard let since = recognizingSince else {
             guard speechLike else { return .none }
             recognizingSince = time
@@ -88,6 +90,17 @@ struct WakeGate: Equatable {
         startsMidway = false
         lastWasCutShort = false
     }
+
+    /// Another recognition has taken over from the one going on: it hears only whoever is talking just now, from their first word on or, if that isn't
+    /// known, `midway`. See `FocusedRelay`.
+    mutating func anotherTookOver(midway: Bool, at time: Double) {
+        guard isRecognizing else { return }
+        recognizingSince = time
+        startsMidway = midway
+    }
+
+    /// It has turned out that the recognition going on hears whoever is talking from their first word on: somebody else was talking when it began.
+    mutating func heardFromTheBeginning() { startsMidway = false }
 
     /// Recognition has ended, by itself or because the listener ended it. The gate is let go.
     /// `cutShort`: the listener ended it, or it broke down, perhaps while someone was talking.

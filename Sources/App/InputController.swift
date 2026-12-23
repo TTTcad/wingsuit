@@ -597,9 +597,10 @@ final class InputController {
         case game
     }
 
-    /// Returns how many times the key was pressed before `shouldAbort` ended it.
+    /// Returns how many times the key was pressed before `shouldAbort` ended it. `mayGo`: asked at the very last, with the modifier keys down
+    /// already. Nothing is pressed if it says no.
     @discardableResult
-    func press(_ combo: KeyCombo, repeatCount: Int, rhythm: KeyRhythm = .ordinary, shouldAbort: () -> Bool = { false }) async throws -> Int {
+    func press(_ combo: KeyCombo, repeatCount: Int, rhythm: KeyRhythm = .ordinary, shouldAbort: () -> Bool = { false }, mayGo: () -> Bool = { true }) async throws -> Int {
         defer { isPressingKeys = false }
         // First of all, as the layout in use says which keys make up the shortcut.
         guard await keysMayGo(isFirst: true, shouldAbort) else { return 0 }
@@ -615,6 +616,7 @@ final class InputController {
             // Inside the wait: Wingsuit's shortcuts work again while the user is talking.
             await pastOwnShortcuts([resolved.keyCode], resolved.flags) {
                 await holding(resolved.flags) { flags in
+                    guard mayGo() else { return stopped = true }
                     while pressed < presses {
                         await press(keyCode: resolved.keyCode, flags: flags, down: down)
                         pressed += 1

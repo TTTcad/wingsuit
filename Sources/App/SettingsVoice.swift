@@ -34,6 +34,7 @@ struct VoiceSettingsTab: View {
                         Text(language.title).tag(language)
                     }
                 }
+                ClosestVoiceRow(app: app)
                 Toggle("Open the chat while I talk", isOn: Binding(get: { app.opensBarWhileTalking },
                                                                    set: { app.setOpensBarWhileTalking($0) }))
                 WakeWordSettingsRows(app: app, listener: app.wakeListener)

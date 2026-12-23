@@ -58,7 +58,7 @@ final class SelfTest {
         // Before anything else touches them.
         AppPaths.testRoot = root
         SafeMode.isOn = !options.contains("--with-permissions")
-        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes", "talk", "instant", "quickend", "seams", "together14", "teach"]) }
+        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes", "talk", "instant", "quickend", "closest", "seams", "together14", "teach"]) }
     }
 
     var usesPermissions: Bool { !SafeMode.isOn }
@@ -98,6 +98,7 @@ final class SelfTest {
         await runGroup("talk") { await self.testTalking() }
         await runGroup("instant") { await self.testInstantCommands() }
         await runGroup("quickend") { await self.testQuickEnd() }
+        await runGroup("closest") { await self.testClosestVoice() }
         await runGroup("seams") { await self.testSeams() }
         await runGroup("together14") { await self.testTogether14() }
         await runGroup("chat") { await self.testChat() }

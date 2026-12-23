@@ -1037,7 +1037,7 @@ private func testInstantWording() {
     let failures: [InstantFailure] = [.offLimits("Bank"), .notOpen("Notes"), .asksBeforeQuitting("Notes"),
                                       .takesLongToQuit("Notes"), .didNotOpen("Notes"), .wasNotLetOpen("Notes"), .noWindow("Notes"), .windowStays("Notes"),
                                       .oneDisplay, .volumeIsFixed, .brightnessIsFixed,
-                                      .nothingPlaying, .nothingCopied, .noTimer, .other]
+                                      .nothingPlaying, .nothingCopied, .noTimer, .asksBeforeClosing("Notes"), .takesLongToClose("Notes"), .other]
     for failure in failures {
         for language in [InstantLanguage.english, .french] { expect(InstantWording.text(for: failure, language).hasSuffix("."), "\(failure)") }
     }
@@ -1264,6 +1264,8 @@ enum InstantTestMac {
         case .wingsuit(.settings(let tab)): return "wingsuit settings\(tab.map { " \($0)" } ?? "")"
         case .wingsuit(.mode(let mode)): return "wingsuit mode \(mode.rawValue)"
         case .wingsuit(let action): return "wingsuit \(action)"
+        case .putBack(let steps): return "put back " + steps.map { $0.isEmpty ? "nothing" : $0.map(\.rawValue).sorted().joined(separator: "+") }.joined(separator: ", ")
+        case .closeOpened: return "close what was opened"
         }
     }
 }

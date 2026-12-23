@@ -50,10 +50,25 @@ extension AppState {
                             hasUser: router.background.front.userIsIn(app.processID, router.backgroundHooks))
     }
 
+    /// The change to files that “undo that” may be about: when Claude made it, and when it was done with that request.
+    /// One that is still being made, or ending after Stop, will be the last: Claude hears that it has to wait for it, and ⌘Z isn't meant.
+    private var filesChange: (at: Date, endedAt: Date?)? {
+        files.underWay.map { ($0.beganAt, $0.endedAt) } ?? files.undoable.first.map { ($0.madeAt, $0.endedAt) }
+    }
+
+    /// What was done right here just before, for as long as “undo that” and “now close it” are about that. Not while Claude works, when
+    /// they are for Claude, nor once it has done something since.
+    private var justDone: InstantJustDone? {
+        guard phase == .idle, !instant.isRunning else { return nil }
+        let now = Date().addingTimeInterval(secondsAhead)
+        let filesAt = files.isWorking ? .distantFuture : filesChange.map { max($0.at, $0.endedAt ?? $0.at) }
+        return instant.lastDone.meant(at: now, claudeEndedAt: secondsSinceClaude.map { now.addingTimeInterval(-$0) }, filesChangedAt: filesAt, work: instant.hands.usersWork)
+    }
+
     private func instantSituation(mode requestMode: AssistMode, hasAttachments: Bool) -> InstantRules.Situation {
+        let justDone = self.justDone
         let undoKeyAt = instant.notes.things.last { $0.isForUndoKey }?.date
-        // One that is still being made, or ending after Stop, will be the last: Claude hears that it has to wait for it, and ⌘Z isn't meant.
-        let change = files.underWay.map { ($0.beganAt, $0.endedAt) } ?? files.undoable.first.map { ($0.madeAt, $0.endedAt) }
+        let change = filesChange
         let undo = change.map { InstantRules.undoIsForFiles(changedAt: $0, endedAt: $1, undoKeyAt: undoKeyAt,
                                                             now: Date().addingTimeInterval(secondsAhead), seconds: Self.secondsClaudeIsMeant) }
         return InstantRules.Situation(mode: requestMode, ask: askLevel, isWorking: phase != .idle, claudesPlace: claudesPlace,
@@ -62,13 +77,22 @@ extension AppState {
                                claudeJustReplied: secondsSinceClaude.map { $0 < Self.secondsClaudeIsMeant } ?? false,
                                claudeChangedFiles: undo?.alone ?? false, filesCanBeUndone: undo?.that ?? false,
                                undoKeyIsForSomethingElse: instant.notes.things.last.map { !$0.isForUndoKey && Date().timeIntervalSince($0.date) < Self.secondsClaudeIsMeant } ?? false,
-                               hasAttachments: hasAttachments, hasTimers: instantTimers != nil, chatIsOpen: panel?.isVisible == true)
+                               undoIsThis: justDone?.undoIsThis ?? false, wentBack: justDone?.wentBack ?? false, hasAttachments: hasAttachments, hasTimers: instantTimers != nil, chatIsOpen: panel?.isVisible == true)
     }
 
     /// What `text` asks for, if all of it is something simple that can be done right here, now; nil if it is for Claude.
     func instantRequest(in text: String, mode requestMode: AssistMode, hasAttachments: Bool, spoken: Bool) -> InstantRequest? {
         guard doesSimpleThingsInstantly else { return nil }
-        guard let request = InstantParser.parse(text, knowing: instantContext(spoken: spoken)),
+        var context = instantContext(spoken: spoken)
+        if let request = instantRequest(in: text, knowing: context, mode: requestMode, hasAttachments: hasAttachments) { return request }
+        // “Undo”, where it isn't about what was just done here, is what it always is.
+        guard context.justDone != nil else { return nil }
+        context.justDone = nil
+        return instantRequest(in: text, knowing: context, mode: requestMode, hasAttachments: hasAttachments)
+    }
+
+    private func instantRequest(in text: String, knowing context: InstantContext, mode requestMode: AssistMode, hasAttachments: Bool) -> InstantRequest? {
+        guard let request = InstantParser.parse(text, knowing: context),
               // “Search for cats in the background”: Claude does that, where the user asked for it.
               request.commands.allSatisfy(\.leavesScreenAlone) || !BackgroundWish.isAsked(text),
               InstantRules.allows(request, in: instantSituation(mode: requestMode, hasAttachments: hasAttachments)),
@@ -79,6 +103,7 @@ extension AppState {
     func instantContext(spoken: Bool) -> InstantContext {
         var context = instant.context(InstantLanguage(identifier: spoken && voiceLanguage != .system ? voiceLanguage.identifier : Self.userLanguage))
         context.isSpoken = spoken
+        context.justDone = justDone
         return context
     }
 
@@ -128,6 +153,7 @@ extension AppState {
 
         // A new conversation takes every row away, and the chat being there, or gone, says it all.
         if request.commands.count == 1, case .wingsuit(let action)? = request.commands.first, action.showsItself {
+            instant.lastDone.forget()
             carryOut(action)
             if panel?.isVisible != true, let line = InstantWording.line(for: .wingsuit(action), .none, request.language) {
                 tellInPill(line.text, isAnswer: false, hasFailed: false)
@@ -158,7 +184,7 @@ extension AppState {
         // had been sent there at first.
         let goesOn = report.isForClaude || (!chatIsOpen && report.failures.contains(where: \.isForClaude))
         if goesOn, !report.wasStopped, phase == .idle || phase == .working, voiceState == .off {
-            let done = report.text.isEmpty ? nil : InstantNotes.Thing(date: Date(), request: words.text, outcome: report.text)
+            let done = report.text.isEmpty ? nil : InstantNotes.Thing(date: Date(), request: words.text, outcome: report.text, more: InstantAfterwards.note(report.changes, report.opened))
             Log.write("What was to be done instantly goes to Claude")
             for id in [row, wordsRow].compactMap({ $0 }) { changeInstantRow(id, to: nil) }
             if phase == .working { return addToRequest(words, spoken: spoken, alreadyDone: done) }
@@ -173,6 +199,15 @@ extension AppState {
         // Claude is busy, or the user has moved on: what there is to say says so.
         let text = report.isForClaude && report.text.isEmpty ? InstantWording.text(for: .other, report.language) : report.text
         let hasFailed = report.hasFailed || report.isForClaude
+        // “Undo that”, said next, is about this. Later on, nothing of it is kept, such as what the windows were called.
+        let now = Date()
+        instant.lastDone.note(request.commands, changes: report.changes, opened: report.opened, work: instant.hands.usersWork, at: now)
+        instant.followOpened()
+        knownBeginning = nil
+        Task { [weak self] in
+            await snooze(InstantLastDone.secondsItIsMeant)
+            if self?.instant.lastDone.at == now { self?.instant.lastDone.forget() }
+        }
         guard !text.isEmpty else {
             if let row { changeInstantRow(row, to: nil) }
             return
@@ -187,7 +222,8 @@ extension AppState {
         let isInTheWay = !hasFailed && request.commands.contains(where: \.takesPictureNext)
         if !chatIsOpen, !isInTheWay { tellInPill(text, isAnswer: answers, hasFailed: hasFailed) }
         InstantPillController.announce(text)
-        instant.notes.add(InstantNotes.Thing(date: Date(), request: words.text, outcome: text, isForUndoKey: request.commands.allSatisfy(\.isForUndoKey)))
+        instant.notes.add(InstantNotes.Thing(date: Date(), request: words.text, outcome: text, isForUndoKey: request.commands.allSatisfy(\.isForUndoKey),
+                                             more: InstantAfterwards.note(report.changes, report.opened)))
         if request.commands.contains(where: \.isWorthKeeping) {
             let problems = report.failures.map { InstantWording.text(for: $0, .english) }.joined(separator: " ")
             history.recordInstant(words.shown, mode: requestMode, spoken: spoken, reply: answers ? text : "", actions: report.actions,

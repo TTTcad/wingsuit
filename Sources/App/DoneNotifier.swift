@@ -45,6 +45,9 @@ enum AlertSound: String {
     /// Something the user asked to be told about, when no notification can tell them.
     case waited = "Ping"
 
+    /// How long the one for done can be heard clearly, in seconds: a microphone picks it up, too.
+    static let doneLength = 0.7
+
     @MainActor
     static func play(_ sound: AlertSound) {
         guard !SafeMode.isOn else { return }

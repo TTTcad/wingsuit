@@ -16,7 +16,7 @@ enum InstantSound {
     static func volume() async -> InstantVolume? {
         await ask {
             guard let device = outputDevice(), let level = level(of: device) else { return nil }
-            return InstantVolume(level: level, isMuted: isMuted(device) ?? false)
+            return InstantVolume(level: level, isMuted: isMuted(device) ?? false, output: device)
         }
     }
 
@@ -33,6 +33,17 @@ enum InstantSound {
         await ask {
             guard let device = outputDevice() else { return false }
             return setMuted(on, device)
+        }
+    }
+
+    /// Puts the volume back as it was, on the output it was read from. What was off is off before it is loud again: nothing is heard in between.
+    static func putBack(_ volume: InstantVolume) async -> Bool {
+        await ask {
+            guard let device = outputDevice(), volume.output.map({ $0 == device }) ?? true else { return false }
+            if volume.isMuted, !setMuted(true, device) { return false }
+            guard setLevel(Float32(min(max(volume.level, 0), 1)), of: device) else { return false }
+            // Some outputs come on by themselves as they are turned up.
+            return (isMuted(device) ?? false) == volume.isMuted || setMuted(volume.isMuted, device)
         }
     }
 

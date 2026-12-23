@@ -91,6 +91,17 @@ final class SpeechController {
     /// Whether it is none yet, but may be the beginning of one that goes at once, such as “volume”. See `InstantBeginnings`.
     var mayBecomeCommand: (() -> Bool)?
 
+    /// With “Focus on the closest voice” on, how loud the user usually is; nil while it is off. Asked whenever a microphone is turned on.
+    var closestVoice: () -> UsualLoudness? = { nil }
+    /// Which microphone that is, by a name that only tells it from others.
+    var microphoneName: () -> String? = { SafeMode.isOn ? "self-test" : Microphones.nameNow() }
+    /// What was known of the closest voice in the listening going on, or in the last. Nil: nobody near was heard, or it was off.
+    private(set) var voiceHeard: VoiceHeard?
+    /// Nobody asked for this listening: only what somebody near says counts, not a television. Set after `start`.
+    var countsOnlySomebodyNear = false
+    /// With that, what was known of the voice in the request before. Whoever goes on is about as loud. Set after `start`.
+    var voiceBefore: VoiceHeard?
+
     /// Why speech recognition gave up.
     enum Trouble: Equatable, Sendable {
         /// macOS only recognises speech for apps while Dictation or Siri is on.
@@ -131,6 +142,26 @@ final class SpeechController {
     private var engineWatcher: NSObjectProtocol?
     /// The microphone's sound goes to recognition through this, and nowhere else.
     private var relay: SoundRelay<AVAudioPCMBuffer>?
+    /// Or through this, with “Focus on the closest voice” on.
+    private var focus: FocusedMicrophone?
+    /// Another recognition is hearing all of it once more, and this is what it has made out so far. `spoken` stands until it has caught up.
+    private var again: (spoken: SpokenText, progress: CatchingUp)?
+    private var catchUpTimer: Task<Void, Never>?
+    /// By then, the recognition going on has heard what there was before it, if it began with that: see `CatchingUp.latest`.
+    private var hearsAgainUntil = 0.0
+    /// What was known of the closest voice after the last piece of sound.
+    private var near: NearReport?
+    /// Somebody near has been heard since listening began, or perhaps. That stands, also if a television turns out to talk for longer than they did.
+    private var somebodyWasNear = false
+    /// When words came in last that don't count, as nobody can tell yet whose they are: see `countsWords`.
+    private var undecidedWordsAt: Double?
+    /// A television goes on and on. Whoever says something and is silent after that for so long, in seconds, is the user, however softly they were heard...
+    private static let silentLikeUser = 2.0
+    /// ...and most probably is after so long, when listening ends before that, or when they press the shortcut meanwhile.
+    private static let silentAtTheEnd = 1.5
+    private static let silentWhenPressed = 1.0
+    /// The microphone it listens with, by a name that only tells it from others.
+    private var microphone: String?
     /// What the recognition going on gets of it.
     private var sound: RecognitionSound?
     private var task: SFSpeechRecognitionTask?
@@ -176,6 +207,8 @@ final class SpeechController {
     private var lastPieceAt: Double?
     /// The first moments of sound from a microphone that has just been turned on are passed over, in seconds.
     private static let settling = 0.1
+    /// Whoever takes over may have begun to talk just before, in seconds: see `takeOver`.
+    private static let keptWhenTakenOver = 1.0
 
     /// Seconds on a clock that only goes forward.
     nonisolated static func clock() -> Double { ProcessInfo.processInfo.systemUptime }
@@ -185,7 +218,7 @@ final class SpeechController {
     var finishesAsSoonAsStarted: Bool { finishRequestedWhileStarting }
     /// The microphone picked up speech-like sound while listening went on, or the last time it did,
     /// apart from Wingsuit's own sounds. Together with no words, someone probably talked and was not understood.
-    var heardSpeechLikeSound: Bool { activity.lastSpeechAt != nil }
+    var heardSpeechLikeSound: Bool { activity.lastUserSpeechAt != nil }
 
     // MARK: Control
 
@@ -211,6 +244,11 @@ final class SpeechController {
         letGoAt = nil
         lastPieceAt = nil
         activity = VoiceActivity()
+        voiceHeard = nil
+        countsOnlySomebodyNear = false
+        voiceBefore = nil
+        somebodyWasNear = false
+        undecidedWordsAt = nil
         microphoneChanges = 0
         wasCutShort = false
         finishRequestedWhileStarting = false
@@ -224,7 +262,15 @@ final class SpeechController {
     /// for example while a sound of Wingsuit's own plays.
     func ignoreSound(for seconds: Double) {
         guard stage == .listening else { return }
-        activity.ignore(until: Self.clock() + seconds)
+        let now = Self.clock()
+        activity.ignore(until: now + seconds)
+        // What has been heard since the last piece of sound comes on top of that.
+        ignoreOwnSound(for: seconds + min(max(0, now - (lastPieceAt ?? now)), 0.3))
+    }
+    /// The same, but only for telling voices apart: for a sound that is over soon, and that somebody may talk through.
+    func ignoreOwnSound(for seconds: Double) {
+        guard stage == .listening else { return }
+        focus?.ignoreOwnSound(for: seconds)
     }
 
     /// The user ends listening, and what was heard is delivered. They may still be saying the last word: the microphone
@@ -260,7 +306,10 @@ final class SpeechController {
         silenceTimer?.cancel()
         // Between two microphones nobody is working on the last words.
         guard isHearing else { return deliver(isComplete: false) }
-        stopAudio()
+        stopMicrophone()
+        // It gets what was held back. Or it has heard somebody else, and another hears all of it before the last words are worked out.
+        if focus?.finish() == false { hearAnew() }
+        stopSending()
         onFinishing?()
         guard stage == .finishing else { return }
         // Recognition was asked for its last word on a command, and what came after that was only kept.
@@ -272,13 +321,21 @@ final class SpeechController {
         waitForCommand()
         // Recognition normally answers within a second. If it does not, the
         // last words may be missing.
-        let id = sessionID
+        waitForLastWords()
+    }
+
+    private func waitForLastWords() {
+        finishTimer?.cancel()
+        let id = sessionID, wait = longestWait + timeToHearAgain
         finishTimer = Task { [weak self] in
-            await snooze(self?.longestWait ?? 0)
+            await snooze(wait)
             guard let self, !Task.isCancelled, self.sessionID == id else { return }
             self.deliver(isComplete: false)
         }
     }
+
+    /// Another recognition is hearing it all once more, and needs this much longer for its last words, in seconds.
+    private var timeToHearAgain: Double { max(0, hearsAgainUntil - Self.clock()) }
 
     /// The user takes over the listening going on, as with a press of the shortcut while Wingsuit listens on after a
     /// reply: what was heard so far stays, the microphone stays on, and from now on listening ends by `timings`, as if
@@ -286,6 +343,10 @@ final class SpeechController {
     func takeOver(timings: ListeningTimings?) {
         guard stage == .starting || stage == .listening else { return }
         self.timings = timings
+        // Now somebody has asked for it. What was made out before without anybody near was a television's, say, and is let go, as long as that goes on.
+        let didNotCount = !countsWords && !spoken.text.isEmpty, hasHeardOthers = didNotCount && !isSilent(for: Self.silentWhenPressed)
+        countsOnlySomebodyNear = false
+        undecidedWordsAt = nil
         silenceTimer?.cancel()
         silenceTimer = nil
         // While starting, the rules count from when the microphone is on, as always.
@@ -295,12 +356,21 @@ final class SpeechController {
         // Words heard before are kept; the quiet after them counts from now, so that there is time to say more. Also
         // when they are a whole command: whoever takes over has something to add. Recognition that was asked for its
         // last word on that says it first.
-        if lastWordsAt != nil { lastWordsAt = now }
+        if lastWordsAt != nil || (didNotCount && !hasHeardOthers) { lastWordsAt = now }
         command = nil
-        hasMoreToSay = quickEnd.isAsking
+        // With “Focus on the closest voice” on, all of that may be heard once more for reasons of its own, and written a little differently.
+        hasMoreToSay = quickEnd.isAsking || (focus != nil && !hasHeardOthers && !spoken.text.isEmpty)
         wordsBeforeMore = spoken.wordCount
         quickEnd.goOn()
         letGoAt = nil
+        if hasHeardOthers {
+            spoken = SpokenText()
+            focus?.forgetRecent(keeping: Self.keptWhenTakenOver)
+            startRecognition()
+        } else if didNotCount {
+            onPartial?(spoken.text)    // nothing of it has been shown
+            guard stage == .listening else { return }
+        }
         checkWhetherDone()
     }
 
@@ -362,23 +432,31 @@ final class SpeechController {
     private func openMicrophone() -> String? {
         microphoneID += 1
         let id = microphoneID
+        // Sound is kept from the first moment on, until recognition is there to hear it.
+        let usual = closestVoice()
+        microphone = usual == nil ? nil : microphoneName()
+        // After a reply, the user is most probably where they were before it: across the room, perhaps.
+        let before = voiceBefore.flatMap { $0.microphone == microphone ? $0.loudness : nil }
+        let focus = usual.map { usual in FocusedMicrophone(cutting: .microphone, usualLoudness: [microphone.flatMap { usual[$0] }, before].compactMap { $0 }.min()) }
+        let relay = focus == nil ? SoundRelay<AVAudioPCMBuffer>(keeping: QuickEnd.soundKept) : nil
+        relay?.hold(keeping: 0)
+        let tap = Self.makeTap(relay: relay, focus: focus, voicing: VoicedSoundTap()) { [weak self] piece in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.heard(piece, id: id) }
+            }
+        }
         if SafeMode.isOn {
             isHearing = problemForTesting == nil
-            if isHearing { startRecognition() }
-            return problemForTesting
+            guard isHearing else { return problemForTesting }
+            if let soundSourceForTesting {
+                (self.relay, self.focus) = (relay, focus)
+                soundSourceForTesting(tap)
+            }
+            startRecognition()
+            return nil
         }
 
         guard recognizer != nil else { return "Speech recognition isn’t available right now." }
-        // Sound is kept from the first moment on, until recognition is there to hear it.
-        let relay = SoundRelay<AVAudioPCMBuffer>(keeping: QuickEnd.soundKept)
-        relay.hold(keeping: 0)
-        let tap = Self.makeTap(relay: relay, voicing: VoicedSoundTap()) { [weak self] decibels, voicedFor, stillVoicedFor, time in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    self?.heard(decibels: decibels, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time, id: id)
-                }
-            }
-        }
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
@@ -396,7 +474,7 @@ final class SpeechController {
         }
 
         self.engine = engine
-        self.relay = relay
+        (self.relay, self.focus) = (relay, focus)
         isHearing = true
         engineWatcher = Self.watch(engine) { [weak self] in
             // The engine must not be taken down from inside its own message.
@@ -409,17 +487,24 @@ final class SpeechController {
     }
 
     /// Starts a recognition, in place of the one before. It hears the sound kept so far, and then what the microphone hears.
-    /// `again`: before that, all the one before heard, too. Whether it does.
+    /// `again`: before that, all the one before heard, too. Whether it does. With `focus`, `beginning` says what it hears.
     @discardableResult
-    private func startRecognition(again: Bool = false) -> Bool {
+    private func startRecognition(again: Bool = false, from beginning: FocusedMicrophone.Beginning = .all) -> Bool {
         recognitionID += 1
         let id = recognitionID
         sound?.end()
         sound = nil
         task?.cancel()
         task = nil
+        stopCatchingUp()
+        hearsAgainUntil = 0
         // In the self-test the words come from the test; see `rehearse`.
-        guard !SafeMode.isOn, let recognizer, let relay else { return again && hearsAgainForTesting }
+        guard !SafeMode.isOn else {
+            guard soundSourceForTesting != nil else { return again && hearsAgainForTesting }
+            let heard = soundRecognizedForTesting
+            return send(to: { heard?(id, $0) }, again: again, from: beginning)
+        }
+        guard let recognizer, relay != nil || focus != nil else { return false }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
@@ -427,8 +512,7 @@ final class SpeechController {
         // Requiring on-device recognition fails outright on a Mac that has not
         // downloaded the dictation model for the language.
         let sound = RecognitionSound(for: request)
-        let hearsAgain = again && relay.sendAgain(to: sound.take)
-        if !hearsAgain { relay.send(to: sound.take) }
+        let hearsAgain = send(to: sound.take, again: again, from: beginning)
         self.sound = sound
         task = recognizer.recognitionTask(with: request, resultHandler: Self.makeResultHandler { [weak self] text, endsPhrase, isFinal, trouble in
             DispatchQueue.main.async {
@@ -440,20 +524,53 @@ final class SpeechController {
         return hearsAgain
     }
 
+    /// The microphone's sound goes to another recognition from now on. Whether that hears all again that the one before heard.
+    private func send(to destination: @escaping (AVAudioPCMBuffer) -> Void, again: Bool, from beginning: FocusedMicrophone.Beginning) -> Bool {
+        if let focus {
+            focus.send(to: destination, from: beginning)
+            return beginning == .all
+        }
+        guard let relay else { return false }
+        if again, relay.sendAgain(to: destination) { return true }
+        relay.send(to: destination)
+        return false
+    }
+
     /// Recognition gets no more sound, so that it says all it has made out. The microphone stays on, and what it hears is kept.
     private func askForLastWord() {
-        relay?.hold(keeping: QuickEnd.soundKept)
+        // If it has heard somebody else, too, it isn't asked: another hears all of it as it should be.
+        if focus?.finish() == false { hearAnew() }
+        quickEnd.takesLonger(by: timeToHearAgain)
+        stopSending(holding: true)
+    }
+
+    /// Recognition gets no more sound. `holding`: the microphone stays on, and what it hears from now on is for the next.
+    private func stopSending(holding: Bool = false) {
+        focus?.stopSending()
+        if holding { relay?.hold(keeping: QuickEnd.soundKept) } else { relay?.stopSending() }
         sound?.end()
         sound = nil
     }
 
     /// Whether another recognition could hear all of it again now. Only then is it asked before there is a whole command.
-    private var canHearAgain: Bool { spoken.canHearAgain && (SafeMode.isOn ? hearsAgainForTesting : relay?.canSendAgain == true) }
+    private var canHearAgain: Bool {
+        if let focus { return focus.canHearAgainQuickly }
+        return spoken.canHearAgain && (SafeMode.isOn ? hearsAgainForTesting : relay?.canSendAgain == true)
+    }
 
     /// The user goes on talking after all, or may: another recognition hears it all again, and what comes then, so that it is one
     /// sentence for it, too. If that is too much, it only hears the sound kept, and what was heard before stays in front of it.
     private func goOnListening() {
-        if startRecognition(again: spoken.canHearAgain) {
+        if let focus {
+            if focus.canHearAgain {
+                hearAnew()
+                wordsBeforeMore = spoken.wordCount
+            } else {
+                hasMoreToSay = false
+                startRecognition(from: .sinceStopped(before: QuickEnd.soundKept))
+                spoken.goOn()
+            }
+        } else if startRecognition(again: spoken.canHearAgain) {
             spoken.hearAgain()
             wordsBeforeMore = spoken.wordCount
         } else {
@@ -467,9 +584,73 @@ final class SpeechController {
         keptSoundIsUnheard = false
         command = nil    // until it is known what was said there
         goOnListening()
-        sound?.end()
-        sound = nil
+        _ = focus?.finish()    // what was held back, as nothing more comes
+        stopSending()
+        waitForLastWords()
     }
+
+    // MARK: Only the closest voice
+
+    /// Another recognition hears it all once more, as it is known by now whose words are whose (see `FocusedRelay`), and then goes on. What was made out
+    /// so far stands until it has caught up.
+    private func hearAnew() {
+        guard let focus else { return }
+        let seconds = focus.secondsToHearAgain
+        startRecognition()
+        let progress = CatchingUp(startedAt: Self.clock(), seconds: seconds)
+        (again, hearsAgainUntil) = ((spoken.heardAnew, progress), progress.latest)
+        focus.catchesUp(true)
+        watchCatchingUp()
+    }
+
+    private func stopCatchingUp() {
+        again = nil
+        focus?.catchesUp(false)
+        catchUpTimer?.cancel()
+        catchUpTimer = nil
+    }
+
+    /// Looks whether it has caught up once it has had the time.
+    private func watchCatchingUp() {
+        catchUpTimer?.cancel()
+        guard let again else { return }
+        let id = recognitionID, wait = again.progress.looksAgainAt - Self.clock()
+        catchUpTimer = Task { [weak self] in
+            await snooze(max(0, wait))
+            guard let self, !Task.isCancelled, self.recognitionID == id, let again = self.again else { return }
+            if again.progress.saysNothing(at: Self.clock()) {
+                guard self.spoken.text.isEmpty else { return self.hearEverything() }
+                self.focus?.catchesUp(false)    // nobody has said anything yet
+            }
+            self.wordsMayHaveChanged()
+        }
+    }
+
+    /// The voice it followed says nothing, or recognition of it broke down. Whatever it was, all is as the microphone hears it from now on, and
+    /// nothing said so far is lost.
+    private func hearEverything() {
+        guard let focus else { return }
+        Log.write("Nothing could be made out of the closest voice; listening to everything")
+        let isOver = !focus.isSending
+        focus.giveUp()
+        near = nil
+        hearAnew()
+        guard isOver else { return }
+        // Nothing more was to come, or it was asked for its last word.
+        _ = focus.finish()
+        stopSending(holding: true)
+        if stage == .finishing { waitForLastWords() } else { quickEnd.takesLonger(by: timeToHearAgain) }
+    }
+
+    /// Whether what was made out counts already: somebody near has been heard, or that isn't asked for. Otherwise it doesn't show, but is kept: once whoever
+    /// said it falls silent, it does count.
+    private var countsWords: Bool { !countsOnlySomebodyNear || focus == nil || focus?.hasGivenUp == true || somebodyWasNear }
+    /// The same when listening is about to end, and nobody can wait any longer to be certain.
+    private var wordsCountAtTheEnd: Bool { countsWords || (isSilent(for: Self.silentAtTheEnd) && !aTelevisionWasOn) }
+    /// In the request before, somebody else could be heard, and most probably still can.
+    private var aTelevisionWasOn: Bool { voiceBefore?.othersWereThere == true }
+    /// Somebody has said something, and nothing but steady noise has been heard for so long.
+    private func isSilent(for seconds: Double) -> Bool { near.map { $0.silentFor >= seconds } ?? false }
 
     /// Headphones with a microphone were connected, or one was unplugged. The
     /// engine has stopped by then, and nothing the user says is heard. Goes on
@@ -479,7 +660,10 @@ final class SpeechController {
         Log.write("The microphone changed while listening")
         microphoneID += 1
         recognitionID += 1    // what the old one still has to say no longer counts
+        noteVoice()
         stopAudio()
+        stopCatchingUp()
+        (focus, near) = (nil, nil)
         task?.cancel()
         task = nil
         spoken.startOver()
@@ -520,18 +704,30 @@ final class SpeechController {
         }
     }
 
+    /// What is known of a piece of the microphone's sound once it has been heard, at `time`.
+    struct HeardPiece: Sendable {
+        /// Its level, in dBFS; for how long steady voiced sound had gone on at the most in it, and for how long that still going on at its end
+        /// had, in seconds: see `VoicedSound`.
+        var decibels: Double, voicedFor: Double, stillVoicedFor: Double
+        /// What is known of the closest voice by then; nil with “Focus on the closest voice” off.
+        var near: NearReport?
+        /// Another recognition is to hear it all again: see `FocusedRelay`.
+        var needsAnother = false
+        var time: Double
+    }
+
     /// Every piece of the microphone's sound comes through here, for “Hey Wingsuit” as well: it goes on to recognition through
-    /// `relay`, and its level and whether it is voiced are told to `report`.
+    /// `relay`, or only the closest voice's through `focus`, and what it is like is told to `report`.
     nonisolated static func makeTap(
-        relay: SoundRelay<AVAudioPCMBuffer>, voicing: VoicedSoundTap,
-        report: @escaping @Sendable (_ decibels: Double, _ voicedFor: Double, _ stillVoicedFor: Double, _ time: Double) -> Void
+        relay: SoundRelay<AVAudioPCMBuffer>?, focus: FocusedMicrophone?, voicing: VoicedSoundTap, report: @escaping @Sendable (HeardPiece) -> Void
     ) -> AVAudioNodeTapBlock {
         { buffer, _ in
             // A copy of its own: the moments kept for the next recognition outlive the engine's buffer.
             guard let copy = WakeWordListener.copied(buffer) else { return }
-            relay.take(copy, seconds: Double(copy.frameLength) / max(copy.format.sampleRate, 1))
-            let voiced = voicing.voicing(copy)
-            report(decibels(of: copy), voiced.longest, voiced.still, clock())
+            relay?.take(copy, seconds: Double(copy.frameLength) / max(copy.format.sampleRate, 1))
+            let near = focus?.take(copy), voiced = voicing.voicing(copy)
+            report(HeardPiece(decibels: decibels(of: copy), voicedFor: voiced.longest, stillVoicedFor: voiced.still, near: near?.report,
+                              needsAnother: near?.needsAnother ?? false, time: clock()))
         }
     }
 
@@ -545,33 +741,50 @@ final class SpeechController {
 
     // MARK: While listening
 
-    /// The level of a piece of the microphone's sound, in dBFS; for how long steady voiced sound had gone on at the most
-    /// in it, and for how long that still going on at its end had, in seconds: see `VoicedSound`.
-    private func heard(decibels: Double, voicedFor: Double, stillVoicedFor: Double, at time: Double, id: Int) {
+    private func heard(_ piece: HeardPiece, id: Int) {
         guard microphoneID == id, stage == .listening else { return }
-        lastPieceAt = time
-        activity.hear(decibels, voicedFor: voicedFor, stillVoicedFor: stillVoicedFor, at: time)
-        onLevel?(Self.shownLevel(decibels))
-        // Whether the user talks counts at once when a command is about to go, or listening is about to end.
-        if quickEnd.isAsking || letGoAt != nil { checkWhetherDone() }
+        lastPieceAt = piece.time
+        let countedWords = countsWords
+        if focus?.hasGivenUp == false { near = piece.near }
+        if near?.mayBeNear == true || (!countedWords && !spoken.text.isEmpty && isSilent(for: Self.silentLikeUser)) { somebodyWasNear = true }
+        activity.hear(piece.decibels, voicedFor: piece.voicedFor, stillVoicedFor: piece.stillVoicedFor, near: near, at: piece.time)
+        onLevel?(Self.shownLevel(piece.decibels, near: near, activity))
+        if piece.needsAnother, focus?.needsAnother == true {
+            hearAnew()
+        } else if !countedWords, countsWords, !spoken.text.isEmpty {
+            wordsCame(at: undecidedWordsAt)    // somebody near is there, and what was made out so far may be theirs
+        }
+        // Whether the user talks counts at once when a command is about to go, or listening is about to end. And with others there, when they
+        // last did may turn out to be longer ago than it seemed.
+        if quickEnd.isAsking || letGoAt != nil || near?.othersAreThere == true { checkWhetherDone() }
     }
 
     private func recognitionUpdate(id: Int, text: String?, endsPhrase: Bool = false, isFinal: Bool, trouble: Trouble?) {
         guard id == recognitionID, stage == .listening || stage == .finishing else { return }
-        let before = spoken.text
-        if let text { spoken.update(text, endsPhrase: endsPhrase) }
-        if spoken.text != before {
-            lastWordsAt = Self.clock()
-            onPartial?(spoken.text)
-            if !quickEnd.isAsking, spoken.wordCount > wordsBeforeMore { hasMoreToSay = false }
-            command = hasMoreToSay ? nil : quietForCommand?()
-            if stage == .listening {
-                checkWhetherDone()    // a pause after speaking ends the request
-            } else {
-                waitForCommand()
+        let isOver = isFinal || trouble != nil
+        if isOver { hearsAgainUntil = 0 }
+        if var again {
+            // It hears it all once more, and what the one before had made out stands until it has caught up.
+            if let text, !text.trimmed.isEmpty {
+                again.spoken.update(text, endsPhrase: endsPhrase)
+                again.progress.reported()
+                self.again = again
             }
+            let brokeDown = trouble != nil && trouble != .nothingHeard
+            let isAsFar = again.progress.isDone(at: Self.clock(), before: spoken.text, text: again.spoken.text)
+            if isOver, !again.progress.hasReported || (brokeDown && !isAsFar) {
+                // It has nothing to say, or broke down before it got as far: what was made out before stands.
+                if !spoken.text.isEmpty, focus?.hasGivenUp == false { return hearEverything() }
+                stopCatchingUp()
+            } else if !wordsMayHaveChanged(isOver: isOver) {
+                watchCatchingUp()
+            }
+        } else if let text {
+            let before = spoken.text
+            spoken.update(text, endsPhrase: endsPhrase)
+            if spoken.text != before { wordsCame() }
         }
-        guard isFinal || trouble != nil, id == recognitionID, stage == .listening || stage == .finishing else { return }
+        guard isOver, id == recognitionID, stage == .listening || stage == .finishing else { return }
 
         // It has said its last word on a whole command, and the microphone is still on: the command goes, or listening goes on.
         if stage == .listening, quickEnd.awaitsAnswer {
@@ -601,10 +814,55 @@ final class SpeechController {
             // It ended by itself, which it does after about a minute. That is
             // fine if the user had stopped talking by then.
             isComplete = isComplete && timings.map {
-                !$0.mayStillBeTalking(now: Self.clock(), lastWordsAt: lastWordsAt ?? startedAt, lastFillerAt: activity.lastFillerAt)
+                !$0.mayStillBeTalking(now: Self.clock(), lastWordsAt: lastUsersWordsAt ?? startedAt, lastFillerAt: activity.lastFillerAt)
             } == true
         }
         deliver(isComplete: isComplete)
+    }
+
+    /// The recognition that hears it all once more takes the place of the one before if it has caught up, or has said its last word. Whether it has.
+    @discardableResult
+    private func wordsMayHaveChanged(isOver: Bool = false) -> Bool {
+        guard let again, again.progress.hasReported, isOver || again.progress.isDone(at: Self.clock(), before: spoken.text, text: again.spoken.text) else { return false }
+        let before = spoken.text
+        spoken = again.spoken
+        stopCatchingUp()
+        // Somebody else's words may be gone from the beginning. While the last are the same, the user has said no more yet.
+        if hasMoreToSay, SpokenText.words(before).suffix(2) == SpokenText.words(spoken.text).suffix(2) { wordsBeforeMore = spoken.wordCount }
+        if spoken.text != before {
+            wordsCame(at: activity.whenHeardAnew(before: lastWordsAt ?? undecidedWordsAt, now: Self.clock()))
+        } else {
+            checkWhetherDone()    // their voice no longer counts for words that aren't written
+        }
+        return true
+    }
+
+    /// What was made out so far has changed: just now, or at another time.
+    private func wordsCame(at time: Double? = nil) {
+        guard countsWords else {
+            undecidedWordsAt = time ?? Self.clock()
+            return
+        }
+        undecidedWordsAt = nil
+        lastWordsAt = time ?? Self.clock()
+        onPartial?(spoken.text)
+        if !quickEnd.isAsking, spoken.wordCount > wordsBeforeMore { hasMoreToSay = false }
+        command = hasMoreToSay ? nil : quietForCommand?()
+        if stage == .listening {
+            checkWhetherDone()    // a pause after speaking ends the request
+        } else {
+            waitForCommand()
+        }
+    }
+
+    /// When there were last new words, but no later than words of the user's can come in after they were last heard: any others were somebody else's.
+    private var lastUsersWordsAt: Double? { lastWordsAt.map(activity.whenSaid) }
+
+    /// The same for when listening ends. While another recognition hears it all once more, nothing is written of what the user says meanwhile: their voice
+    /// counts for it.
+    private var lastSaidAt: Double? {
+        guard let words = lastUsersWordsAt, again != nil, focus?.hasGivenUp == false, let voice = activity.lastVoiceAt else { return lastUsersWordsAt }
+        return max(words, voice)
     }
 
     /// Ends listening if it is time to, or looks again when it may be.
@@ -615,7 +873,7 @@ final class SpeechController {
         // The user has ended it, and only their voice is waited for.
         if let letGoAt {
             until = LettingGo.end(letGoAt: letGoAt, lastPieceAt: lastPieceAt, lastSoundAt: activity.lastUserSoundAt,
-                                  piece: relay?.pieceSeconds ?? LettingGo.usualPiece)
+                                  piece: focus?.pieceSeconds ?? relay?.pieceSeconds ?? LettingGo.usualPiece)
             if now >= until { return endListening() }
         }
         // A whole command goes sooner than other words. Once recognition was asked for its last word, that is seen through.
@@ -635,19 +893,26 @@ final class SpeechController {
             }
         }
         if letGoAt == nil, let timings = timings?.ending(afterQuiet: quietThatEnds) {
-            switch timings.verdict(startedAt: startedAt, now: now, lastWordsAt: lastWordsAt, lastFillerAt: activity.lastFillerAt,
+            // Words that may be the user's are given the time until that is known, as an “umm” is. Not where a television was on a moment ago.
+            let undecided = aTelevisionWasOn ? nil : undecidedWordsAt.map { $0 + Self.silentLikeUser + 0.6 - timings.speechLingers }
+            switch timings.verdict(startedAt: startedAt, now: now, lastWordsAt: lastSaidAt, lastFillerAt: [activity.lastFillerAt, undecided].compactMap { $0 }.max(),
                                    lastVoiceAt: activity.lastVoiceAt, voicedSince: activity.voicedSince) {
             case .listen(let latest): until = min(until, latest)
             case .done:
                 // An “umm” that goes on and on with no new words is most likely the room. It may be the user, though,
                 // with their words not made out yet: then nothing is sent by itself.
-                return endListening(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastWordsAt, lastFillerAt: activity.lastFillerAt))
+                return endListening(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastUsersWordsAt, lastFillerAt: activity.lastFillerAt))
             case .nothingSaid:
+                // Unless words came in that nobody could tell for the user's: most probably they are, and that was all.
+                if wordsCountAtTheEnd, !countsWords, !spoken.text.isEmpty {
+                    somebodyWasNear = true
+                    return wordsCame(at: undecidedWordsAt)
+                }
                 // Words that only come in after this are the start of something the user was still saying.
                 return endListening(cutShort: true)
             case .tooLong:
                 Log.write("Listened for as long as it may")
-                return endListening(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastWordsAt, lastFillerAt: activity.lastFillerAt))
+                return endListening(cutShort: timings.mayStillBeTalking(now: now, lastWordsAt: lastUsersWordsAt, lastFillerAt: activity.lastFillerAt))
             }
         }
         silenceTimer?.cancel()
@@ -663,9 +928,10 @@ final class SpeechController {
 
     /// What is known now of what was heard, for a whole command.
     private var facts: QuickEnd.Facts {
-        QuickEnd.Facts(command: command, lastWordsAt: lastWordsAt, lastVoiceAt: activity.lastVoiceAt, voiceEndedAt: activity.voiceEndedAt,
+        QuickEnd.Facts(command: command, lastWordsAt: lastUsersWordsAt, lastVoiceAt: activity.lastVoiceAt, voiceEndedAt: activity.voiceEndedAt,
                        lastSoundAt: activity.lastUserSoundAt, lastFillerAt: activity.lastFillerAt, voicedSince: activity.voicedSince,
-                       ignoredUntil: activity.ignoredUntil)
+                       ignoredUntil: activity.ignoredUntil, mayHaveMore: Self.clock() < hearsAgainUntil + CatchingUp.longestTail,
+                       isClosestVoice: near?.tellsClosest == true)
     }
 
     /// A whole command was heard, and nothing more came: it goes at once.
@@ -683,7 +949,7 @@ final class SpeechController {
         commandTimer?.cancel()
         commandTimer = nil
         guard stage == .finishing, !wasCutShort, !keptSoundIsUnheard, let command else { return }
-        let end = quickEnd.endWithoutAnswer(command, facts, stoppedAt: stoppedAt, now: Self.clock())
+        let end = quickEnd.endWithoutAnswer(command, facts, stoppedAt: stoppedAt, now: Self.clock()) + timeToHearAgain
         let id = sessionID
         commandTimer = Task { [weak self] in
             await snooze(max(0, end - Self.clock()))
@@ -704,8 +970,17 @@ final class SpeechController {
     /// `VoicedSound`). Sound that is not voiced, such as the room's, ends it.
     func rehearse(soundLevel decibels: Double, voicedFor: Double = 0) {
         guard SafeMode.isOn else { return }
-        heard(decibels: decibels, voicedFor: voicedFor, stillVoicedFor: voicedFor, at: Self.clock(), id: microphoneID)
+        heard(HeardPiece(decibels: decibels, voicedFor: voicedFor, stillVoicedFor: voicedFor, time: Self.clock()), id: microphoneID)
     }
+
+    /// Made-up sound, or a file's, takes the microphone's place: this gets what takes its pieces. In the self-test's safe mode, `soundRecognizedForTesting`
+    /// then gets what each recognition, by its number, would hear; from any thread.
+    var soundSourceForTesting: ((@escaping AVAudioNodeTapBlock) -> Void)?
+    var soundRecognizedForTesting: (@Sendable (_ recognition: Int, _ piece: AVAudioPCMBuffer) -> Void)?
+    /// Another recognition is hearing all of it once more, and hasn't caught up yet; for the self-test.
+    var isCatchingUpForTesting: Bool { again != nil }
+    /// What is known of the closest voice; for the self-test.
+    var nearForTesting: NearReport? { near }
 
     /// Recognition was asked for its last word, and the microphone's sound is only kept; for the self-test. The other: it has
     /// yet to answer.
@@ -744,6 +1019,11 @@ final class SpeechController {
     // MARK: Ending
 
     private func stopAudio() {
+        stopMicrophone()
+        stopSending()
+    }
+
+    private func stopMicrophone() {
         isHearing = false
         if let engineWatcher { NotificationCenter.default.removeObserver(engineWatcher) }
         engineWatcher = nil
@@ -752,15 +1032,23 @@ final class SpeechController {
             engine.stop()
         }
         engine = nil
-        relay?.stopSending()
-        sound?.end()
-        sound = nil
+    }
+
+    /// What is known of the closest voice, for the app to learn from, should the request work, and for what is said after the reply.
+    private func noteVoice() {
+        if let microphone, let heard = focus?.heardNow {
+            voiceHeard = VoiceHeard(microphone: microphone, loudness: heard.loudness, isUsual: heard.isUsual, othersWereThere: heard.othersWereThere)
+        }
     }
 
     private func deliver(isComplete: Bool) {
         guard stage == .listening || stage == .finishing else { return }
-        let text = spoken.text.trimmed
+        let text = wordsCountAtTheEnd ? spoken.text.trimmed : ""
         let isWhole = isComplete && !wasCutShort
+        noteVoice()
+        if let summary = focus?.summary, summary.leftOut > 0 {
+            Log.write(String(format: "Left out %.1f seconds of other voices, with %d recognitions", summary.leftOut, summary.recognitions))
+        }
         tearDown()
         Log.write(text.isEmpty ? "Heard nothing" : "Heard a request (\(text.count) characters\(isWhole ? "" : ", perhaps not all of it"))")
         onFinished?(text, isWhole)
@@ -785,7 +1073,11 @@ final class SpeechController {
         letGoAt = nil
         lastPieceAt = nil
         stopAudio()
-        relay = nil
+        stopCatchingUp()
+        (relay, focus, near, microphone) = (nil, nil, nil, nil)
+        countsOnlySomebodyNear = false
+        voiceBefore = nil
+        undecidedWordsAt = nil
         task?.cancel()
         task = nil
         recognizer = nil
@@ -809,6 +1101,13 @@ final class SpeechController {
         }
         let rms = (sum / Float(count)).squareRoot()
         return Double(20 * log10(max(rms, 0.000_01)))
+    }
+
+    /// The same with “Focus on the closest voice” on: what somebody else says, or the hum of a fan, moves nothing, and a soft voice does as soon as it stands
+    /// out from that.
+    nonisolated static func shownLevel(_ decibels: Double, near: NearReport?, _ activity: VoiceActivity) -> Float {
+        guard let near else { return shownLevel(decibels) }
+        return near.isSomebodyElse ? 0 : shownLevel(decibels) * Float(activity.standsOut(decibels))
     }
 
     /// Loudness on a 0–1 scale that looks natural in the interface.

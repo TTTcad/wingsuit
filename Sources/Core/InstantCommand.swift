@@ -25,6 +25,11 @@ enum InstantCommand: Equatable {
     case timer(InstantTimer)
     /// Something about Wingsuit itself.
     case wingsuit(InstantOwnAction)
+    /// “Undo that”: what was changed right here a moment ago goes back to how it was. What each step puts back, the next one first; empty
+    /// for one there is nothing left for.
+    case putBack([Set<InstantChangeKind>])
+    /// “Now close it”: what was opened right here a moment ago.
+    case closeOpened
 }
 
 enum InstantAppAction: String, Equatable { case open, quit, hide }
@@ -238,6 +243,7 @@ struct InstantRequest: Equatable {
 /// What kind of thing a command is, for the rules below and for the log, which never says more than this.
 enum InstantKind: String, Equatable {
     case app, website, search, folder, settings, sound, media, brightness, display, window, page, system, answer, timer, wingsuit
+    case puttingBack, closing
 }
 
 extension InstantCommand {
@@ -258,6 +264,8 @@ extension InstantCommand {
         case .answer: return .answer
         case .timer: return .timer
         case .wingsuit: return .wingsuit
+        case .putBack: return .puttingBack
+        case .closeOpened: return .closing
         }
     }
 
@@ -267,7 +275,7 @@ extension InstantCommand {
     /// Whether it changes what is in front, or needs the keyboard there: the chat lets go of the keyboard for it.
     var needsTheAppInFront: Bool {
         switch self {
-        case .window, .page, .frontApp: return true
+        case .window, .page, .frontApp, .closeOpened: return true
         case .system(let action): return action != .missionControl && action != .showDesktop && action != .apps
         default: return false
         }
@@ -282,11 +290,32 @@ extension InstantCommand {
         }
     }
 
+    /// What it changes that “undo that” puts back, as ⌘Z can't. Not music: a player doesn't tell where it was. Nor zooming and the like, which
+    /// only the app knows about.
+    var changes: InstantChangeKind? {
+        switch self {
+        case .sound: return .sound
+        case .brightness: return .brightness
+        case .display(.darkMode): return .darkMode
+        case .window(let action): return action == .close ? nil : .window
+        case .app(.hide, _), .frontApp(.hide), .frontApp(.hideOthers): return .hiding
+        default: return nil
+        }
+    }
+
+    /// Whether it opens something that “now close it” closes again.
+    var opensSomething: Bool {
+        switch self {
+        case .app(.open, _), .browser, .website, .search, .folder, .settingsPage: return true
+        default: return false
+        }
+    }
+
     /// Whether the history keeps it. Turning the sound up, scrolling, copying or closing a tab is done many times over, and
     /// nobody looks for it later; nor for what is about Wingsuit itself.
     var isWorthKeeping: Bool {
         switch self {
-        case .sound, .media, .brightness, .page, .window, .wingsuit: return false
+        case .sound, .media, .brightness, .page, .window, .wingsuit, .putBack, .closeOpened: return false
         default: return true
         }
     }
@@ -301,6 +330,8 @@ extension InstantCommand {
         case .display(.darkMode): return true
         case .window(let action): return action == .close
         case .page(let action): return [.closeTab, .cut, .paste, .undo, .redo, .save].contains(action)
+        case .putBack(let steps): return steps.contains { $0.contains(.darkMode) }
+        case .closeOpened: return true
         default: return false
         }
     }
@@ -395,6 +426,9 @@ enum InstantRules {
         var filesCanBeUndone = false
         /// Something was done right here a moment ago that ⌘Z doesn't take back.
         var undoKeyIsForSomethingElse = false
+        /// “Undo” by itself is about something that was done right here a moment ago, and no text; and with that put back, so is “redo”.
+        var undoIsThis = false
+        var wentBack = false
         /// Something is attached to the request.
         var hasAttachments = false
         /// Another part of Wingsuit keeps timers.
@@ -443,6 +477,10 @@ enum InstantRules {
         if request.isGuess, situation.isWorking || situation.isWaitingForUser || situation.claudeAsked || situation.claudeJustReplied { return false }
         // “Undo that”, with Dark Mode just turned on: ⌘Z would take back the last words the user typed. Claude knows what was done.
         if request.pointsBack, situation.undoKeyIsForSomethingElse, request.commands.contains(.page(.undo)) { return false }
+        // “Undo and mute”, right after “volume 40%”: ⌘Z would take back words here as well.
+        if situation.undoIsThis, request.commands.contains(.page(.undo)) { return false }
+        // “Redo that”, once “undo that” has turned the sound down again: ⇧⌘Z would bring back what the user took out of a text.
+        if situation.wentBack, request.commands.contains(.page(.redo)) { return false }
         // Nobody asks for the chat that is there already.
         if request.mayMeanAnotherChat, situation.chatIsOpen { return false }
         // “The next one” is what Claude is to click then, or the answer to what it asked. “Pause” is no answer.
@@ -481,7 +519,7 @@ enum InstantQuiet {
         case .media(let media): quiet = media == .play ? 0.9 : 0.5
         // The words of the chat are gone for good then, and “start a new conversation” may go on with “with Anna”.
         case .wingsuit(.newConversation): quiet = 1.5
-        case .window, .page, .system, .wingsuit, .frontApp: quiet = 0.55
+        case .window, .page, .system, .wingsuit, .frontApp, .putBack, .closeOpened: quiet = 0.55
         case .display, .settingsPage: quiet = 0.65
         case .app, .browser, .website, .folder: quiet = 0.75
         // “What time is it” may go on with “in Tokyo”, and a sum with another number.
@@ -492,7 +530,8 @@ enum InstantQuiet {
         case .search: quiet = 1.2
         }
         // A single word, such as “copy” or “print”, starts many a longer request.
-        if words <= 1 { quiet = max(quiet, 0.9) }
+        // “Ferme-le” is two.
+        if words <= 1, last != .closeOpened { quiet = max(quiet, 0.9) }
         // “Dark mode” and “full screen” may go on with “off”, which is the other way round.
         if words == 2, [.display(.darkMode(true)), .display(.darkMode(false)), .window(.fullScreen(true))].contains(last) { quiet = max(quiet, 0.9) }
         if request.mayGoOn { quiet = max(quiet, 1.1) }
@@ -517,7 +556,7 @@ enum InstantQuiet {
     /// said (see `QuickEnd`): after “volume up” or “close the tab”, but not after “open Safari” or “what time is it”.
     static func goesAtOnce(_ request: InstantRequest, words: Int) -> Bool {
         // Many a longer request starts with a word such as “copy”, but “mute” and “pause” are mostly all there is to say.
-        if words <= 1, !request.mayGoOn, let last = request.commands.last {
+        if words <= 1, !request.mayGoOn, let last = request.commands.last, last != .closeOpened {
             switch last {
             case .sound, .brightness: return true
             case .media(let media): return media != .play
@@ -534,6 +573,9 @@ enum InstantQuiet {
     static let voiceLingers = 0.8
     /// A voice with no new words holds a command back this much longer at most: it may be a television.
     static let longestWaitForVoice = ListeningTimings.longestWaitForWords
+    /// Not where the closest voice is told from others: it is the user's. Recognition writes nothing for up to 1.8 seconds now and then, in the middle of
+    /// what they say.
+    static let longestWaitForClosestVoice = 3.0
 
     /// An “umm” says that more is to come: it holds a command back this much longer at most, as it does listening itself.
     static let longestWaitForFiller = 4.0
@@ -541,14 +583,14 @@ enum InstantQuiet {
     /// When the command may go by the words that came in, on the same clock as the rest: as a rule it goes sooner, with
     /// recognition's last word (see `QuickEnd`). `lastWordsAt`: when the last new words came in.
     /// `lastVoiceAt`: when a voice was last heard, if it was, and `lastFillerAt`: when an “umm” was; `voicedSince`: since
-    /// when voiced sound has been going on, if it is.
+    /// when voiced sound has been going on, if it is. `isClosestVoice`: others can be heard, too, and that voice is the closest.
     static func end(quiet: Double, lastWordsAt: Double, lastVoiceAt: Double?, lastFillerAt: Double? = nil, voicedSince: Double?,
-                    now: Double) -> Double {
+                    isClosestVoice: Bool = false, now: Double) -> Double {
         let byWords = lastWordsAt + quiet
         var end = byWords
         if let lastVoiceAt, lastVoiceAt > lastWordsAt - voiceLingers { end = max(end, lastVoiceAt + voiceLingers) }
         if voicedSince != nil, now >= end { end = now + 0.1 }    // too short yet to tell whether it is a voice
-        end = min(end, byWords + longestWaitForVoice)
+        end = min(end, byWords + (isClosestVoice ? longestWaitForClosestVoice : longestWaitForVoice))
         if let lastFillerAt, lastFillerAt > lastWordsAt { end = max(end, min(lastFillerAt + quiet, byWords + longestWaitForFiller)) }
         return end
     }

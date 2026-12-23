@@ -62,6 +62,8 @@ struct QuickEnd: Equatable {
     private var wasAskedInOneBreath = false
     /// Listening goes on whatever the answer is.
     private var goesOn = false
+    /// The answer takes this much longer, as whoever was asked first hears it all once more.
+    private var extraWait = 0.0
 
     /// What a listener knows at a moment.
     struct Facts: Equatable {
@@ -80,6 +82,11 @@ struct QuickEnd: Equatable {
         var ignoredUntil: Double?
         /// “Hey Wingsuit” was just heard, and the start sound waits: what was said in the same breath may be all there is.
         var isInOneBreath = false
+        /// Another recognition has only just heard all of it once more, faster than it was said: what it has written so far may be the beginning of what it
+        /// has to say, however long ago it was said.
+        var mayHaveMore = false
+        /// Others can be heard, too, and the voice is the closest: no television's.
+        var isClosestVoice = false
 
         fileprivate func hasVoice(since time: Double) -> Bool { lastVoiceAt.map { $0 > time } == true }
     }
@@ -126,7 +133,7 @@ struct QuickEnd: Equatable {
                 return ask(facts, lastWordsAt, now)
             }
             let latest = command.end(facts, lastWordsAt: lastWordsAt, now: now)
-            guard now < latest else { return .go }
+            guard now < latest else { return facts.mayHaveMore ? ask(facts, lastWordsAt, now) : .go }
             guard times < Self.mostTimes, let asksAt = asksAt(facts, lastWordsAt, now) else { return .wait(until: latest) }
             guard now >= asksAt else { return .wait(until: min(asksAt, latest)) }
             return ask(facts, lastWordsAt, now)
@@ -134,12 +141,12 @@ struct QuickEnd: Equatable {
         case .asked(let askedAt):
             guard !goesOn, let command = facts.command, let lastWordsAt = facts.lastWordsAt, !facts.hasVoice(since: askedAt) else {
                 // The user goes on, or it was no command after all. What was made out before that comes first.
-                let latest = askedAt + Self.longestWaitToGoOn
+                let latest = askedAt + Self.longestWaitToGoOn + extraWait
                 guard now >= latest else { return .wait(until: latest) }
                 startOver()
                 return .goOn
             }
-            let end = max(askedAt + longestWait, command.end(facts, lastWordsAt: lastWordsAt, now: now))
+            let end = max(askedAt + longestWait + extraWait, command.end(facts, lastWordsAt: lastWordsAt, now: now))
             return now >= end ? .go : .wait(until: end)
 
         case .answered(let askedAt, let answeredAt, let isCertain):
@@ -174,6 +181,7 @@ struct QuickEnd: Equatable {
 
     private mutating func ask(_ facts: Facts, _ lastWordsAt: Double, _ now: Double) -> Step {
         state = .asked(at: now)
+        extraWait = 0
         wordsBeforeAt = lastWordsAt
         // Right after “Hey Wingsuit” it doesn't count: often nothing was said yet, and what comes then is only beginning.
         if facts.isInOneBreath, !wasAskedInOneBreath { wasAskedInOneBreath = true } else { times += 1 }
@@ -194,6 +202,9 @@ struct QuickEnd: Equatable {
         guard case .asked(let askedAt) = state else { return }
         state = .answered(askedAt: askedAt, at: now, isCertain: isCertain)
     }
+
+    /// Whoever was asked just now hears it all once more before it can answer, which takes so many seconds.
+    mutating func takesLonger(by seconds: Double) { extraWait = max(extraWait, seconds) }
 
     /// The user has something to add, and says so: whatever was heard so far doesn't go now.
     mutating func goOn() { goesOn = isAsking }
@@ -224,7 +235,7 @@ struct CommandQuiet: Equatable {
     /// When it goes by the words that came in, while recognition may still make out more.
     fileprivate func end(_ facts: QuickEnd.Facts, lastWordsAt: Double, now: Double) -> Double {
         InstantQuiet.end(quiet: seconds, lastWordsAt: lastWordsAt, lastVoiceAt: facts.voiceEndedAt, lastFillerAt: facts.lastFillerAt,
-                         voicedSince: facts.voicedSince, now: now)
+                         voicedSince: facts.voicedSince, isClosestVoice: facts.isClosestVoice, now: now)
     }
 }
 

@@ -14,6 +14,9 @@ import Foundation
 /// Steady voiced sound that is shorter may still be a voice: a word, or the start of one, as
 /// well as a grunt or a laugh.
 ///
+/// With “Focus on the closest voice” on, it is told what is known of that one, too (see `NearVoice`). As soon as others are known to
+/// be there, only the closest counts for when the user was last heard. Until then it makes no difference.
+///
 /// Times are in seconds, on any clock that only goes forward.
 struct VoiceActivity: Equatable {
     /// Speech-like sound is at least this much louder than the background, in decibels.
@@ -42,26 +45,84 @@ struct VoiceActivity: Equatable {
 
     /// How loud the background is, in dBFS. Nil until there has been sound to learn it from.
     private(set) var background: Double?
-    /// When speech-like sound was last heard. Nil until it has been.
+    /// When speech-like sound was last heard, whoever made it. Nil until it has been.
     private(set) var lastSpeechAt: Double?
+    /// The same, but only what may be the user's.
+    var lastUserSpeechAt: Double? { closest.map(\.kept) ?? (nobodyIsNear ? nil : lastSpeechAt) }
     /// When an “umm” was last heard: speech-like sound that had been steady and voiced for at least
     /// `shortestFiller` by then. While one goes on, this keeps up with it; once it ends, it is when it ended.
     /// Nil until one has been heard.
-    private(set) var lastFillerAt: Double?
+    var lastFillerAt: Double? { closest.map { one in fillers.last { $0 <= one.kept + Self.soundComesLate } } ?? any.lastFillerAt }
     /// When a voice was last heard: speech-like sound that had been steady and voiced for at least `shortestVoice`.
     /// Every “umm” is one. Nil until one has been heard.
-    private(set) var lastVoiceAt: Double?
+    var lastVoiceAt: Double? { closest?.heard ?? any.lastVoiceAt }
     /// When what was said with that voice ended: see `longestEnd`. While sound is passed over, that can be later than now. Nil until
     /// a voice has been heard.
-    private(set) var voiceEndedAt: Double?
+    var voiceEndedAt: Double? { closest.map { talksOn(from: $0.heard) } ?? any.voiceEndedAt }
     /// When speech-like sound was last heard that may be the user's, as it isn't much softer than the voice before: see
     /// `softestEnd`. Until there has been a voice, any may be. Nil until there has been some.
-    private(set) var lastUserSoundAt: Double?
+    var lastUserSoundAt: Double? { closest?.kept ?? any.lastUserSoundAt }
     /// How loud the voice was at its loudest lately, in dBFS.
     private var voiceLevel: Double?
     /// When the steady voiced sound going on at the end of the last piece of sound began, if that piece was
     /// speech-like; nil while there is none. It may be too short yet to tell whether it is a voice.
-    private(set) var voicedSince: Double?
+    var voicedSince: Double? { near?.report.isSomebodyElse == true ? nil : any.voicedSince }
+
+    /// The same, whoever's sound it is.
+    private struct Heard: Equatable { var lastFillerAt: Double?, lastVoiceAt: Double?, voiceEndedAt: Double?, lastUserSoundAt: Double?, voicedSince: Double? }
+    private var any = Heard()
+    /// When an “umm” could be heard lately, whoever's: which was the user's may only be known later.
+    private var fillers: [Double] = []
+    private static let fillersKept = 200
+    /// What was known of the closest voice after the last piece of sound, and when that was heard.
+    private struct Near: Equatable { var report: NearReport, at: Double }
+    private var near: Near?
+    /// Since when sound is passed over, if whoever talked then is taken to talk on.
+    private var talksOnSince: Double?
+    /// A piece of sound ends this long before it is heard at the most, in seconds, and what is known of the closest voice is that much more exact.
+    private static let soundComesLate = 0.15
+
+    /// When the closest voice, and any that can't be told from it, was last heard; nil as long as all goes by whoever can be heard.
+    private var closest: (heard: Double, kept: Double)? {
+        guard let near, near.report.othersAreThere, let heard = near.report.heardAgo else { return nil }
+        return (near.at - heard, near.at - min(heard, near.report.keptAgo ?? heard))
+    }
+    /// Only others have been heard, and nobody near.
+    private var nobodyIsNear: Bool { near != nil && !somebodyWasNear }
+    private var somebodyWasNear = false
+
+    /// Words of the user's come in this long after they were last heard at most, in seconds. Later ones were said by somebody else.
+    static let longestForUsersWords = 1.0
+    /// When words that came in at `time` count as heard, for the quiet that ends listening.
+    func whenSaid(_ time: Double) -> Double { closest.map { min(time, keptLately.reduce($0.kept) { max($0, $1.kept) } + Self.longestForUsersWords) } ?? time }
+    /// Words come in about this long after they were said, in seconds: as a rule 0.2 to 0.4.
+    static let wordsComeAfter = 0.3
+    /// Another recognition has just written what was said before in another way (see `CatchingUp`). When that counts as said: as before, if nobody has talked since the
+    /// last new words, `before`; otherwise as if it had come in as words do.
+    func whenHeardAnew(before: Double?, now: Double) -> Double {
+        guard let heard = [lastVoiceAt, lastUserSoundAt].compactMap({ $0 }).max() else { return now }
+        if let before, before >= heard { return min(before, now) }
+        return min(heard + Self.wordsComeAfter, now)
+    }
+
+    /// How far a level, in dBFS, stands out from the background, for showing that somebody is heard: 0 for a fan, which moves by a few decibels, 1 for a voice.
+    /// A soft voice in a room with a fan is close to that one.
+    func standsOut(_ level: Double) -> Double {
+        guard let background, level >= Self.quietest else { return 0 }
+        return min(max((level - background - 3) / 5, 0), 1)
+    }
+
+    /// What was known of late of when anybody was last heard whose words stay in. Often it is learnt bit by bit that others were talking: listening doesn't
+    /// end in the middle of that, with half of their words.
+    private var keptLately: [Kept] = []
+    private struct Kept: Equatable { var at: Double, kept: Double }
+    /// It has to be so for this long, in seconds.
+    static let settles = 0.4
+
+    private func talksOn(from heard: Double) -> Double {
+        guard let since = talksOnSince, heard > since - Self.pauseWithinWords - Self.soundComesLate else { return heard }
+        return max(heard, ignoredUntil)
+    }
     /// When the last sound that counted was heard.
     private var lastHeardAt: Double?
     /// Sound before this moment is passed over altogether: the microphone is settling,
@@ -75,14 +136,18 @@ struct VoiceActivity: Equatable {
     /// Takes the level of one piece of sound, in dBFS, heard at `time`, and, as `VoicedSound` tells, `voicedFor`: for
     /// how long, in seconds, steady voiced sound had gone on at the most in it (0 if it was not voiced); and
     /// `stillVoicedFor`: for how long the steady voiced sound still going on at its end had (0 if none was).
-    /// Without that, voiced sound is taken to go on. Returns whether it sounded like speech.
+    /// Without that, voiced sound is taken to go on. `near`: what is known of the closest voice by then, if anybody tells
+    /// it. Returns whether it sounded like speech.
     @discardableResult
-    mutating func hear(_ level: Double, voicedFor: Double = 0, stillVoicedFor: Double? = nil, at time: Double) -> Bool {
+    mutating func hear(_ level: Double, voicedFor: Double = 0, stillVoicedFor: Double? = nil, near: NearReport? = nil, at time: Double) -> Bool {
+        self.near = near.map { Near(report: $0, at: time) }
+        if near?.mayBeNear == true { somebodyWasNear = true }
+        keptLately = near == nil ? [] : keptLately.filter { time - $0.at < Self.settles } + [Kept(at: time, kept: closest?.kept ?? time)]
         guard time >= ignoredUntil else { return false }
         // The latest piece of sound tells whether voiced sound is going on; one that comes in late does not.
         let isLatest = time >= (lastHeardAt ?? -.infinity)
         guard !level.isNaN, level > Self.silence else {
-            if isLatest { voicedSince = nil }
+            if isLatest { any.voicedSince = nil }
             return false
         }
         let level = min(level, 0)    // nothing a microphone delivers is louder than full scale
@@ -105,19 +170,22 @@ struct VoiceActivity: Equatable {
         let goingOn = stillVoiced >= 0 ? min(stillVoiced, voiced) : 0
         if speechLike {
             let isVoice = voiced >= Self.shortestVoice
-            if isVoice { voiceLevel = lastVoiceAt.map { time - $0 < 1 } == true ? max(voiceLevel ?? level, level) : level }
+            if isVoice { voiceLevel = any.lastVoiceAt.map { time - $0 < 1 } == true ? max(voiceLevel ?? level, level) : level }
             let mayBeUser = level >= (voiceLevel ?? level) - Self.softestEnd
-            if mayBeUser { lastUserSoundAt = max(lastUserSoundAt ?? time, time) }
+            if mayBeUser { any.lastUserSoundAt = max(any.lastUserSoundAt ?? time, time) }
             if isVoice {
-                lastVoiceAt = max(lastVoiceAt ?? time, time)
-                voiceEndedAt = max(voiceEndedAt ?? time, time)
-            } else if mayBeUser, let lastVoiceAt, let ended = voiceEndedAt, time > ended,
+                any.lastVoiceAt = max(any.lastVoiceAt ?? time, time)
+                any.voiceEndedAt = max(any.voiceEndedAt ?? time, time)
+            } else if mayBeUser, let lastVoiceAt = any.lastVoiceAt, let ended = any.voiceEndedAt, time > ended,
                       time - ended <= Self.pauseWithinWords, time - max(lastVoiceAt, ignoredUntil) <= Self.longestEnd {
-                voiceEndedAt = time
+                any.voiceEndedAt = time
             }
         }
-        if speechLike, voiced >= Self.shortestFiller { lastFillerAt = max(lastFillerAt ?? time, time) }
-        if isLatest { voicedSince = speechLike && goingOn > 0 ? time - goingOn : nil }
+        if speechLike, voiced >= Self.shortestFiller {
+            any.lastFillerAt = max(any.lastFillerAt ?? time, time)
+            if near != nil { fillers = fillers.suffix(Self.fillersKept) + [time] }
+        }
+        if isLatest { any.voicedSince = speechLike && goingOn > 0 ? time - goingOn : nil }
         return speechLike
     }
 
@@ -125,19 +193,24 @@ struct VoiceActivity: Equatable {
     mutating func ignore(until time: Double) {
         guard time > ignoredUntil else { return }
         // Whoever is talking just now is taken to talk on meanwhile, as nobody can tell.
-        if let ended = voiceEndedAt, let lastHeardAt, lastHeardAt - ended <= Self.pauseWithinWords { voiceEndedAt = time }
+        if let ended = any.voiceEndedAt, let lastHeardAt, lastHeardAt - ended <= Self.pauseWithinWords { any.voiceEndedAt = time }
+        talksOnSince = lastHeardAt
         ignoredUntil = time
         // What goes on meanwhile does not count: voiced sound counts again from then on.
-        voicedSince = nil
+        any.voicedSince = nil
     }
 
     /// Another microphone has taken over: its background is learnt anew, and it hears voiced sound anew.
     /// When speech-like sound, a voice and an “umm” were last heard is kept.
     mutating func forgetBackground() {
+        any = Heard(lastFillerAt: lastFillerAt, lastVoiceAt: lastVoiceAt, voiceEndedAt: voiceEndedAt, lastUserSoundAt: lastUserSoundAt)
+        near = nil
+        keptLately = []
+        fillers = []
+        talksOnSince = nil
         background = nil
         voiceLevel = nil
         lastHeardAt = nil
-        voicedSince = nil
     }
 }
 

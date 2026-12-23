@@ -179,7 +179,7 @@ extension SelfTest {
     }
 
     /// On a busy Mac the test may be late. Where it has something to do before a command goes, the listeners wait longer.
-    private func waitLonger(_ state: AppState, _ waits: Bool = true) {
+    func waitLonger(_ state: AppState, _ waits: Bool = true) {
         let more = waits ? 30.0 : 0
         state.speech.longestWaitForCommand = QuickEnd.usualWait + more
         state.wakeListener.longestWaitForCommand = QuickEnd.usualWait + more

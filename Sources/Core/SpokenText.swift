@@ -18,6 +18,8 @@ struct SpokenText: Equatable {
     private var current = ""
     /// The last report was marked as the end of a phrase.
     private(set) var phraseEnded = false
+    /// The last phrase that did, by its words, once another has begun. `settled` ends with it.
+    private var lastPhrase: [String]?
     /// What is being said now may be the rest of the sentence before: see `goOn`.
     private var mayBeRestOfSentence = false
     /// That sentence is a single word, such as “stop” or “pause”.
@@ -26,6 +28,10 @@ struct SpokenText: Equatable {
     private var standIn: String?
     /// The recognition whose reports come has begun again from nothing since it took over.
     private var hasBegunAgain = false
+    /// What was said before any sound that can be heard again, as with another microphone; and whether what follows it may be the rest of
+    /// the sentence.
+    private var fromBefore = ""
+    private var goesOnFromBefore = false
     /// What goes between what was said before such a pause and after it.
     let pause: String
 
@@ -55,8 +61,14 @@ struct SpokenText: Equatable {
         let report = report.trimmingCharacters(in: .whitespaces)
         if !settled.isEmpty, Self.words(report).starts(with: Self.words(settled).prefix(3)) {
             settled = ""    // it holds everything again
+        } else if endsPhrase, !phraseEnded || current.isEmpty, let lastPhrase, Self.words(report) == lastPhrase, lastPhrase.first != Self.words(current).first {
+            // At the very end it may take back what it has only begun since, and say the phrase before that once more. That is there already.
+            current = ""
+            phraseEnded = true
+            return
         } else if phraseEnded ? !Self.isSame(report, as: current) : Self.isNewStart(report, after: current) {
             settled = withEnds
+            lastPhrase = phraseEnded ? Self.words(current) : nil
             mayBeRestOfSentence = false
             standIn = nil
             hasBegunAgain = true
@@ -77,6 +89,15 @@ struct SpokenText: Equatable {
         phraseEnded = false
     }
 
+    /// The text of another recognition that hears all the sound again, from before the pauses, too: all but what was said before any of it.
+    /// It takes the place of this one once it has caught up: see `CatchingUp`.
+    var heardAnew: SpokenText {
+        var text = SpokenText(marksPauses: pause == String(Self.pauseMark))
+        (text.settled, text.fromBefore) = (fromBefore, fromBefore)
+        (text.mayBeRestOfSentence, text.goesOnFromBefore, text.isAfterSingleWord) = (goesOnFromBefore, goesOnFromBefore, isAfterSingleWord)
+        return text
+    }
+
     /// It hears the sound again, and hasn't got as far yet.
     private var isBehind: Bool { standIn.map { Self.words(current).count < Self.words($0).count } ?? false }
 
@@ -84,11 +105,13 @@ struct SpokenText: Equatable {
     /// said from now on.
     mutating func startOver() {
         settled = withEnds
+        lastPhrase = nil
         current = ""
         standIn = nil
         hasBegunAgain = false
         phraseEnded = false
         mayBeRestOfSentence = false
+        (fromBefore, goesOnFromBefore) = (settled, false)
     }
 
     /// Another recognition takes over, as the user goes on after a short pause. The one before was told that this was all, and
@@ -97,6 +120,7 @@ struct SpokenText: Equatable {
     mutating func goOn(afterSingleWord: Bool? = nil) {
         startOver()
         mayBeRestOfSentence = true
+        goesOnFromBefore = true
         isAfterSingleWord = afterSingleWord ?? (Self.words(settled).count == 1)
     }
 
@@ -151,14 +175,14 @@ struct SpokenText: Equatable {
 
     /// For a Mac that doesn't mark the end of a phrase. Recognition often changes its mind about the last words, or
     /// about how a sentence began. A new start is much shorter and has nothing in common with it.
-    private static func isNewStart(_ report: String, after previous: String) -> Bool {
+    static func isNewStart(_ report: String, after previous: String) -> Bool {
         let old = words(previous)
         let new = words(report)
         guard let first = new.first, old.count >= 3, new.count * 2 <= old.count else { return false }
         return first != old.first
     }
 
-    private static func words(_ text: String) -> [String] {
+    static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "\u{2019}" }.map(String.init)
     }
 }

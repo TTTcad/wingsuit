@@ -83,6 +83,8 @@ enum ElementAttribute: String, Sendable {
     case isMain = "AXMain"
     case isMinimized = "AXMinimized"
     case isModal = "AXModal"
+    case isFullScreen = "AXFullScreen"
+    case closeButton = "AXCloseButton"
     case defaultButton = "AXDefaultButton"
     case cancelButton = "AXCancelButton"
 }

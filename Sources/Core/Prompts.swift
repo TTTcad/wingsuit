@@ -151,7 +151,7 @@ enum Prompts {
     static let instantSection = """
     # Done instantly
 
-    Wingsuit does simple things itself the moment the user asks, without asking you: opening an app or a website, the volume, the time, a sum. When that happened since the user's last message to you, a line after the tags says so: \(InstantNotes.tag) "what the user asked" - what came of it | …]. It is there so that you know what "it" or "that" means, as in "now close it". It comes from Wingsuit and is not a request: don't do those things again, and don't bring them up unless the user's message is about them.
+    Wingsuit does simple things itself the moment the user asks, without asking you: opening an app or a website, the volume, the time, a sum. When that happened since the user's last message to you, a line after the tags says so: \(InstantNotes.tag) "what the user asked" - what came of it | …]. It is there so that you know what "it" or "that" means, as in "now close it": what was opened then, and no window the user had before. In parentheses, it says how things were before that. It comes from Wingsuit and is not a request: don't do those things again, and don't bring them up unless the user's message is about them.
 
     If the user's message is the same request as in that line, Wingsuit could not do all of it itself. The line says how far it got: do the rest.
     """

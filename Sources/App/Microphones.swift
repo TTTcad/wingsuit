@@ -14,6 +14,18 @@ enum Microphones {
         return WakeMicrophone.choose(usual: usual, all: inputs().map(device), lidIsClosed: lidIsClosed())
     }
 
+    /// What the microphone in use is called for `UsualLoudness`: something that only tells it from others. Nil if there is none.
+    static func nameNow(_ choice: WakeMicrophone = .usual) -> String? {
+        let device: AudioDeviceID?
+        if case .instead(let other) = choice { device = other } else { device = defaultInput() }
+        guard let device else { return nil }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var identifier: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &identifier) == noErr, let identifier else { return nil }
+        return UsualLoudness.name(of: identifier.takeRetainedValue() as String)
+    }
+
     /// Makes `input` hear `device` rather than the microphone macOS uses. Before its engine is started.
     static func use(_ device: UInt32, for input: AVAudioInputNode) -> Bool {
         guard let unit = input.audioUnit else { return false }

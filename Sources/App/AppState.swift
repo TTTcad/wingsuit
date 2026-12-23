@@ -197,6 +197,12 @@ final class AppState: ObservableObject {
     @Published private(set) var pressOnceToTalk: Bool
     /// A soft sound when listening starts and when it stops.
     @Published private(set) var playsListeningSounds: Bool
+    /// Only the closest voice counts while Wingsuit listens; see AppState+ClosestVoice.swift. And how loud that usually is.
+    @Published private(set) var focusesOnClosestVoice: Bool
+    var usualLoudness: UsualLoudness { didSet { defaults.set(usualLoudness.saved, forKey: Keys.usualLoudness) } }
+    /// What was known of the user's voice in what they said last, for what they say after the reply; and until when the done sound can be heard.
+    var voiceHeardLast: VoiceHeard?
+    var doneSoundEndsAt = 0.0
     /// Wingsuit listens for “Hey Wingsuit”, and takes down what follows as a single press of the shortcut does.
     @Published private(set) var listensForWakeWord: Bool
     /// After a reply to something the user said, Wingsuit listens a few seconds more for what they say next.
@@ -366,6 +372,8 @@ final class AppState: ObservableObject {
         static let playsDoneSound = "playsDoneSound"
         static let pressOnceToTalk = "pressOnceToTalk"
         static let playsListeningSounds = "playsListeningSounds"
+        static let focusesOnClosestVoice = "focusesOnClosestVoice"
+        static let usualLoudness = "usualLoudness"
         static let listensForWakeWord = "listensForWakeWord"
         static let keepsListeningAfterReplies = "keepsListeningAfterReplies"
         static let askLevel = "askLevel"
@@ -585,6 +593,8 @@ final class AppState: ObservableObject {
         playsDoneSound = defaults.bool(forKey: Keys.playsDoneSound)
         pressOnceToTalk = defaults.object(forKey: Keys.pressOnceToTalk) as? Bool ?? true
         playsListeningSounds = defaults.object(forKey: Keys.playsListeningSounds) as? Bool ?? true
+        focusesOnClosestVoice = defaults.object(forKey: Keys.focusesOnClosestVoice) as? Bool ?? true
+        usualLoudness = UsualLoudness(saved: defaults.stringArray(forKey: Keys.usualLoudness) ?? [])
         listensForWakeWord = defaults.bool(forKey: Keys.listensForWakeWord)
         keepsListeningAfterReplies = defaults.object(forKey: Keys.keepsListeningAfterReplies) as? Bool ?? true
         let savedAskLevel = AskLevel(rawValue: defaults.string(forKey: Keys.askLevel) ?? "") ?? .standard
@@ -671,6 +681,7 @@ final class AppState: ObservableObject {
         capturer.offLimitsApps = { [weak self] in self?.offLimits.bundleIDs ?? [] }
         connectMemoryAndOffLimits()
         connectInstantCommands()
+        connectClosestVoice()
         connectFiles()
 
         router.requestApproval = { [weak self] action in
@@ -729,6 +740,7 @@ final class AppState: ObservableObject {
         speech.onStarted = { [weak self] in
             guard let self, self.voiceState == .starting else { return }
             self.voiceState = .listening
+            self.leaveOutDoneSound()
             self.listeningStarted()
         }
         speech.onPartial = { [weak self] text in
@@ -1032,6 +1044,7 @@ final class AppState: ObservableObject {
     func makeWayForSomethingNew() {
         cancelVoice()
         instant.cancel()
+        instant.lastDone.forget()    // “undo that” is about what comes now
         cancelFollowUp()
         stepIsWaiting = false
         waitingStep = nil
@@ -1585,6 +1598,7 @@ final class AppState: ObservableObject {
         statusLine = ""
         lastActivity = Date()
         turnEndedAt = SpeechController.clock()
+        instant.lastDone.forget()    // “undo that” is about what Claude did, or comes after it
 
         // The answer is in the bar, so bring it back if it was closed in the meantime.
         // After a request made with the bar closed, it comes only if something needs
@@ -1687,7 +1701,7 @@ final class AppState: ObservableObject {
         // Listening on may yet not get to play its sound: then what it held back plays after all.
         let withoutListeningOn = EndOfRequestSounds.at(outcome, doneSoundIsOn: playsDoneSound, listensOnWithSound: false)
         endSoundsHeldBack = isTalking || sounds == withoutListeningOn ? nil : withoutListeningOn
-        if sounds.doneSound { playAlertSound(.done) }
+        if sounds.doneSound { playDoneSound() }
         requestEnded(outcome, reply: turnTexts.last ?? "", isNextStep: isNextStep || followsOn, showsStep: showsStep, sounds: sounds,
                      holdsNoticeBack: endSoundsHeldBack != nil)
         // After a reply to something the user said, Wingsuit listens a few seconds more, so they can just keep talking.
@@ -2166,7 +2180,11 @@ final class AppState: ObservableObject {
         case .followUp: timings = pressOnceTimings.forFollowUp
         }
         // After “Hey Wingsuit”, the listener goes on with what it hears; see `wakePhraseHeard`.
-        if source != .wakeWord { speech.start(language: voiceLanguage, timings: timings) }
+        if source != .wakeWord {
+            speech.start(language: voiceLanguage, timings: timings)
+            speech.countsOnlySomebodyNear = source == .followUp    // nobody asked for that: a television doesn't count
+            speech.voiceBefore = source == .followUp ? voiceHeardLast : nil
+        }
         if inBackground { prewarmIfUseful() }
     }
 
@@ -2237,7 +2255,7 @@ final class AppState: ObservableObject {
         if listeningOnSounded {
             notifier.postHeldBack(doneSoundPlays: false, quiet: true)
         } else {
-            if held.doneSound { playAlertSound(.done) }
+            if held.doneSound { playDoneSound() }
             notifier.postHeldBack(doneSoundPlays: held.doneSound, quiet: held.quietNotification)
         }
     }
@@ -2343,6 +2361,8 @@ final class AppState: ObservableObject {
             }
             return
         }
+        voiceHeardLast = voiceInput.voiceHeard
+        if isComplete { learnLoudness() }
         if phase == .working {
             return finishedTalkingWhileWorking(text, isComplete: isComplete, alone: sendsOnlyWhatWasSaid,
                                                typedBefore: draftBeforeVoice, question: question)
@@ -2733,6 +2753,12 @@ final class AppState: ObservableObject {
         defaults.set(on, forKey: Keys.playsListeningSounds)
     }
 
+    /// See `setFocusesOnClosestVoice`.
+    func keepFocusOnClosestVoice(_ on: Bool) {
+        focusesOnClosestVoice = on
+        defaults.set(on, forKey: Keys.focusesOnClosestVoice)
+    }
+
     /// Turning it on asks macOS about the microphone and Speech Recognition if it never has. Should they
     /// be turned off, the switch goes back off, and Settings says what to do.
     func setListensForWakeWord(_ on: Bool) {
@@ -2885,6 +2911,7 @@ final class AppState: ObservableObject {
         dismissHighlights()
         items.removeAll()
         instant.notes.clear()
+        instant.lastDone.forget()
         claudeAskedAt = nil
         files.forgetChanges()
         replyWaiting = false

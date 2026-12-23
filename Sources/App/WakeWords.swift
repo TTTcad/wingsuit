@@ -21,6 +21,8 @@ protocol VoiceInput: AnyObject {
     var heardSpeechLikeSound: Bool { get }
     /// Asked to finish before the microphone was even on.
     var finishesAsSoonAsStarted: Bool { get }
+    /// What was known of the closest voice, if Wingsuit followed that and somebody near was heard.
+    var voiceHeard: VoiceHeard? { get }
 }
 
 extension VoiceInput {

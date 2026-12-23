@@ -29,6 +29,9 @@ final class InstantRunner {
         var isForClaude = false
         /// It was stopped before everything was done.
         var wasStopped = false
+        /// What “undo that” can put back, and “now close it” close: how things were before.
+        var changes: [InstantChange] = []
+        var opened: [InstantOpened] = []
 
         var hasFailed: Bool { !failures.isEmpty }
 
@@ -58,6 +61,13 @@ final class InstantRunner {
     let pill = InstantPillController()
     /// What was done lately, for Claude's next request.
     var notes = InstantNotes()
+    /// What was done last, for as long as “undo that” and “now close it” are about it.
+    var lastDone = InstantLastDone()
+    /// The last window Wingsuit has closed with “now close it”, by number. Its app may keep it, and show it again as it is opened, which is
+    /// as good as a new one. Not once the user has done anything by hand since, who may have opened it again themselves, nor for longer than
+    /// that is sure to be known (`InstantHands.followUser`), in seconds.
+    private var closedWindow: (number: UInt32, at: Date)?
+    private static let closedWindowCounts = 120.0
 
     // Supplied by the app; see `AppState.connectInstantCommands`.
     var offLimitsApps: () -> [String] = { [] }
@@ -154,7 +164,11 @@ final class InstantRunner {
                 if [.spotlight, .emoji, .screenshot, .screenshotArea].contains(action), !hands.canControl { return false }
             case .timer(let timer):
                 guard let timers = timers(), timer != .cancel || timers.knowsWhich() else { return false }
-            case .app, .sound, .brightness, .display, .answer, .wingsuit: break
+            // As far as can be told without asking the app whether what was opened is still what the user sees.
+            case .closeOpened:
+                guard let opened = lastDone.opened, hands.canControl, front?.bundleID.lowercased() == opened.app.bundleID.lowercased(),
+                      opened.mayBePlain(hasWorked: hands.usersWork.hasWorked(since: opened.at)) else { return false }
+            case .app, .sound, .brightness, .display, .answer, .wingsuit, .putBack: break
             }
         }
         return true
@@ -192,6 +206,8 @@ final class InstantRunner {
         var report = Report(language: request.language)
         /// The app that must be in front for what comes next: the one just opened.
         var expected: InstantApp?
+        // From now on, what the user does by hand themselves tells what “that” is about.
+        if request.commands.contains(where: { $0.changes != nil || $0.opensSomething || [.puttingBack, .closing].contains($0.kind) }) { hands.followUser() }
         for (index, command) in request.commands.enumerated() {
             guard active.contains(id) else {
                 report.wasStopped = true
@@ -200,9 +216,11 @@ final class InstantRunner {
             // Meant for an app that didn't open, it would reach another one.
             if report.hasFailed, command.needsTheAppInFront { continue }
             let needsItNext = request.commands.dropFirst(index + 1).first?.needsTheAppInFront ?? false
-            let outcome = await carryOut(command, request.language, id: id, expected: &expected, needsItNext: needsItNext)
+            let opening = whatOpens(with: command, expected)
+            let outcome = await carryOut(command, request.language, id: id, expected: &expected, needsItNext: needsItNext, changes: &report.changes)
             switch outcome {
             case .done(let detail):
+                if let opening { report.opened.append(opening) }
                 if let line = InstantWording.line(for: command, detail, request.language) { report.lines.append(line) }
                 if let line = InstantWording.historyLine(for: command, detail) {
                     report.actions.append(HistoryAction(text: line.text, symbol: line.symbol, state: .done))
@@ -255,8 +273,18 @@ final class InstantRunner {
         }
     }
 
+    /// What `command` is about to open, with the windows its app has before that; nil if it opens nothing that could be closed again.
+    private func whatOpens(with command: InstantCommand, _ expected: InstantApp?) -> InstantOpened? {
+        guard command.opensSomething, let bundleID = appToCome(for: command, expected) else { return nil }
+        var app = InstantApp(bundleID: bundleID, name: bundleID == InstantApp.finderID ? "Finder" : bundleID == InstantApp.systemSettingsID ? "System Settings" : bundleID)
+        if case .app(_, let named) = command { app = named } else if let known = ([hands.usualBrowser, expected].compactMap { $0 } + catalog.apps.apps)
+            .first(where: { $0.bundleID.lowercased() == bundleID.lowercased() }), ![InstantApp.finderID, InstantApp.systemSettingsID].contains(bundleID) { app = known }
+        let closed = closedWindow.flatMap { Date().timeIntervalSince($0.at) < Self.closedWindowCounts && !hands.usersWork.hasWorked(since: $0.at) ? $0.number : nil }
+        return InstantOpened(command, in: app, before: hands.windows(of: bundleID).without(Set([closed].compactMap { $0 })), at: Date())
+    }
+
     private func carryOut(_ command: InstantCommand, _ language: InstantLanguage, id: Int, expected: inout InstantApp?,
-                          needsItNext: Bool) async -> Outcome {
+                          needsItNext: Bool, changes: inout [InstantChange]) async -> Outcome {
         if command.needsTheAppInFront || command.bringsSomethingForward || command.kind == .app { frontChanges(appToCome(for: command, expected)) }
         switch command {
         case .app(.open, let app):
@@ -266,15 +294,26 @@ final class InstantRunner {
         case .app(.quit, let app): return await quit(app.bundleID, app.name, named: false)
         case .app(.hide, let app):
             if isOffLimits(app.bundleID) { return .failed(.offLimits(app.name)) }
-            if hands.hide(app.bundleID) { return .done(.none) }
+            let (wasShowing, wasInFront) = (hands.appsShowing.contains(app.bundleID), hands.appInFront?.bundleID == app.bundleID)
+            if hands.hide(app.bundleID) {
+                changes.note(.hiding(apps: wasShowing ? [app.bundleID] : [], name: app.name, wasInFront: wasInFront))
+                return .done(.none)
+            }
             return .failed(hands.isOpen(app.bundleID) ? .other : .notOpen(app.name))
         case .frontApp(let action):
             guard let front = front(expected) else { return .forClaude }
             if isOffLimits(front.bundleID) { return .failed(.offLimits(front.name)) }
             switch action {
             case .quit: return await quit(front.bundleID, front.name, named: true)
-            case .hide: return hands.hide(front.bundleID) ? .done(.app(front.name)) : .failed(.other)
-            case .hideOthers: return hands.hideOthers(than: front) ? .done(.none) : .failed(.other)
+            case .hide:
+                guard hands.hide(front.bundleID) else { return .failed(.other) }
+                changes.note(.hiding(apps: [front.bundleID], name: front.name, wasInFront: true))
+                return .done(.app(front.name))
+            case .hideOthers:
+                let others = hands.appsShowing.subtracting([front.bundleID])
+                guard hands.hideOthers(than: front) else { return .failed(.other) }
+                changes.note(.hiding(apps: others.sorted(), name: nil, wasInFront: false))
+                return .done(.none)
             }
 
         case .browser:
@@ -309,19 +348,26 @@ final class InstantRunner {
             if needsItNext { await waitUntilInFront(settings, id: id, seconds: 5) }
             return .done(.none)
 
-        case .sound(let level): return await sound(level)
+        case .sound(let level): return await sound(level, &changes)
         case .media(let media): return await play(media)
         case .brightness(let level):
             // At nothing at all, the display is black, and nobody finds the way back.
             guard let now = hands.brightness(),
                   let wanted = level.target(from: now).map({ max($0, 1.0 / 16) }) else { return .failed(.brightnessIsFixed) }
-            return hands.setBrightness(wanted) ? .done(.level(wanted)) : .failed(.brightnessIsFixed)
-        case .display(let display): return await show(display)
+            guard hands.setBrightness(wanted) else { return .failed(.brightnessIsFixed) }
+            changes.note(.brightness(from: now, to: [wanted, hands.brightness() ?? wanted]))
+            return .done(.level(wanted))
+        case .display(let display):
+            let wasDark = hands.isDark, outcome = await show(display)
+            if case .done(.darkMode(let isOn)) = outcome { changes.note(.darkMode(from: wasDark, to: isOn)) }
+            return outcome
 
         case .window(let action):
             guard let front = front(expected) else { return expected.map { .failed(.noWindow($0.name)) } ?? .forClaude }
             if isOffLimits(front.bundleID) { return .failed(.offLimits(front.name)) }
-            switch await hands.window(action, of: front) {
+            let (outcome, change) = await hands.window(action, of: front)
+            if let change { changes.note(.window(change)) }
+            switch outcome {
             case .done: return .done(.none)
             case .noWindow: return .failed(.noWindow(front.name))
             case .stays: return .failed(.windowStays(front.name))
@@ -344,8 +390,135 @@ final class InstantRunner {
         case .wingsuit(let action):
             carryOutOwn(action)
             return .done(.none)
+        case .putBack(let steps): return await putBack(steps.count, id: id)
+        case .closeOpened: return await closeOpened(id: id)
         }
     }
+
+    // MARK: “Undo that”
+
+    /// Puts back what the last requests changed, one after the other, as far as it is still the way they left it.
+    private func putBack(_ steps: Int, id: Int) async -> Outcome {
+        var results: [InstantBack] = [], isAll = false
+        for _ in 0..<steps where !isAll {
+            guard active.contains(id) else { return results.isEmpty ? .stopped : .done(.back(results)) }
+            guard let step = lastDone.takeStep() else {
+                isAll = true
+                continue
+            }
+            for change in step.reversed() where change.changedSomething {
+                if case .window(let window) = change, isOffLimits(window.bundleID) { return .failed(.offLimits(window.app)) }
+                let result = await putBack(change)
+                // “Undo undo”: only how loud it is in the end.
+                if let last = results.lastIndex(where: { $0.kind == change.kind }), change.kind != .hiding { results.remove(at: last) }
+                results.append(result)
+            }
+        }
+        if let first = results.first, !results.contains(where: \.isBack) { return .failed(.notPutBack(first)) }
+        return results.isEmpty ? .failed(.nothingToPutBack) : .done(.back(results))
+    }
+
+    private func putBack(_ change: InstantChange) async -> InstantBack {
+        switch change {
+        case .sound(let before, let after):
+            guard let now = await hands.volume() else { return .failed(.sound) }
+            // Also once the sound goes to headphones instead: what was right for the speakers may be far too loud there.
+            guard after.contains(where: now.isAbout) else { return now.isMuted ? .staysMuted : .leftAlone(.sound, level: now.output == before.output ? now.level : nil) }
+            return await hands.putBack(before) ? .sound(before) : .failed(.sound)
+        case .brightness(let before, let after):
+            guard let now = hands.brightness() else { return .failed(.brightness) }
+            guard after.contains(where: { abs($0 - now) < InstantChange.brightnessDrift }) else { return .leftAlone(.brightness, level: now) }
+            return hands.setBrightness(before) ? .brightness(before) : .failed(.brightness)
+        case .darkMode(let before, let after):
+            guard hands.isDark == after else { return .leftAlone(.darkMode, level: nil) }
+            return await hands.setDark(before) == .done ? .darkMode(before) : .failed(.darkMode)
+        case .window(let change):
+            switch await hands.putBack(change) {
+            case .back: return .window(change.before)
+            case .changedSince: return .leftAlone(.window, level: nil)
+            case .gone, .failed: return .failed(.window)
+            }
+        case .hiding(let apps, let name, let wasInFront):
+            let hidden = apps.filter { !hands.appsShowing.contains($0) && !isOffLimits($0) }
+            guard !hidden.isEmpty else { return .leftAlone(.hiding, level: nil) }
+            if wasInFront { frontChanges(hidden.first) }
+            return await hands.showAgain(hidden, inFront: wasInFront) ? .hiding(name) : .failed(.hiding)
+        }
+    }
+
+    // MARK: “Now close it”
+
+    /// How long what was opened gets to be there, in seconds. It is as a rule, by the time anybody wants it closed.
+    private static let openedComesWithin = 1.2
+
+    /// Closes the window or the tab that what was opened last came in, if it is plain that this is what the user sees now. Otherwise
+    /// it is for Claude, who hears what was opened (`InstantNotes`).
+    private func closeOpened(id: Int) async -> Outcome {
+        guard let opened = lastDone.opened else { return .forClaude }
+        if isOffLimits(opened.app.bundleID) { return .failed(.offLimits(opened.app.name)) }
+        let numbers = Set(opened.before.list?.map(\.number) ?? []), began = Self.clock()
+        /// The window, and how it is closed, as things are at this moment.
+        func look() async -> (front: InstantFrontApp, window: AppWindowInUse?, meaning: InstantOpened.Meaning)? {
+            guard let front = front(opened.app) else { return nil }
+            let window = await hands.windowInUse(of: front, besides: numbers, countsTabs: opened.countsTabs)
+            let hasWorked = hands.usersWork.hasWorked(since: opened.at)
+            return (front, window, opened.meaning(of: window, hasWorked: hasWorked, seconds: Date().timeIntervalSince(opened.at)))
+        }
+        while true {
+            guard active.contains(id) else { return .stopped }
+            guard let (front, window, meaning) = await look() else { return .forClaude }
+            switch meaning {
+            case .plain(let way):
+                guard active.contains(id), let window else { return .stopped }
+                if way == .tab { return await closeTab(opened, in: window.number, id: id) { await look().map { ($0.window, $0.meaning) } ?? (nil, .unclear) } }
+                let closing = await hands.close(window, of: front)
+                if closing == .closed { closedWindow = (window.number, Date()) }
+                return outcome(of: closing, opened)
+            case .notYet where Self.clock() < began + Self.openedComesWithin: await snooze(0.05)
+            case .notYet, .unclear: return .forClaude
+            }
+        }
+    }
+
+    private func closeTab(_ opened: InstantOpened, in number: UInt32, id: Int, look: () async -> (window: AppWindowInUse?, meaning: InstantOpened.Meaning)) async -> Outcome {
+        guard let keys = InstantKeys.forPage(.closeTab, in: opened.app.bundleID) else { return .forClaude }
+        return await pressing(goesOnInTheApp: false, id: id) {
+            // Getting the keyboard there took a moment, in which the user may have gone somewhere else.
+            let now = await look()
+            guard let window = now.window, window.number == number, now.meaning == .plain(.tab), let front = front(opened.app) else { return .forClaude }
+            guard active.contains(id) else { return .stopped }
+            // Before the keys go, the browser is asked something once more, and may take its time. As they go, it must all still be so, by what
+            // is known without asking.
+            let closing = await hands.closeTab(of: window, of: front, with: keys) {
+                active.contains(id) && hands.isStillInUse(window, of: front) && !hands.usersWork.hasWorked(since: opened.at)
+            }
+            guard let closing else { return active.contains(id) ? .forClaude : .stopped }
+            return outcome(of: closing, opened)
+        }
+    }
+
+    private func outcome(of closing: InstantClosing, _ opened: InstantOpened) -> Outcome {
+        switch closing {
+        case .closed: return .done(.closed(opened))
+        case .asks: return .failed(.asksBeforeClosing(opened.app.name))
+        case .stays: return .failed(.windowStays(opened.app.name))
+        case .takesLong: return .failed(.takesLongToClose(opened.app.name))
+        }
+    }
+
+    /// Finds out which window comes with what was opened last, so that “close it” still means that one once the user has clicked in it. In the
+    /// background, after the command is done: nothing waits for it.
+    func followOpened() {
+        let at = lastDone.at
+        Task { [weak self] in
+            for _ in 0..<Self.looksForWindow {
+                guard let self, self.lastDone.at == at, let opened = self.lastDone.opened, opened.looksForWindow, !self.hands.usersWork.hasWorked(since: opened.at) else { return }
+                self.lastDone.look(at: self.hands.windows(of: opened.app.bundleID))
+                await snooze(0.3)
+            }
+        }
+    }
+    private static let looksForWindow = 20
 
     // MARK: Apps and pages
 
@@ -396,22 +569,32 @@ final class InstantRunner {
 
     // MARK: Sound and picture
 
-    private func sound(_ level: InstantLevel) async -> Outcome {
+    private func sound(_ level: InstantLevel, _ changes: inout [InstantChange]) async -> Outcome {
         guard let now = await hands.volume() else { return .failed(.volumeIsFixed) }
+        // What it is set to, and what the output makes of that. Some take a moment to say so.
+        func changed(to wanted: Double, isMuted: Bool) async -> InstantChange {
+            let wanted = InstantVolume(level: wanted, isMuted: isMuted, output: now.output)
+            return .sound(from: now, to: [wanted, await hands.volume() ?? wanted])
+        }
         switch level {
         case .mute:
-            if await hands.setMuted(true) { return .done(.none) }
-            return await hands.setVolume(0) ? .done(.none) : .failed(.volumeIsFixed)
+            let isMuted = await hands.setMuted(true)
+            if !isMuted, !(await hands.setVolume(0)) { return .failed(.volumeIsFixed) }
+            changes.note(await changed(to: isMuted ? now.level : 0, isMuted: isMuted))
+            return .done(.none)
         case .unmute:
             // Turned all the way down, nothing would be heard even so.
             let audible = now.level < 0.01 ? 0.25 : now.level
             let isOn = await hands.setMuted(false)
             if audible != now.level || !isOn, !(await hands.setVolume(audible)) { return .failed(.volumeIsFixed) }
+            changes.note(await changed(to: audible, isMuted: false))
             return .done(.level(audible))
         case .up, .down, .to:
             guard let wanted = level.target(from: now.level), await hands.setVolume(wanted) else { return .failed(.volumeIsFixed) }
             // Turning it down is no reason to be heard again.
-            if now.isMuted, case .down = level { _ = await hands.setMuted(true) }
+            var staysMuted = false
+            if now.isMuted, case .down = level { staysMuted = await hands.setMuted(true) }
+            changes.note(await changed(to: wanted, isMuted: staysMuted || (now.isMuted && wanted == 0)))
             return .done(.level(wanted))
         }
     }

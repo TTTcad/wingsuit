@@ -27,12 +27,15 @@ enum InstantWindows {
     }
 
     @MainActor
-    static func carryOut(_ action: InstantWindowAction, processID: pid_t) async -> InstantWindowOutcome {
+    static func carryOut(_ action: InstantWindowAction, processID: pid_t) async -> (InstantWindowOutcome, Change?) {
         let screens = screens()
         return await withCheckedContinuation { continuation in
             queue.async { continuation.resume(returning: carryOut(action, processID, screens)) }
         }
     }
+
+    /// The window something was done to, how it was before and how it is now: nil where nothing can be put back.
+    typealias Change = (window: AppElement, before: WindowState, after: WindowState)
 
     static func hasWindow(processID: pid_t) async -> Bool {
         await withCheckedContinuation { continuation in
@@ -141,10 +144,19 @@ enum InstantWindows {
         return AXUIElementPerformAction(value as! AXUIElement, kAXPressAction as CFString) == .success    // checked just before
     }
 
-    private static func carryOut(_ action: InstantWindowAction, _ processID: pid_t, _ screens: [Screen]) -> InstantWindowOutcome {
+    private static func carryOut(_ action: InstantWindowAction, _ processID: pid_t, _ screens: [Screen]) -> (InstantWindowOutcome, Change?) {
         let app = application(processID)
-        guard let window = window(of: app) else { return .noWindow }
+        guard let window = window(of: app) else { return (.noWindow, nil) }
         AXUIElementSetMessagingTimeout(window, patience)
+        let ui = AppInterface.live(processID), element = AppElement(window), before = WindowState(of: element, ui)
+        let outcome = carryOut(action, window, of: app, screens)
+        guard outcome == .done, action != .close, let before, var after = WindowState(of: element, ui) else { return (outcome, nil) }
+        // On its way into the Dock, it may not say so yet.
+        if action == .minimize { after.isMinimized = true }
+        return (outcome, (element, before, after))
+    }
+
+    private static func carryOut(_ action: InstantWindowAction, _ window: AXUIElement, of app: AXUIElement, _ screens: [Screen]) -> InstantWindowOutcome {
         switch action {
         case .minimize:
             // From full screen, a window can't go to the Dock.

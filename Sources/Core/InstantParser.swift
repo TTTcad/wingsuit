@@ -11,6 +11,8 @@ struct InstantContext {
     var locale: (InstantLanguage) -> Locale = { Locale(identifier: $0 == .french ? "fr_FR" : "en_US") }
     /// The words were said rather than typed, and recognition may have written a short command wrong: see `InstantMisheard`.
     var isSpoken = false
+    /// What was done right here just before, if that is what “undo that” and “close it” are about now: see `InstantAfterwards`.
+    var justDone: InstantJustDone?
 
     func numbers(_ language: InstantLanguage) -> InstantNumberFormat {
         InstantNumberFormat(locale: locale(language), language: language)
@@ -26,11 +28,13 @@ enum InstantParser {
         guard text.count <= InstantText.longestText else { return nil }
         let words = InstantText.words(of: text)
         guard !words.isEmpty, words.count <= InstantText.mostWords else { return nil }
+        let reading = InstantReading(text: text, words: words, context: context)
+        // Before anything else, as “annule ça” would stop Claude.
+        if let justDone = context.justDone, let request = reading.request(about: justDone) { return request }
         // “Stop”, “cancel that”, “never mind”, as after “Hey Wingsuit”: whether there is something to stop is for `InstantRules`.
         if WakePhrase.isOnlyStop(text) {
             return InstantRequest(commands: [.wingsuit(.stop)], language: context.language)
         }
-        let reading = InstantReading(text: text, words: words, context: context)
         if let request = reading.request() { return request }
         guard context.isSpoken, context.language == .english, let meant = InstantMisheard.command(for: text, words.map(\.key)) else { return nil }
         // What it is written as could go on: “cause I said so”.
@@ -47,6 +51,7 @@ enum InstantParser {
                      "search for the budget file", "1,125 x 8", "how long since Friday", "Google Maps", "show the pictures", "open Notes and search"] {
             _ = parse(text, knowing: context)
         }
+        _ = InstantAfterwards.wish(["undo"])
     }
 }
 
@@ -321,6 +326,59 @@ private final class InstantReading {
 
     private func engine(of site: String) -> InstantEngine? {
         InstantEngine.named(InstantText.words(of: site).map(\.key).joined(separator: " "), region: context.region, language: context.language)
+    }
+
+    // MARK: “Undo that”, “now close it”
+
+    /// What the words ask for if they are, as a whole, about what was just done right here.
+    func request(about justDone: InstantJustDone) -> InstantRequest? {
+        var wishes: [(wish: InstantAfterwards.Wish, language: InstantLanguage)] = [], isWhole = true
+        // “No. Undo that, please.”
+        for piece in pieces(of: withoutSecondThoughts(words.indices)) {
+            var range = withoutSecondThoughts(piece), times = 1
+            // “Undo undo”
+            if range.count > 1, Set(keys(range)).count == 1 { (range, times) = (range.lowerBound..<(range.lowerBound + 1), range.count) }
+            guard let last = range.last else { continue }
+            // “Ferme-le” is all there is to say. “Ferme le…” may well go on; it is that, too, once nothing more has come for a while.
+            let isJoined = last > range.lowerBound && hasDash(between: words[last - 1], words[last])
+            if Self.neverLast.contains(words[last].key), !isJoined {
+                guard ["le", "la"].contains(words[last].key) else { return nil }
+                isWhole = false
+            }
+            let written = keys(range)
+            guard let found = InstantAfterwards.wish(written) ?? InstantAfterwards.wish(written.map { Self.frenchVerbs[$0] ?? $0 }) else { return nil }
+            wishes += Array(repeating: found, count: times)
+        }
+        guard let first = wishes.first, wishes.count <= InstantRequest.mostCommands, words.last.map({ Self.goesOn.contains($0.key) }) == false else { return nil }
+
+        if first.wish == .close {
+            guard justDone.opened, wishes.count == 1 else { return nil }
+            return InstantRequest(commands: [.closeOpened], language: first.language, leavesOutWhat: !isWhole)
+        }
+        guard !justDone.steps.isEmpty || justDone.isAllBack else { return nil }
+        for (index, one) in wishes.enumerated() {
+            guard case .putBack(let saysThat, let kind) = one.wish, saysThat || justDone.undoIsThis else { return nil }
+            // “Put the volume back”, after Dark Mode was turned on, is about something else.
+            if let kind, !justDone.steps.indices.contains(index) || !justDone.steps[index].contains(kind) { return nil }
+        }
+        let steps = wishes.indices.map { justDone.steps.indices.contains($0) ? justDone.steps[$0] : [] }
+        // “Put it back…” may go on with “to 50”.
+        let mayGoOn = ["back", "revert"].contains(words[withoutSecondThoughts(words.indices)].last?.key ?? "")
+        return InstantRequest(commands: [.putBack(steps)], language: first.language, mayGoOn: mayGoOn, leavesOutWhat: !isWhole)
+    }
+
+    private func hasDash(between one: InstantWord, _ next: InstantWord) -> Bool {
+        // “Cest” is two words in the same place.
+        one.range.upperBound < next.range.lowerBound && ["-", "‑", "–"].contains(text[one.range.upperBound..<next.range.lowerBound])
+    }
+
+    /// Without polite words at either end, nor “no” and “oops” before it.
+    private func withoutSecondThoughts(_ range: Range<Int>) -> Range<Int> {
+        var range = stripped(range, end: .loose)
+        while let phrase = InstantAfterwards.secondThoughts.first(where: { $0.count <= range.count && isPhrase($0, at: range.lowerBound) }) {
+            range = stripped((range.lowerBound + phrase.count)..<range.upperBound, end: .loose)
+        }
+        return range
     }
 
     // MARK: Polite words

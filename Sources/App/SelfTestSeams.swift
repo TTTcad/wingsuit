@@ -122,6 +122,7 @@ extension SelfTest {
         await testInstantComesFirst(world)
         await testInstantGivenUp(world)
         await testWhatIsAddedKnowsMore(world)
+        await testUndoAndCloseBesideClaude(world)
         await testGivingWayAtTheLastMoment(world)
         await testOpeningTheChatToLook(world)
         await testHalfMadeCharacters(world)
@@ -587,6 +588,114 @@ extension SelfTest {
         state.instant.voiceOverIsOn = { false }
     }
 
+    /// “Undo that” and “now close it” are for Wingsuit only while it is plain that they aren't about Claude.
+    private func testUndoAndCloseBesideClaude(_ world: SeamsWorld) async {
+        let (state, harness, hands) = (world.state, world.harness, world.hands)
+        func afresh() async {
+            await tidy(world)
+            state.startNewConversation()
+            (hands.sound, hands.usersWork, hands.openApps, hands.windowsOf) = (InstantVolume(level: 0.5), UsersWork(), ["com.example.editor", InstantApp.finderID], [:])
+            hands.front = InstantFrontApp(bundleID: "com.example.editor", name: "Editor", processID: 1)
+            world.forget()
+        }
+        /// Says something that is done here, and waits until it is.
+        func isSaid(_ words: String) async {
+            _ = await say(words, world)
+            _ = await waitUntil(3) { !state.instant.isRunning }
+        }
+        /// Whether `words` were done here, rather than going to Claude.
+        func isDoneHere(_ words: String) async -> Bool {
+            let received = harness.received.count
+            hands.forget()
+            _ = await say(words, world)
+            _ = await waitUntil(8) { state.phase == .idle && !state.instant.isRunning }
+            return harness.received.count == received && !hands.done.isEmpty
+        }
+
+        // Claude has just replied, and then the volume was changed: “that” is the volume.
+        await afresh()
+        _ = await begin(world, "Say hello", [["say": "Hello!"]])
+        _ = await ended(world)
+        await isSaid("volume 20")
+        check("“undo that” is about what was done here since Claude's reply", await isDoneHere("undo that") && hands.done == ["volume 50"], otherwise: "\(hands.done)")
+        // The other way round.
+        await isSaid("volume 20")
+        _ = await begin(world, "Say hello", [["say": "Hello!"]])
+        _ = await ended(world)
+        check("and about Claude's request once there was one since", !(await isDoneHere("undo that")) && hands.done.isEmpty && hands.sound?.level == 0.2, otherwise: "\(hands.done)")
+        await afresh()
+        await isSaid("open Notes")
+        _ = await begin(world, "Say hello", [["say": "Hello!"]])
+        _ = await ended(world)
+        check("so is “close it”", !(await isDoneHere("now close it")) && hands.done.isEmpty, otherwise: "\(hands.done)")
+        // Claude has asked something: “undo that” may be the answer.
+        await afresh()
+        _ = await begin(world, "Sort them", [["say": "Shall I leave it, or undo that?"]])
+        _ = await ended(world)
+        await isSaid("volume 20")
+        check("while Claude waits for an answer, “undo that” goes to it", !(await isDoneHere("undo that")) && hands.done.isEmpty && hands.sound?.level == 0.2, otherwise: "\(hands.done)")
+
+        // While Claude works, both are for Claude, who hears how things were.
+        await afresh()
+        _ = await begin(world, "Long job", [["then": [[["say": "Right."]]]], ["tool": "screenshot"], ["sleep": 3], ["tool": "screenshot"], ["say": "Finished"]])
+        await isSaid("volume 20")
+        hands.forget()
+        _ = await say("undo that", world)
+        _ = await ended(world)
+        check("while Claude works, “undo that” goes to it, with how loud it was", world.additions == ["undo that"] && hands.done.isEmpty && harness.received.last?.contains("\"volume 20\" - Volume 20%. (The volume was 50% before.)") == true,
+              otherwise: "\(world.additions), \(hands.done), \(String((harness.received.last ?? "").prefix(300)))")
+        // Nor afterwards: Claude may have changed it, too.
+        await afresh()
+        _ = await begin(world, "Long job", [["sleep": 2], ["say": "Finished"]])
+        await isSaid("volume 20")
+        _ = await ended(world)
+        check("nor is it put back once Claude is done, which may have changed it since", !(await isDoneHere("undo that")) && hands.done.isEmpty, otherwise: "\(hands.done)")
+        // What was done before that doesn't come back with the next change, either.
+        await afresh()
+        _ = await begin(world, "Long job", [["sleep": 2], ["say": "Finished"]])
+        await isSaid("volume 20")
+        _ = await ended(world)
+        await isSaid("volume 40")
+        let isLast = await isDoneHere("undo that") && hands.done == ["volume 20"]
+        let goesOnBack = await isDoneHere("undo that")
+        check("only what was done since Claude's work goes back", isLast && !goesOnBack && hands.sound?.level == 0.2, otherwise: "\(isLast), \(hands.done), \(hands.sound?.level ?? -1)")
+        // What goes on to Claude goes with how things were.
+        await afresh()
+        hands.opensApps = false
+        state.hidePanel()
+        _ = state.sendWithChatClosed("volume 20 and open Notes", mode: .act)
+        _ = await waitUntil(8) { !state.instant.isRunning && state.phase == .idle }
+        hands.opensApps = true
+        check("Claude hears how loud it was, too, with a request that it goes on with", harness.received.last?.contains("(The volume was 50% before.)") == true, otherwise: String((harness.received.last ?? "").prefix(300)))
+        // “Annule ça” still stops Claude.
+        await afresh()
+        await isSaid("volume 20")
+        _ = await begin(world, "Long job", [["sleep": 9], ["say": "NOT STOPPED"]])
+        hands.forget()
+        _ = await say("annule ça", world)
+        check("while Claude works, “annule ça” stops it", await waitUntil(4) { state.phase == .idle } && hands.done.isEmpty && harness.lastAssistantText != "NOT STOPPED", otherwise: "\(hands.done), \(harness.summary())")
+
+        // A timer about to go on with something is what “annule ça” calls off, before anything else.
+        await afresh()
+        await isSaid("volume 20")
+        setTimer(world, 5 * 60, "Tea")
+        check("a timer that runs is no matter to “undo that”", await isDoneHere("undo that") && hands.done == ["volume 50"] && state.waiting.waits.count == 1, otherwise: "\(hands.done), \(state.waiting.waits.count)")
+        await isSaid("set a timer for 5 minutes")
+        check("but one that was set since is “that”", !(await isDoneHere("undo that")) && hands.done.isEmpty, otherwise: "\(hands.done)")
+
+        // Teaching a task, a new conversation, and hiding the chat come in between as well.
+        await afresh()
+        await isSaid("volume 20")
+        state.startNewConversation()
+        check("a new conversation leaves nothing to undo", state.instant.lastDone.at == nil)
+        await isSaid("open Notes")
+        state.showPanel(focus: false)
+        _ = state.send("hide the chat", mode: .act)
+        check("after “hide the chat”, “close it” isn't Notes", !(await isDoneHere("close it")) && !hands.done.contains { $0.hasPrefix("close") }, otherwise: "\(hands.done)")
+        await afresh()
+        state.startNewConversation()
+    }
+
     private func testWhatIsAddedKnowsMore(_ world: SeamsWorld) async {
         let (state, harness) = (world.state, world.harness)
         let steps: JSONValue = [["then": [[["say": "Right."]]]], ["tool": "screenshot"], ["sleep": 3], ["tool": "screenshot"], ["say": "Finished"]]
@@ -603,10 +712,11 @@ extension SelfTest {
         await tidy(world)
         state.instant.notes.clear()
         world.hands.playing = nil
+        world.hands.sound = InstantVolume(level: 0.5)
         _ = await begin(world, "Long job", steps)
         _ = await say("volume 30 and pause the music", world)
         _ = await ended(world)
-        let told = "\(InstantNotes.tag) \"volume 30 and pause the music\" - Volume 30%.]"
+        let told = "\(InstantNotes.tag) \"volume 30 and pause the music\" - Volume 30%. (The volume was 50% before.)]"
         check("Claude hears how much of something added is done already", world.hands.done == ["volume 30"] && harness.lastAssistantText == "Right."
               && harness.received.last == Prompts.addition([told, "volume 30 and pause the music"], background: false), otherwise: "\(world.hands.done); \(harness.received.last ?? "")")
         world.hands.playing = []

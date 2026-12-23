@@ -54,6 +54,9 @@ extension SelfTest {
         await testInstantByVoice(harness, hands)
         await testInstantAboutWingsuit(harness, hands)
         await testInstantTimers(harness, hands)
+        await testUndoThat(harness, hands)
+        await testNowCloseIt(harness, hands)
+        await testClosingRealWindows()
 
         Log.flush()
         let log = (try? String(contentsOf: AppPaths.logFile, encoding: .utf8)) ?? ""

@@ -122,7 +122,6 @@ final class OverlayController {
     private var glowSerial = 0
     /// Whether Claude has the screen, also where the user has turned the glow off.
     private var hasControl = false
-    private var displayOptionsObserver: NSObjectProtocol?
     private var watchers: Set<AnyCancellable> = []
 
     init() {
@@ -130,15 +129,15 @@ final class OverlayController {
         // The cursor takes on the accent colour the moment it is chosen, as the rest does.
         model.$accent.sink { [weak self] accent in self?.cursor.accent = accent }.store(in: &watchers)
         model.$reducesMotion.sink { [weak self] reduces in self?.cursor.reducesMotion = reduces }.store(in: &watchers)
-        // Reduce Motion can be switched on and off at any time.
-        displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                if self?.model.reducesMotion != reduces { self?.model.reducesMotion = reduces }
-            }
-        }
+        // Reduce Motion can be switched on and off at any time. Each helper has one of these, and it goes with the helper.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                    if self?.model.reducesMotion != reduces { self?.model.reducesMotion = reduces }
+                }
+            }.store(in: &watchers)
     }
 
     /// The view the glow is drawn in, once the overlay has been shown. For the self-test.

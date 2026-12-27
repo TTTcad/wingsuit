@@ -26,7 +26,7 @@
 
 ## What you can say
 
-**Do it for me.** Claude clicks, types and opens things until it’s done. Simple things happen the moment you ask.
+**Do it for me.** Claude clicks, types and opens things until it’s done. Simple things happen the moment you ask. For big ones, Claude can [get helpers](docs/guide.md#while-claude-works), each in its own app, all at the same time.
 
 > “Find a banana bread recipe and open the best one.”<br>
 > “Open Safari.” “Volume 40%.” “Set a timer for 10 minutes.”<br>
@@ -138,7 +138,7 @@
 
 ## Good to know
 
-<a name="privacy"></a>**What goes to Claude.** Your requests, what you attach, what Claude remembers about you, and pictures of your screen: while Claude helps you, and while Wingsuit watches for something you asked about. Also what’s in a window Claude uses in the background and the titles of its app’s others, the files it reads in folders you choose and the names of the others there, and the steps of a task you teach it, with small pictures, once you click Done. All of it goes to Anthropic under your own Claude account, as in any conversation with Claude. So do the words Claude searches the web for, unless you turn web searches off. When you talk, macOS turns your words into text, and Apple may do that on its servers. Wingsuit itself only goes online for its updates, which come from GitHub. [More about privacy](docs/guide.md#privacy)
+<a name="privacy"></a>**What goes to Claude.** Your requests, what you attach, what Claude remembers about you, and pictures of your screen: while Claude helps you, and while Wingsuit watches for something you asked about. Also what’s in a window Claude uses in the background and the titles of its app’s others, the files it reads in folders you choose and the names of the others there, and the steps of a task you teach it, with small pictures, once you click Done. With helpers, each gets its part of your request, what’s in the window it works in and the titles of its app’s others. All of it goes to Anthropic under your own Claude account, as in any conversation with Claude. So do the words Claude searches the web for, unless you turn web searches off. When you talk, macOS turns your words into text, and Apple may do that on its servers. Wingsuit itself only goes online for its updates, which come from GitHub. [More about privacy](docs/guide.md#privacy)
 
 **When it listens.** After you press the shortcut or the microphone button, until you’ve been quiet for a few seconds. Something simple, such as “volume up”, doesn’t wait that long: it’s done about half a second after you say it. Nor does a request that plainly sounds finished, in English or French: it goes after about a second and a half, unless you turn that off. After an answer to something you said, it listens for 3 more seconds, so you can just go on. A small dot at the top of the screen shows it. Wingsuit follows whoever is closest and loudest, and leaves out a television and people further away. With “Hey Wingsuit” on, the microphone stays on, but nothing goes to Claude until you say those words. [More about talking](docs/guide.md#talking-to-wingsuit)
 

@@ -58,7 +58,7 @@ final class SelfTest {
         // Before anything else touches them.
         AppPaths.testRoot = root
         SafeMode.isOn = !options.contains("--with-permissions")
-        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes", "talk", "instant", "quickend", "closest", "seams", "together14", "teach"]) }
+        if let onlyGroups { SafeMode.leavesKeyboardAlone = SafeMode.isOn && onlyGroups.isDisjoint(with: ["panel", "voice", "listening", "wake", "voicefix", "chatfixes", "talk", "instant", "quickend", "closest", "seams", "together14", "helper-looks", "helpers", "teach"]) }
     }
 
     var usesPermissions: Bool { !SafeMode.isOn }
@@ -82,6 +82,7 @@ final class SelfTest {
         await runGroup("fullscreen") { await self.testFullScreen() }
         await runGroup("background") { await self.testBackground() }
         await runGroup("page") { await self.testPage() }
+        await runGroup("helper-router") { await self.testHelperRouter() }
         await runGroup("bridge") { await self.testBridge() }
         await runGroup("claude") { await self.testClaudeReadiness() }
         await runGroup("usage") { await self.testPlanUsage() }
@@ -101,6 +102,8 @@ final class SelfTest {
         await runGroup("closest") { await self.testClosestVoice() }
         await runGroup("seams") { await self.testSeams() }
         await runGroup("together14") { await self.testTogether14() }
+        await runGroup("helper-looks") { await self.testHelperLooks() }
+        await runGroup("helpers") { await self.testHelpers() }
         await runGroup("chat") { await self.testChat() }
         await runGroup("attachments") { await self.testAttachments() }
         await runGroup("chatfixes") { await self.testChatFixes() }

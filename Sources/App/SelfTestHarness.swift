@@ -44,6 +44,9 @@ final class TestHarness {
         state.sendsFirstLook = false
         // Nor that the shortcut does nothing right after listening has ended by itself: the "quickend" group tries that.
         state.pressesDoNothingFor = 0
+        // Nor that Claude has tools for helpers: the "helpers" group tries that. What a helper does there is in the task it is given: the
+        // stand-in follows the first script in a message, and that of a helper is in the script of the one that starts it.
+        state.setUsesHelpers(false)
         panel = PanelController(defaults: defaults)
         state.panel = panel
         panel.setContent(PanelRootView(app: state, setup: state.setup, menus: MenuActions()))
@@ -173,6 +176,11 @@ final class TestHarness {
         put(loses ? "" : nil, into: "lose-additions")
     }
 
+    /// From now on, what Wingsuit tells it of its helpers in a message of its own stays in its queue: no turn begins with it.
+    func setHoldsReports(_ holds: Bool) {
+        put(holds ? "" : nil, into: "hold-reports")
+    }
+
     /// From now on, it says what it knows the way an older Claude Code does: not which messages a turn answered, nor how
     /// many wait; and Stop does not withdraw those that wait.
     func setSaysLittle(_ littles: Bool) {
@@ -200,8 +208,13 @@ final class TestHarness {
     var launches: [JSONValue] { records("launches.jsonl") }
     /// The process ids of the relays it started as its tool server.
     var relays: [Int] { records("relays.jsonl").compactMap { $0["pid"]?.intValue } }
-    /// The process now standing in for Claude Code.
-    var currentPID: pid_t { pid_t(launches.last?["pid"]?.intValue ?? 0) }
+    /// The process now standing in for the Claude Code the user talks to.
+    var currentPID: pid_t { pid_t(launches.last { !Self.isHelper($0) }?["pid"]?.intValue ?? 0) }
+    /// The processes started for helpers, in order.
+    var helperPIDs: [pid_t] { launches.filter(Self.isHelper).map { pid_t($0["pid"]?.intValue ?? 0) } }
+    private static func isHelper(_ launch: JSONValue) -> Bool {
+        launch["args"]?.arrayValue?.contains { $0.stringValue?.contains("/\(AppPaths.helperConfigPrefix)") == true } ?? false
+    }
     /// The text of every request that reached it.
     var received: [String] { records("received.jsonl").compactMap { $0["text"]?.stringValue } }
     /// The model and the level of thinking each request that reached it went to.
@@ -242,6 +255,23 @@ final class TestHarness {
     var toolResults: [(tool: String, text: String, isError: Bool)] {
         records("results.jsonl").map { ($0["tool"]?.stringValue ?? "?", $0["text"]?.stringValue ?? "", $0["error"]?.boolValue ?? false) }
     }
+    /// The process each of these was for: Claude's, or a helper's.
+    var toolResultPIDs: [pid_t] { records("results.jsonl").map { pid_t($0["pid"]?.intValue ?? 0) } }
+
+    /// Of the records kept of all of them, those of helpers, or those of the Claude the user talks to.
+    private func records(_ name: String, ofHelpers: Bool) -> [JSONValue] {
+        let helpers = Set(helperPIDs)
+        return records(name).filter { helpers.contains(pid_t($0["pid"]?.intValue ?? 0)) == ofHelpers }
+    }
+    /// What reached the Claude the user talks to, and what reached its helpers, as in `receivedMessages`.
+    var messagesToClaude: [JSONValue] { records("received.jsonl", ofHelpers: false) }
+    var messagesToHelpers: [JSONValue] { records("received.jsonl", ofHelpers: true) }
+    /// What the tools answered that Claude called itself, with how many pictures.
+    var claudesResults: [(tool: String, text: String, isError: Bool, pictures: Int)] {
+        records("results.jsonl", ofHelpers: false).map { ($0["tool"]?.stringValue ?? "?", $0["text"]?.stringValue ?? "", $0["error"]?.boolValue ?? false, $0["pictures"]?.intValue ?? 0) }
+    }
+    /// What each helper was started with.
+    var helperArguments: [[String]] { launches.filter(Self.isHelper).map { ($0["args"]?.arrayValue ?? []).compactMap(\.stringValue) } }
     var lateToolAnswer: String? {
         try? String(contentsOf: directory.appendingPathComponent("late.txt"), encoding: .utf8)
     }
@@ -701,7 +731,8 @@ enum StandInClaude {
             said = " ".join(block.get("text", "") for block in result.get("content", []) if block.get("type") == "text")
             if not failed and all(block.get("type") == "text" for block in result.get("content", [])):
                 said = tools.shortened(step["tool"], said)
-        note("results.jsonl", {"tool": step["tool"], "text": said, "error": failed, "at": time.time()})
+        pictures = sum(1 for block in (result or {}).get("content", []) if block.get("type") == "image")
+        note("results.jsonl", {"tool": step["tool"], "text": said, "error": failed, "at": time.time(), "pid": os.getpid(), "pictures": pictures})
         content = [{"type": "text", "text": said}]
         if step.get("pad"):
             content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "A" * int(step["pad"])}})
@@ -886,6 +917,13 @@ enum StandInClaude {
         if flag("lose-additions") and message.get("priority"):
             continue
         text = text_of(message)
+        if flag("hold-reports") and "(Automatic message.) Your helpers are done." in text:
+            # Back where it was, until it is withdrawn.
+            with inbox.mutex:
+                inbox.queue.appendleft(message)
+            while message in list(inbox.queue) and flag("hold-reports") and not input_ended.is_set():
+                time.sleep(0.01)
+            continue
         interrupted.clear()
         state["busy"] = True
         answered.clear()

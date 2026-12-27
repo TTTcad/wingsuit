@@ -20,8 +20,9 @@ enum PopUpMenu {
     /// - Parameters:
     ///   - isOnPage: it is on a web page. What is in it then only stands for the menu that macOS shows, which is the one to
     ///     choose from: the page hears of that as of a click.
+    ///   - refusal: why the item found isn't to be chosen all the same, if it isn't, by its title.
     ///   - openMenus: where the app has menus open right now, on the screen.
-    static func choose(_ wanted: String, from button: AppElement, named name: String, isOnPage: Bool = false,
+    static func choose(_ wanted: String, from button: AppElement, named name: String, isOnPage: Bool = false, refusal: (String) -> String? = { _ in nil },
                        openMenus: @escaping @Sendable () -> [CGRect] = { [] }, _ ui: AppInterface) -> Outcome {
         guard ui.isThere(button) else { return .gone }
         // The press only comes back once the menu has closed.
@@ -60,6 +61,10 @@ enum PopUpMenu {
             return close("there is no “\(ActionDescriber.preview(wanted, limit: 60))” in \(name). It has: \(MenuTitles.listed(entries)).")
         }
         let title = entries[found].title
+        if let refusal = refusal(title) {
+            _ = ui.perform(menu, .cancel)
+            return .problem(refusal)
+        }
         guard entries[found].isEnabled else { return close("“\(title)” in \(name) is dimmed right now.") }
         guard !entries[found].hasSubmenu else { return close("“\(title)” in \(name) opens another menu, which can't be used this way.") }
         switch ui.perform(items[found].element, .press) {

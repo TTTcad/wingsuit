@@ -425,7 +425,8 @@ private func testPageFacts() {
         .useApp: "also in the background while you go on in another app", .bringToFront: "clicks",
         .listFiles: "folders you choose", .readFile: "folders you choose", .changeFiles: "folders you choose", .newFile: "folders you choose", .undoFiles: "folders you choose",
     ]
-    let harmless: Set<ToolName> = [.wait, .doActions, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask]
+    let harmless: Set<ToolName> = [.wait, .doActions, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask,
+                                  .startHelper, .waitForHelpers]
     for tool in ToolName.allCases {
         if let words = ways[tool] {
             expect(limits.contains(words), "Claude has a tool for it, \(tool.rawValue), so the README says so: \(words)")

@@ -82,7 +82,7 @@ private func testInstantBesideClaude() {
             expect(false, "“\(words)” is understood")
             return false
         }
-        var situation = InstantRules.Situation(ask: ask, isWorking: true, claudesPlace: place, isWaitingForUser: asksUser, hasTimers: true)
+        var situation = InstantRules.Situation(ask: ask, isWorking: true, claudesPlaces: place.map { [$0] } ?? [], isWaitingForUser: asksUser, hasTimers: true)
         situation.chatIsOpen = true
         return InstantRules.allows(request, in: situation)
     }
@@ -165,7 +165,7 @@ private func testFileToolsAndTheScreen() {
     section("Together: tools, and what they need")
     for tool in ToolName.allCases {
         expect(!tool.usesScreen || tool.operatesComputer, tool.rawValue)
-        expectEqual(tool.usesScreen, tool.operatesComputer && !tool.worksWithFiles, tool.rawValue)
+        expectEqual(tool.usesScreen, tool.operatesComputer && !tool.worksWithFiles && !tool.managesHelpers, tool.rawValue)
     }
     expect(ToolName.changeFiles.operatesComputer && !ToolName.changeFiles.usesScreen, "changing files is left out where Claude may not act, and takes nobody's screen")
     expect(!ToolName.learnTask.operatesComputer && !ToolName.learnTask.onlyLooks, "watching the user begins in every mode, and not while they have something to say")

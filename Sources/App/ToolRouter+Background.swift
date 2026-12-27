@@ -140,14 +140,23 @@ final class BackgroundWork {
     var acted: (at: Double, menus: [CGRect])?
     /// Watches for a menu that was slow to open.
     var lateMenu: Task<Void, Never>?
-    let front = FrontKeeper()
-    let switches = AppSwitches()
+    /// A helper's and Claude's are the same: there is one app in front, and what is on in an app is on for both.
+    let front: FrontKeeper
+    let switches: AppSwitches
+    /// Whose work this is: a helper's by its number, or 0.
+    let worker: Int
+    /// What a helper is still putting back in its app.
+    fileprivate(set) var tidying: [Task<Void, Never>] = []
     /// Pulled once the user presses Stop. Each request has one of its own.
     fileprivate(set) var brake = Brake()
 
     /// The numbers of the controls of each app Claude has worked in during this conversation, and the next that is free.
     private var books: [pid_t: (app: MenuApp, book: ControlBook)] = [:]
     var nextNumber = 1
+
+    init(front: FrontKeeper? = nil, switches: AppSwitches? = nil, worker: Int = 0) {
+        (self.front, self.switches, self.worker) = (front ?? FrontKeeper(), switches ?? AppSwitches(), worker)
+    }
 
     var isOn: Bool { place != nil }
 
@@ -280,6 +289,8 @@ extension ToolRouter {
     /// or the user wants it there.
     func refusalToTakeScreen(_ tool: ToolName, _ arguments: JSONValue) -> String? {
         let work = background
+        // Also where they have let Claude have the screen before.
+        if helpersAreWorking() { return HelperPrompts.screenIsUsers }
         // Each action is looked at anew, until one is done there.
         work.goesOnInFront = false
         if let refusal = refusalAfterLeaving(tool) { return refusal }
@@ -453,6 +464,11 @@ extension ToolRouter {
     func beginBackground() {
         let work = background
         endBackground()
+        if helper != nil {
+            // Who is in front, the lead's keeps up with.
+            work.brake = Brake()
+            return
+        }
         work.front.stop()
         work.brake = Brake()
         work.front.sinceSpaceChange = { [weak self] in self?.spaces.sinceChange() ?? .infinity }
@@ -473,9 +489,11 @@ extension ToolRouter {
         if let place = work.place {
             work.windowWasLeft = true
             // Nothing that Claude opened is left lying over what the user is doing.
-            Task { _ = await closeMenu(in: place, from: nil) }
+            tidies { _ = await self.closeMenu(in: place, from: nil) }
         }
         leaveBackground()
+        // The rest is about the request, which goes on without the helper.
+        guard helper == nil else { return work.front.leaves(work.worker) }
         // Lent for something, the screen goes back to where the user was. An app that was only brought forward is there to be
         // seen, and after Stop, they take over from what they see.
         work.front.finish(givesBack: (work.hasBegun || work.consent == .given || work.givesScreenBack) && work.usedScreen && !work.isToBeSeen && !wasStopped && !userIsAtWork)
@@ -508,13 +526,19 @@ extension ToolRouter {
         // The user finds the app as they left it, with their own window in use there.
         guard !keepsWindow, let before = place.inUseBefore, place.window?.element == before.ours, !background.front.userIsIn(place.app.processID, backgroundHooks) else { return }
         let ui = backgroundHooks.interface(place.app)
-        Task {
+        tidies {
             await ui.asking { ui in
                 // macOS may not say yet that the user is there: see `FrontKeeper.userIsOrComes`.
                 guard WindowInUse.now(ui) == before.ours, ui.isThere(before.theirs), ui.value(ui.app, .isInFront)?.flag != true else { return }
                 _ = WindowInUse.make(before.theirs, ui)
             }
         }
+    }
+
+    /// Puts something back in an app. Whoever goes to a helper's app after it waits for that.
+    private func tidies(_ work: @escaping @MainActor () async -> Void) {
+        let task = Task { await work() }
+        if helper != nil { background.tidying.append(task) }
     }
 
     /// Carries out a tool call in the background.
@@ -596,44 +620,25 @@ extension ToolRouter {
         let title = try arguments.optionalString("window")
         // Asked about before every action, the user has only allowed what was to happen in the background.
         let atHand = askLevel == .everyAction ? nil : appAtHand
-        // Whether it works out or not: from here on, the user keeps the screen until they say otherwise.
-        background.hasBegun = true
-        background.windowWasLeft = false
-        if background.consent != .given || !background.isOn { onTakingScreen(false) }
-        onActing(ActionLabel.words(.useApp, arguments))
+        // Whether it works out or not.
+        if helper == nil { leaveScreenToUser() }
+        says(.useApp, arguments)
         // An app by that very name comes first, open or not: “Mail” isn't Proton Mail, although that is open.
-        var app = menuHooks.app(name)
-        // After Claude has had the screen, they get it back first, with the app they were in. What they wanted to see stays, and so does
-        // what Claude has only opened for them, unless that is where it goes on itself.
-        let front = backgroundHooks.frontApp()
-        if background.isToBeSeen {
-            await leaveToBeSeen()
-        } else {
-            await background.front.begin(backgroundHooks, givesBack: !userIsAtWork && (background.consent == .given || background.givesScreenBack || front != nil && app?.processID == front?.processID))
-        }
-        background.givesScreenBack = false
+        var app = openApp(called: name)
+        if helper == nil { await handScreenBack(for: app, unless: stopped) }
         if stopped() { return .failure(Self.stoppedMessage) }
 
         var isNew = false
         if app == nil {
-            // Opening one can take it to the front all the same: then the user's goes back there.
-            background.front.acting(in: nil)
-            let before = Set(backgroundHooks.runningApps().map(\.processID))
-            if SafeMode.isOn { openingRecorder?(.app(name)) }
-            if await backgroundHooks.open(try appName(ToolArguments(["name": .string(name)]))) {
-                isNew = true
-                app = await waiting(8, stopped) { self.menuHooks.app(name) }
-                if stopped() { return .failure(Self.stoppedMessage) }
-                // It goes by another name than it was asked for: the one app that has opened since.
-                let new = backgroundHooks.runningApps().filter { !before.contains($0.processID) }
-                if app == nil, new.count == 1 { app = new[0] }
-                if app == nil {
-                    noteEndedEarly(useID)
-                    return .text(new.isEmpty ? BackgroundWording.slowToOpen(name) : BackgroundWording.unknownName(name, opened: new.map(\.name)))
-                }
-            } else {
-                if stopped() { return .failure(Self.stoppedMessage) }
-                app = similarApp(to: name)
+            // One after the other: “the one app that has opened since” could be somebody else's.
+            let opened = try await background.front.turns.run { try await self.open(name, stopped: stopped) }
+            if stopped() { return .failure(Self.stoppedMessage) }
+            switch opened {
+            case .found(let found, let wasOpened): (app, isNew) = (found, wasOpened)
+            case .notFound: app = helper == nil ? similarApp(to: name) : nil
+            case .notThere(let message):
+                noteEndedEarly(useID)
+                return .text(message)
             }
         }
         guard let app else { return .failure("No application named “\(BackgroundWording.shown(name))” was found on this Mac.") }
@@ -646,8 +651,70 @@ extension ToolRouter {
         }
     }
 
+    /// From here on, the user keeps the screen until they say otherwise.
+    func leaveScreenToUser() {
+        background.hasBegun = true
+        background.windowWasLeft = false
+        if background.consent != .given || !background.isOn { onTakingScreen(false) }
+    }
+
+    /// After Claude has had the screen, they get it back first, with the app they were in. What they wanted to see stays, and so does
+    /// what Claude has only opened for them, unless that is where it goes on itself.
+    /// - Parameters:
+    ///   - app: where it goes on.
+    ///   - forHelper: that is a helper, beside which Claude goes on itself.
+    func handScreenBack(for app: MenuApp?, forHelper: Bool = false, unless stopped: () -> Bool = { false }) async {
+        await background.front.handingBack.run {
+            // Somebody else may have had their turn first.
+            if stopped() { return }
+            let front = backgroundHooks.frontApp()
+            if background.isToBeSeen {
+                await leaveToBeSeen()
+            } else {
+                await background.front.begin(backgroundHooks, givesBack: !userIsAtWork && (background.consent == .given || background.givesScreenBack || front != nil && app?.processID == front?.processID),
+                                             forHelper: forHelper)
+            }
+            background.givesScreenBack = false
+        }
+    }
+
+    /// Whether an app is only in front because Claude has opened it there. Once somebody goes on in it in the background, the user gets theirs back.
+    func givesWay(_ app: pid_t) -> Bool {
+        guard let front = backgroundHooks.frontApp(), front.processID == app else { return false }
+        return background.front.hasBrought(front) && !background.isToBeSeen && !userIsAtWork
+    }
+
+    /// The app by this very name, if it is open. A helper's is known by more than that.
+    private func openApp(called name: String) -> MenuApp? {
+        guard let its = helper?.app else { return menuHooks.app(name) }
+        return backgroundHooks.runningApps().first(where: its.isSame) ?? (its.bundleID == nil ? menuHooks.app(name) : nil)
+    }
+
+    private enum AppOpening {
+        case found(MenuApp, isNew: Bool)
+        case notFound
+        /// It is on its way, or goes by another name: what to tell Claude.
+        case notThere(String)
+    }
+
+    private func open(_ name: String, stopped: @escaping () -> Bool) async throws -> AppOpening {
+        // Somebody else may have opened it by now.
+        if stopped() { return .notFound }
+        if let app = openApp(called: name) { return .found(app, isNew: true) }
+        // Opening one can take it to the front all the same: then the user's goes back there.
+        background.front.acting(in: nil, by: background.worker)
+        let before = Set(backgroundHooks.runningApps().map(\.processID))
+        if SafeMode.isOn { openingRecorder?(.app(name)) }
+        guard await backgroundHooks.open(try appName(ToolArguments(["name": .string(name)]))) else { return .notFound }
+        if let app = await waiting(8, stopped, { self.openApp(called: name) }) { return .found(app, isNew: true) }
+        // It goes by another name than it was asked for: the one app that has opened since.
+        let new = backgroundHooks.runningApps().filter { !before.contains($0.processID) }
+        if new.count == 1 { return .found(new[0], isNew: true) }
+        return .notThere(new.isEmpty ? BackgroundWording.slowToOpen(name) : BackgroundWording.unknownName(name, opened: new.map(\.name)))
+    }
+
     /// The open app a name stands for that isn't quite the name of any.
-    private func similarApp(to name: String) -> MenuApp? {
+    func similarApp(to name: String) -> MenuApp? {
         let apps = backgroundHooks.runningApps()
         return AppNameGuess.pick(name, among: apps.map(\.name)).map { apps[$0] }
     }
@@ -682,8 +749,13 @@ extension ToolRouter {
             Log.write("Not done: working in a terminal in the background")
             return .failure(.init(BackgroundWording.runsCommands(app.name)))
         }
+        if let refusal = await whyNotIn(app, stopped: stopped) {
+            Log.write("Not done: working in an app that isn't free")
+            return .failure(.init(refusal))
+        }
+        helper?.isIn(app)
         background.switches.keep()
-        background.front.acting(in: app.processID)
+        background.front.acting(in: app.processID, by: background.worker)
         let engine = await backgroundHooks.engine(app)
         let bare = backgroundHooks.interface(app)
         let ui = bare.stopping(with: background.brake)
@@ -708,11 +780,14 @@ extension ToolRouter {
             if spaces.isOnlyElsewhere(app.processID) { return .failure(.elsewhere(app.name)) }
             if userIsThere { return .failure(.usersPlace(BackgroundWording.userIsInOnly(app.name), nil)) }
             // As a click on its icon in the Dock would, but in the background: most apps open a window then.
-            background.front.acting(in: app.processID)
-            _ = await backgroundHooks.open(app.name)
-            found = await waiting(3, stopped, looking: 0.15) {
-                let now = await windows()
-                return hasOne(now) ? now : nil
+            found = await background.front.turns.run {
+                if stopped() { return nil }
+                background.front.acting(in: app.processID, by: background.worker)
+                _ = await backgroundHooks.open(app.name)
+                return await waiting(3, stopped, looking: 0.15) {
+                    let now = await windows()
+                    return hasOne(now) ? now : nil
+                }
             } ?? found
         }
         if stopped() { return .failure(.init(Self.stoppedMessage)) }
@@ -743,6 +818,8 @@ extension ToolRouter {
         place.usersWindow = inUse
         (place.palettes, place.theirs) = await smallWindows(of: place, over: window, among: found, inUse: inUse, floating: userIsThere ? [] : nil)
         if stopped() { return .failure(.init(Self.stoppedMessage)) }
+        // Getting here took a moment, in which a helper may have been given this very app.
+        if let refusal = whyTaken(app) { return .failure(.init(refusal)) }
         // A control keeps its number, in whatever window, and whatever other app Claude has been to since.
         place.book = background.book(of: app, backgroundHooks.isRunning)
         let before = background.place
@@ -783,7 +860,7 @@ extension ToolRouter {
             isNew = true
         }
         // Stopped meanwhile, and nothing else is under way: nobody else would see to it.
-        if stopped(), !background.hasBegun { background.switches.turnOffLater() }
+        if stopped(), !background.hasBegun, helper == nil { background.switches.turnOffLater() }
         let began = Date()
         // One that has been told before only takes as long if there is no page to say anything about.
         // Chrome's engine doesn't begin to tell while nothing of its window can be seen, however long one waits.
@@ -808,7 +885,8 @@ extension ToolRouter {
     private func goBackToScreen(stopped: @escaping () -> Bool) async -> MCPToolResult {
         leaveBackground()
         background.windowWasLeft = false
-        return await afterAction(background.isUsersScreen ? BackgroundWording.backToScreen : BackgroundWording.backToScreenFreely, settle: .none, stopped: stopped)
+        let words = helpersAreWorking() ? HelperPrompts.canOnlyLook : background.isUsersScreen ? BackgroundWording.backToScreen : BackgroundWording.backToScreenFreely
+        return await afterAction(words, settle: .none, stopped: stopped)
     }
 
     /// Looks again and again until there is an answer, for so many seconds at most.
@@ -836,6 +914,7 @@ extension ToolRouter {
 
     /// Takes over the screen after all, once the user has said that it may.
     private func bringToFront(_ arguments: ToolArguments, coveredByApproval: Bool, useID: String?, stopped: @escaping () -> Bool) async throws -> MCPToolResult {
+        if helpersAreWorking() { return .failure(HelperPrompts.screenIsUsers) }
         /// Nil if it isn't open yet.
         let app: MenuApp?
         let name: String
@@ -1044,10 +1123,10 @@ extension ToolRouter {
         // A menu can open late, or without anybody expecting one.
         if !isFirst, let place = background.place, await closeMenu(in: place, from: nil) { words.append(BackgroundWording.closedMenu) }
         /// An app the user keeps to themselves came up because of what Claude did, which is then as good as a failure.
-        let isOffLimits = background.front.broughtOffLimitsApp
+        let isOffLimits = background.front.broughtOffLimitsApp(for: background.worker)
         guard var place = background.place else { return failed(BackgroundWording.needsPlace) }
         if let gone = gone(place) { return gone }
-        if let news = background.front.news() { words.append(news) }
+        if let news = background.front.news(for: background.worker) { words.append(news) }
         if let followed { words.append(followed) }
         if place.window == nil, followed == nil, !isFirst { words.append(Self.withoutWindow(place)) }
 

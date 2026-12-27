@@ -71,7 +71,7 @@ enum ActionLabel {
             guard let first = (try? ActionBatch.steps(from: .object(arguments.members)))?.first else { return "Working" }
             return words(first.tool, ToolArguments(first.arguments))
         case .wait, .openApp, .openURL, .useApp, .bringToFront, .screenshot, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
-             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
+             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles, .startHelper, .waitForHelpers:
             return ActionDescriber.describe(toolName: tool.rawValue, input: .object(arguments.members)).title
         }
     }

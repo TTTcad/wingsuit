@@ -227,18 +227,23 @@ final class FrontKeeper {
     private(set) var usersApp: MenuApp?
     /// The window they were in then, to go back to.
     private var usersWindow: (app: pid_t, ui: AppInterface, window: AppElement)?
-    /// The app that came to the front because of Claude since that was last told, and what became of it.
-    private var intruder: (app: MenuApp, end: End)?
+    /// Where they were before an app that Claude had put in front as a helper began beside it. Claude hasn't gone on anywhere yet: if that is in
+    /// this very app, they still get the screen back.
+    private var usersAppBefore: MenuApp?
+    /// The app that came to the front because of Claude since that was last told, and what became of it, for each that is told: Claude itself
+    /// (0) and its helpers, which work beside it, by their numbers.
+    private var intruders: [Int: (app: MenuApp, end: End)] = [:]
     private enum End { case isThere, isGone, wasHidden }
     /// One that has just come to the front, until it is known whose doing that was, or while the user's is put back.
     private var pending: pid_t?
-    private var claudesApp: pid_t?
-    /// When Claude did something, the latest last.
-    private var actions: [Double] = []
+    /// The app Claude works in, and those of its helpers.
+    private var claudesApps: [Int: pid_t] = [:]
+    /// When Claude did something, or a helper, the latest last.
+    private var actions: [(at: Double, by: Int)] = []
     /// The apps that have been in front since. One that hasn't, and was opened lately, is only now getting there.
     private var hasBeenInFront: Set<pid_t> = []
-    /// The apps that something Claude did has opened.
-    private var openedByClaude: Set<pid_t> = []
+    /// The apps that something Claude did has opened, and which of them did it.
+    private var openedByClaude: [pid_t: Int] = [:]
     /// The apps that came to the front because of Claude while it had the screen.
     private var broughtForward: Set<pid_t> = []
     /// The apps Wingsuit itself is opening for the user, who has just asked it to, by bundle identifier, and until when they may
@@ -255,6 +260,10 @@ final class FrontKeeper {
     private var watch: AnyObject?
     private var serial = 0
     let moves = UsersMoves()
+    /// For what only one of those at work can do at a time, such as opening an app.
+    let turns = OneAtATime()
+    /// The user is given the screen back once, whoever begins. An app that is slow to open doesn't hold that up.
+    let handingBack = OneAtATime()
     /// How long ago another Space came, in seconds.
     var sinceSpaceChange: () -> Double = { .infinity }
     /// Whether the user has put an app off limits, and hiding it again.
@@ -273,6 +282,7 @@ final class FrontKeeper {
     /// The user is in this app by their own doing: nothing they were writing in the chat before waits for them any more.
     private func userWent(to app: MenuApp) {
         usersApp = app
+        usersAppBefore = nil
         chatLostAt = nil
     }
 
@@ -286,18 +296,27 @@ final class FrontKeeper {
         usersApp = hooks.frontApp()
         hasBeenInFront = Set([usersApp?.processID].compactMap { $0 })
         moves.leadsElsewhere = { [weak self] place in
-            guard let app = hooks.appAt(place) else { return false }
-            return app.processID != self?.claudesApp && hooks.isOrdinary(app)
+            guard let self, let app = hooks.appAt(place) else { return false }
+            return !self.claudesApps.values.contains(app.processID) && hooks.isOrdinary(app)
         }
         moves.start()
         watch = hooks.followFront { [weak self] app in self?.cameToFront(app) }
     }
 
     /// Claude begins to work in the background: whoever is in front now stays there.
-    /// - Parameter givesBack: if Claude has had the screen before, the user gets it back first.
-    func begin(_ hooks: BackgroundHooks, givesBack: Bool = true) async {
+    /// - Parameters:
+    ///   - givesBack: if Claude has had the screen before, the user gets it back first.
+    ///   - forHelper: it is a helper that begins, and Claude itself may go on in the app it has put in front.
+    func begin(_ hooks: BackgroundHooks, givesBack: Bool = true, forHelper: Bool = false) async {
         if stage == .lent {
-            if givesBack { await giveScreenBack() } else { usersApp = hooks.frontApp() }
+            if givesBack { await giveScreenBack() } else {
+                let front = hooks.frontApp()
+                if forHelper, front.map(hasBrought) == true { usersAppBefore = usersApp }
+                usersApp = front
+            }
+        } else if givesBack, let before = usersAppBefore, usersApp?.processID == hooks.frontApp()?.processID {
+            (usersApp, usersAppBefore) = (before, nil)
+            await giveScreenBack()
         }
         startWatching(hooks)
         stage = .keeping
@@ -310,8 +329,9 @@ final class FrontKeeper {
         startWatching(hooks)
         serial += 1
         pending = nil
-        intruder = nil
+        intruders = [:]
         broughtForward = []
+        usersAppBefore = nil
         chatLostAt = nil
         usersWindow = window.flatMap { window in usersApp.map { ($0.processID, window.ui, window.window) } }
         stage = .lent
@@ -348,25 +368,32 @@ final class FrontKeeper {
         watch = nil
         moves.stop()
         usersApp = nil
+        usersAppBefore = nil
         usersWindow = nil
-        intruder = nil
+        intruders = [:]
         pending = nil
-        claudesApp = nil
+        claudesApps = [:]
         actions = []
         broughtForward = []
         hasBeenInFront = []
-        openedByClaude = []
+        openedByClaude = [:]
         expectedUntil = -.infinity
         openedForUser = [:]
         chatLostAt = nil
         serial += 1
     }
 
-    /// Claude does something in an app now.
-    func acting(in app: pid_t?) {
-        claudesApp = app ?? claudesApp
-        actions.append(Self.now)
-        if actions.count > 60 { actions.removeFirst(actions.count - 60) }
+    /// Claude does something in an app now, or a helper of it.
+    func acting(in app: pid_t?, by worker: Int = 0) {
+        claudesApps[worker] = app ?? claudesApps[worker]
+        actions.append((Self.now, worker))
+        if actions.count > 180 { actions.removeFirst(actions.count - 180) }
+    }
+
+    /// A helper has ended. What it did last can still bring an app forward.
+    func leaves(_ worker: Int) {
+        claudesApps[worker] = nil
+        intruders[worker] = nil
     }
 
     /// Wingsuit does something in front that the user has just asked it for, such as opening Safari, while Claude works in the
@@ -392,8 +419,12 @@ final class FrontKeeper {
     /// Claude has the screen right now. Once it has gone on in the background, it hasn't, even if the user has let it have that before.
     var isLent: Bool { stage == .lent }
 
-    /// Whether an app is in front because Claude, which has the screen, has put it there, and not because the user went there.
-    func hasBrought(_ app: MenuApp) -> Bool { stage == .lent && broughtForward.contains(app.processID) && usersApp?.processID != app.processID }
+    /// Whether an app is in front because Claude, which has the screen or has only had a helper begin since, has put it there, and not because the user
+    /// went there.
+    func hasBrought(_ app: MenuApp) -> Bool {
+        guard stage == .lent || usersAppBefore != nil, broughtForward.contains(app.processID) else { return false }
+        return (usersAppBefore ?? usersApp)?.processID != app.processID
+    }
 
     /// Whether the user is in an app themselves. One that has only just pushed itself forward doesn't count: that is, without a click or
     /// a shortcut of theirs right before.
@@ -407,8 +438,8 @@ final class FrontKeeper {
     nonisolated static let comesWithSpaceWithin = 1.0
     /// However much they do, Claude waits no longer than this at a time, in seconds.
     nonisolated static let longestWait = 0.6
-    /// Whatever the user did up to then has been waited for, and for how long in all, in seconds.
-    private var settledAt = -Double.infinity
+    /// Whatever the user did up to then has been waited for, for each app that keys go to, and for how long in all, in seconds.
+    private var settledAt: [pid_t: Double] = [:]
     private(set) var waited = 0.0
 
     /// Whether the user is in the app Claude works in, or has just come there. For right before each of Claude's keys, which that app hands to
@@ -419,18 +450,18 @@ final class FrontKeeper {
     /// - Parameter isInFront: what the app says itself.
     func userIsOrComes(to app: pid_t, _ hooks: BackgroundHooks, stopped: () -> Bool, isInFront: () async -> Bool) async -> Bool {
         if userIsIn(app, hooks) { return true }
-        let began = Self.now, isNew = max(moves.lastSign(), began - hooks.sinceSwipe()) > settledAt
+        let began = Self.now, settled = settledAt[app] ?? -.infinity, isNew = max(moves.lastSign(), began - hooks.sinceSwipe()) > settled
         guard isNew || moves.isPressing else { return false }
         defer { if isNew { waited += Self.now - began } }
         while true {
             if await isInFront() || userIsIn(app, hooks) { return true }
             guard isNew, !stopped() else { return false }
             let now = Self.now, swiped = now - hooks.sinceSwipe()
-            let longest = swiped > settledAt ? Self.comesWithSpaceWithin + Self.longestWait : Self.longestWait
+            let longest = swiped > settled ? Self.comesWithSpaceWithin + Self.longestWait : Self.longestWait
             if now >= max(moves.lastSign() + Self.comesWithin, swiped + Self.comesWithSpaceWithin) || now - began >= longest { break }
             await snooze(0.01)
         }
-        settledAt = Self.now
+        settledAt[app] = Self.now
         return false
     }
 
@@ -465,48 +496,51 @@ final class FrontKeeper {
                 if isUsers { self.userWent(to: app); self.usersWindow = nil } else { self.broughtForward.insert(app.processID) }
                 return
             }
-            guard !cameWithSpace, !wasAskedFor, self.isClaudesDoing(app), let usersApp = self.usersApp, usersApp.processID == me || self.hooks.isRunning(usersApp) else {
+            guard !cameWithSpace, !wasAskedFor, let worker = self.whoBrought(app), let usersApp = self.usersApp, usersApp.processID == me || self.hooks.isRunning(usersApp) else {
                 return self.userWent(to: app)
             }
             Log.write("An app came to the front while Claude worked in the background; the user's is put back")
-            self.intruder = (app, .isThere)
+            self.intruders[worker] = (app, .isThere)
             if self.isOffLimits(app), self.hide(app) {
                 Log.write("An off-limits app came to the front after an action, and was hidden again")
-                self.intruder = (app, .wasHidden)
+                self.intruders[worker] = (app, .wasHidden)
             }
-            await self.putBack(usersApp, instead: app, since: came, current)
+            await self.putBack(usersApp, instead: app, of: worker, since: came, current)
         }
     }
 
-    /// Whether an app came to the front because of something Claude did. The app Claude works in does at any time, as
-    /// some take their time to get there. Any other only if that opened it, or is the latest that can have brought it.
-    private func isClaudesDoing(_ app: MenuApp) -> Bool {
+    /// Whether an app came to the front because of something Claude did, or a helper: 0 or its number, or nil if it didn't. The app one of them
+    /// works in does at any time, as some take their time to get there. Any other only if that opened it, or is the latest that can have
+    /// brought it.
+    private func whoBrought(_ app: MenuApp) -> Int? {
         let sinceUser = min(moves.sinceForward, moves.sinceHidden)
-        if moves.sinceForward < Self.usersMoveShows || moves.sinceHidden < Self.usersSwipeShows || hooks.sinceSwipe() < Self.usersSwipeShows { return false }
+        if moves.sinceForward < Self.usersMoveShows || moves.sinceHidden < Self.usersSwipeShows || hooks.sinceSwipe() < Self.usersSwipeShows { return nil }
         // Held over an icon or a window, what they drag brings its app forward before they let go.
-        if moves.count.holdsButton() { return false }
-        if app.processID == claudesApp { return true }
+        if moves.count.holdsButton() { return nil }
+        if let worker = claudesApps.first(where: { $0.value == app.processID })?.key { return worker }
         // Something of macOS's, such as the window that asks for a password, comes for the user, whatever brought it.
-        guard hooks.isOrdinary(app) else { return false }
+        guard hooks.isOrdinary(app) else { return nil }
         // One that was opened lately belongs to whoever did something right before that, however long it took to come.
         if let ago = hooks.launchedAgo(app), ago < Self.opensFor {
-            if openedByClaude.contains(app.processID) { return true }
+            if let worker = openedByClaude[app.processID] { return worker }
             if !hasBeenInFront.contains(app.processID) {
                 let opened = Self.now - ago + 0.1
                 let users = moves.forward.last { $0.at <= opened }?.at ?? -.infinity
-                guard let claudes = actions.last(where: { $0 <= opened }), opened - claudes < Self.opensWithin, claudes > users, opened - users > 0.5 else { return false }
-                openedByClaude.insert(app.processID)
-                return true
+                guard let claudes = actions.last(where: { $0.at <= opened }), opened - claudes.at < Self.opensWithin, claudes.at > users, opened - users > 0.5 else { return nil }
+                openedByClaude[app.processID] = claudes.by
+                return claudes.by
             }
         }
-        let sinceClaude = Self.now - (actions.last ?? -.infinity)
-        return sinceClaude < Self.actionShows && sinceClaude < sinceUser
+        guard let last = actions.last, case let sinceClaude = Self.now - last.at, sinceClaude < Self.actionShows, sinceClaude < sinceUser else { return nil }
+        return last.by
     }
 
     // MARK: Putting back
 
-    /// - Parameter came: when the other app came.
-    private func putBack(_ usersApp: MenuApp, instead intruder: MenuApp, since came: Double, _ current: Int) async {
+    /// - Parameters:
+    ///   - worker: whose doing the other app is.
+    ///   - came: when it came.
+    private func putBack(_ usersApp: MenuApp, instead intruder: MenuApp, of worker: Int, since came: Double, _ current: Int) async {
         /// The chat hears that it has lost the keyboard a moment before or after the app has come.
         func noteChat() { if let lost = chat.lostKeyboardAt(), lost > came - 0.5 { chatLostAt = lost } }
         // At first only the window the user is in is asked for: an app that brings all of its windows would cover what is beside
@@ -516,7 +550,7 @@ final class FrontKeeper {
             // The user has clicked there themselves meanwhile. Keys say nothing: they may be in the middle of a sentence.
             if moves.sinceClick < 0.3 {
                 userWent(to: intruder)
-                self.intruder = nil
+                intruders[worker] = nil
                 return
             }
             noteChat()
@@ -532,8 +566,8 @@ final class FrontKeeper {
             // It stays in front for now. Wherever the user goes from there, they go themselves.
             chatLostAt = nil
         }
-        guard serial == current || hooks.frontApp()?.processID == usersApp.processID, let end = self.intruder?.end else { return }
-        if end != .wasHidden { self.intruder = (intruder, hooks.frontApp()?.processID != intruder.processID ? .isGone : .isThere) }
+        guard serial == current || hooks.frontApp()?.processID == usersApp.processID, let known = intruders[worker], known.app.processID == intruder.processID else { return }
+        if known.end != .wasHidden { intruders[worker] = (intruder, hooks.frontApp()?.processID != intruder.processID ? .isGone : .isThere) }
     }
 
     /// The user gets the screen back, with the window they were in, unless they have gone somewhere else themselves since.
@@ -561,13 +595,12 @@ final class FrontKeeper {
 
     // MARK: What Claude is told
 
-    /// An app that is off limits has come up because of Claude, which Claude hasn't been told yet.
-    var broughtOffLimitsApp: Bool { intruder.map { isOffLimits($0.app) } ?? false }
+    /// An app that is off limits has come up because of Claude, or because of this helper, which it hasn't been told yet.
+    func broughtOffLimitsApp(for worker: Int = 0) -> Bool { intruders[worker].map { isOffLimits($0.app) } ?? false }
 
-    /// What Claude is told about an app that came forward, once.
-    func news() -> String? {
-        guard let intruder else { return nil }
-        self.intruder = nil
+    /// What Claude, or this helper, is told about an app that came forward because of it, once.
+    func news(for worker: Int = 0) -> String? {
+        guard let intruder = intruders.removeValue(forKey: worker) else { return nil }
         if intruder.end == .wasHidden { return OffLimits.hiddenAgain(intruder.app.name) }
         let isGone = intruder.end == .isGone || hooks.frontApp()?.processID != intruder.app.processID
         return "\(intruder.app.name) came to the front because of that, " + (isGone ? "so Wingsuit put the user's app back in front."

@@ -28,6 +28,10 @@ enum AppPaths {
 
     static var mcpConfigFile: URL { supportDirectory.appendingPathComponent("mcp.json") }
 
+    /// The same for a helper, each of which has a file of its own. The self-test tells a helper's Claude Code by this name.
+    static let helperConfigPrefix = "mcp-helper-"
+    static func helperConfigFile(_ id: Int) -> URL { supportDirectory.appendingPathComponent("\(helperConfigPrefix)\(id).json") }
+
     /// What Claude remembers about the user.
     static var memoryFile: URL { supportDirectory.appendingPathComponent("memory.json") }
 

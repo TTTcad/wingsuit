@@ -131,15 +131,12 @@ enum ControlHand {
         for (index, link) in links.enumerated() where link.element != window {
             let above = links[(index + 1)...]
             guard let kind = link.kind else {
-                // Part of a web page can take a click without being called anything.
-                let isPart = ["AXGroup", "AXImage", "AXCell", "AXHeading", "AXListItem", "AXStaticText"].contains(link.role)
                 // Its handle comes first, then the bar itself. A slider has a handle too.
                 if link.role == "AXScrollBar", let point = click.point { return setBar(link.element, to: point, ui) }
-                if isPart, click.holding.isEmpty, ui.actions(link.element).contains(.press) { return press(link, "it", ui) }
+                if pressableParts.contains(link.role), click.holding.isEmpty, ui.actions(link.element).contains(.press) { return press(link, "it", ui) }
                 continue
             }
-            // The name in a row of a list is there to pick the row by, until it is being changed. On a web page, a field is one to write in.
-            if kind.takesText, !isOnPage, above.contains(where: { $0.role == "AXRow" }), ui.value(link.element, .isFocused)?.flag != true { continue }
+            if kind.takesText, !isOnPage, isNameOfRow(link, above, ui) { continue }
             guard link.isEnabled else { return .cannot("\(words(link.element, kind, ui).capitalizedFirst) is dimmed right now, so it can't be used.") }
             switch kind {
             case .password:
@@ -182,6 +179,45 @@ enum ControlHand {
     /// How long something that is on or off gets to say what it is set to after a press, in seconds. Browsers, whose pages
     /// are in another process, say what it was for a moment.
     static let switchShows = 0.4
+
+    /// Part of a web page can take a click without being called anything.
+    private static let pressableParts: Set<String> = ["AXGroup", "AXImage", "AXCell", "AXHeading", "AXListItem", "AXStaticText"]
+
+    /// The name in a row of a list is there to pick the row by, until it is being changed. On a web page, a field is one to write in.
+    private static func isNameOfRow(_ field: ElementLink, _ above: ArraySlice<ElementLink>, _ ui: AppInterface) -> Bool {
+        above.contains { $0.role == "AXRow" } && ui.value(field.element, .isFocused)?.flag != true
+    }
+
+    /// What a click on an element would press, by all that it is called: the part of a page that takes it, and the link or the button that this is in,
+    /// which hears of it too. Such a part has no kind that says what a press does, so it counts as a link. Nothing is pressed to find out.
+    static func pressed(by element: AppElement, in window: AppElement, _ ui: AppInterface) -> [WindowControl] {
+        guard let links = ElementLink.chain(from: element, upTo: window, ui) else { return WindowReader.look(at: element, of: ui).map { [$0] } ?? [] }
+        let isOnPage = links.contains { $0.role == "AXWebArea" }
+        var pressed: [WindowControl] = [], hasPart = false
+        func add(_ link: ElementLink, _ kind: ControlKind, _ name: String) {
+            if !name.isEmpty { pressed.append(WindowControl(element: link.element, kind: kind, name: name, frame: .zero)) }
+        }
+        for (index, link) in links.enumerated() where link.element != window {
+            switch link.kind {
+            case .button?, .menuButton?, .menuItem?, .link?:
+                hasPart = true
+                guard link.isEnabled, let kind = link.kind else { continue }
+                let name = name(of: link.element, ui)
+                add(link, kind, name.isEmpty ? WindowReader.words(in: link.element, of: ui) : name)
+            case nil, .item?:
+                if link.kind == .item, ui.isSettable(link.element, .isSelected) { return pressed }
+                guard !hasPart, pressableParts.contains(link.role), ui.actions(link.element).contains(.press) else { continue }
+                hasPart = true
+                let name = name(of: link.element, ui), words = WindowReader.words(in: link.element, of: ui)
+                add(link, .link, name)
+                if words != name { add(link, .link, words) }
+            case .textField?, .textArea?, .search?, .comboBox?:
+                if isOnPage || !isNameOfRow(link, links[(index + 1)...], ui) { return pressed }
+            default: return pressed
+            }
+        }
+        return pressed
+    }
 
     private static func press(_ link: ElementLink, _ words: String, _ ui: AppInterface) -> Outcome {
         func setting() -> Double? { ui.value(link.element, .value)?.number }

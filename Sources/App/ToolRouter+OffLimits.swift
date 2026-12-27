@@ -206,7 +206,8 @@ extension ToolRouter {
         switch tool {
         case .click, .drag, .scroll, .typeText, .pressKey, .chooseMenu, .moveMouse, .openURL, .doActions: return true
         case .openApp, .useApp, .bringToFront, .screenshot, .wait, .highlight, .clearHighlights, .requestApproval, .remember, .forget,
-             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles: return false
+             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles,
+             .startHelper, .waitForHelpers: return false
         }
     }
 

@@ -436,7 +436,7 @@ extension InstantCommand {
     var isNoAnswerToClaude: Bool { [.sound, .media, .brightness].contains(kind) || choosesModel || putsBackOnly([.sound, .brightness, .model]) }
 }
 
-/// Where Claude works in the background while the user goes on in another app.
+/// Where Claude, or a helper of its, works in the background while the user goes on in another app.
 struct ClaudesPlace: Equatable {
     /// The app, by its bundle identifier. Nil while it has only begun, or is between two.
     var app: String?
@@ -455,8 +455,8 @@ enum InstantRules {
         var ask = AskLevel.standard
         /// Claude is working on a request.
         var isWorking = false
-        /// It does so in the background, and the user has the screen: where. Nil if it has the screen itself.
-        var claudesPlace: ClaudesPlace?
+        /// It does so in the background, and the user has the screen: where, and where its helpers do. Empty if it has the screen itself.
+        var claudesPlaces: [ClaudesPlace] = []
         /// Claude waits for the user's OK, while it works, or for a step of “Show me how” to be done.
         var isWaitingForUser = false
         /// Claude's last reply ended with a question.
@@ -496,7 +496,8 @@ enum InstantRules {
         if situation.isWaitingForUser, !situation.isWorking || !command.isNoAnswerToClaude { return false }
         if command.kind == .timer, !situation.hasTimers { return false }
         if situation.isWorking {
-            guard command.mayGoWhileClaudeWorks || situation.claudesPlace.map(command.mayGoBesideClaude) ?? false,
+            let isBeside = !situation.claudesPlaces.isEmpty && situation.claudesPlaces.allSatisfy(command.mayGoBesideClaude)
+            guard command.mayGoWhileClaudeWorks || isBeside,
                   command != .wingsuit(.hideChat) || situation.chatIsOpen else { return false }
             return actsAreAllowed(command, situation)
         }

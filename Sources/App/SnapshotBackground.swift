@@ -69,8 +69,13 @@ extension Snapshots {
 
     /// Where it is on the screen: in the middle of the menu bar, below a notch, and as the pointer comes near.
     private static func renderPillInMenuBar(into folder: URL) {
-        let size = CGSize(width: 1440, height: 120)
-        let scenes: [(name: String, dark: Bool, notch: CGFloat, near: Bool)] = [("light", false, 0, false), ("dark", true, 0, false), ("below-a-notch", true, 37, false), ("out-of-the-way", false, 0, true)]
+        renderPill(BackgroundWording.working(in: "Notes"), inMenuBarsOf: 1440, [(false, 0, false), (true, 0, false), (true, 37, false), (false, 0, true)],
+                   name: "81-background-pill-in-the-menu-bar", into: folder)
+    }
+
+    /// At the top of screens of a width, one below the other: light or dark, with a notch of a height or none, and with the pointer near or not.
+    static func renderPill(_ words: String, inMenuBarsOf width: CGFloat, _ scenes: [(dark: Bool, notch: CGFloat, near: Bool)], name: String, into folder: URL) {
+        let size = CGSize(width: width, height: 120)
         guard let canvas = makeCanvas(size: CGSize(width: size.width, height: (size.height + 10) * CGFloat(scenes.count)), scale: 2) else { return }
         draw(into: canvas) {
             for (index, scene) in scenes.enumerated() {
@@ -90,7 +95,7 @@ extension Snapshots {
                     NSBezierPath(roundedRect: NSRect(x: area.midX - 95, y: area.maxY - scene.notch, width: 190, height: scene.notch + 12), xRadius: 10, yRadius: 10).fill()
                 }
                 let scale = BackgroundPillPlacement.scale(chosen: 1, menuBarHeight: barHeight, notchHeight: scene.notch)
-                guard let picture = pill(BackgroundWording.working(in: "Notes"), .blue, scale: scale, isInTheWay: scene.near) else { continue }
+                guard let picture = pill(words, .blue, scale: scale, isInTheWay: scene.near) else { continue }
                 let frame = BackgroundPillPlacement.frame(size: picture.size, screen: area, menuBarHeight: barHeight, notchHeight: scene.notch)
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: canvas)
@@ -98,7 +103,7 @@ extension Snapshots {
                 NSGraphicsContext.restoreGraphicsState()
             }
         }
-        write(canvas, to: folder.appendingPathComponent("81-background-pill-in-the-menu-bar.png"))
+        write(canvas, to: folder.appendingPathComponent("\(name).png"))
     }
 
     /// The chat while Claude works in another app, and as it asks for the screen.

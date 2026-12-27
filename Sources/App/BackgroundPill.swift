@@ -120,7 +120,12 @@ final class BackgroundPillController {
         // The listening dot shows in the very same place, and is what matters then.
         let hears = app.$voiceState.map { $0 == .starting || $0 == .listening }.combineLatest(app.wakeListener.$awaitsStopWord).map { $0 || $1 }
         app.$backgroundApp.combineLatest(app.$leavesScreenToUser, app.$needsScreen, hears)
-            .map { name, isOn, needsScreen, hears in hears || !isOn ? nil : needsScreen ? BackgroundWording.needsScreen : BackgroundWording.working(in: name) }
+            .combineLatest(app.$helpers)
+            .map { claude, helpers -> String? in
+                let (name, isOn, needsScreen, hears) = claude
+                if hears || !isOn && helpers.isEmpty { return nil }
+                return needsScreen ? BackgroundWording.needsScreen : HelperWording.pill(HelperOnShow.apps(name, helpers))
+            }
             .removeDuplicates()
             .sink { [weak self] words in self?.show(words) }
             .store(in: &watchers)

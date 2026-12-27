@@ -498,6 +498,14 @@ enum AttachmentMessage {
                                      "data": .string(picture.data.base64EncodedString())]]
     }
 
+    /// What a tool answered, for a message: a picture is written differently there.
+    static func block(_ content: MCPContent) -> JSONValue {
+        switch content {
+        case .text(let text): return textBlock(text)
+        case .image(let base64, let kind): return ["type": "image", "source": ["type": "base64", "media_type": .string(kind), "data": .string(base64)]]
+        }
+    }
+
     /// How many screenshots the pictures among the attachments count as, towards what one
     /// conversation can hold: a picture counts once for every `screenshotBytes` it takes.
     static func screenshotsWorth(_ attachments: [Attachment], screenshotBytes: Int) -> Int {

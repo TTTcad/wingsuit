@@ -61,6 +61,8 @@ struct BackgroundHooks {
     var appAt: (CGPoint) -> MenuApp? = { _ in nil }
     /// Whether there is an app by exactly this name on the Mac, open or not.
     var isInstalled: (String) -> Bool = { _ in false }
+    /// The bundle identifier of that app.
+    var installedID: (String) -> String? = { _ in nil }
 
     /// There are no apps: what the self-test starts from, so it never uses the user's.
     static let none = BackgroundHooks(
@@ -150,13 +152,16 @@ struct BackgroundHooks {
         appAt: { place in
             PressedWindows.live(at: place, me: -1).first.flatMap { NSRunningApplication(processIdentifier: $0.processID) }.map(MenuApp.init)
         },
-        isInstalled: { name in
-            let file = name.lowercased().hasSuffix(".app") ? name : name + ".app"
-            guard !file.contains("/") else { return false }
-            let folders = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
-            return folders.contains { FileManager.default.fileExists(atPath: "\($0)/\(file)") }
-        }
+        isInstalled: { installed($0) != nil },
+        installedID: { installed($0).flatMap { Bundle(url: $0)?.bundleIdentifier } }
     )
+
+    private static func installed(_ name: String) -> URL? {
+        let file = name.lowercased().hasSuffix(".app") ? name : name + ".app"
+        guard !file.contains("/") else { return nil }
+        let folders = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+        return folders.map { URL(fileURLWithPath: "\($0)/\(file)") }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
 }
 
 /// Tells of every app that comes to the front, for as long as it is kept.

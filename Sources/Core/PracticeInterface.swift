@@ -26,6 +26,8 @@ final class PracticeInterface: @unchecked Sendable {
         var ignores: Set<ElementAttribute> = []
         var refuses: Set<ElementAttribute> = []
         var isGone = false
+        /// It alone gives no answer, whatever it is asked.
+        var isSilent = false
         /// What a press brings about, besides being noted; and what comes of its text being changed, or of it being picked.
         var onPress: ((Node) -> Void)?
         var onChange: ((Node) -> Void)?
@@ -117,7 +119,7 @@ final class PracticeInterface: @unchecked Sendable {
         if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         return locked {
             guard let node = node(element), !node.isGone else { return .failure(.gone) }
-            return isSilent ? .failure(.noAnswer) : .success(body(node))
+            return isSilent || node.isSilent ? .failure(.noAnswer) : .success(body(node))
         }
     }
 

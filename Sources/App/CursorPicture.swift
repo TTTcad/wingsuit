@@ -56,7 +56,7 @@ struct ArrowPicture {
     }
 
     /// The black part of the arrow, in points from the top left.
-    private static let shape: CGPath = {
+    static let shape: CGPath = {
         let path = CGMutablePath()
         let right = CGPoint(x: 14.2, y: 13.95)
         path.move(to: CGPoint(x: 5, y: 10))

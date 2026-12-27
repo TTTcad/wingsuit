@@ -142,6 +142,13 @@ enum ActionDescriber {
 
         case .learnTask:
             return ActionDescription(title: "Getting ready to watch you", symbol: "eye")
+
+        case .startHelper:
+            let name = preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
+            return ActionDescription(title: HelperWording.row(app: name.isEmpty ? "an app" : name, label: label ?? ""), symbol: "person.2")
+
+        case .waitForHelpers:
+            return ActionDescription(title: HelperWording.waiting(Helpers.atOnce), symbol: "person.2")
         }
     }
 
@@ -273,7 +280,7 @@ enum ActionDescriber {
         case .doActions:
             return listQuestion(input)
         case .screenshot, .highlight, .clearHighlights, .requestApproval, .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask,
-             .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
+             .listFiles, .readFile, .changeFiles, .newFile, .undoFiles, .startHelper, .waitForHelpers:
             return describe(toolName: tool.rawValue, input: input).title
         }
     }

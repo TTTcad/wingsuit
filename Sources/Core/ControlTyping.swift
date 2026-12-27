@@ -204,6 +204,20 @@ enum ControlTyping {
         return button(.defaultButton, named: "Return", in: window, ui)
     }
 
+    /// The buttons and links that Return or Space may press: the one that has the keyboard, and, but in a text of several lines, the one that
+    /// Return stands for in the window or the dialog over it. For whoever has to know before it does.
+    static func pressed(by key: NamedKey, typingIn kind: ControlKind?, window: AppElement, _ ui: AppInterface) -> [WindowControl] {
+        guard key == .returnKey || key == .space else { return [] }
+        let standsFor = key == .returnKey && kind != .textArea ? standing(for: .defaultButton, in: window, ui) : nil
+        return [WindowInUse.focus(in: window, ui), standsFor].compactMap { $0 }.flatMap { ControlHand.pressed(by: $0, in: window, ui) }
+    }
+
+    /// The button that a key stands for, in the dialog over a window or in the window itself.
+    private static func standing(for which: ElementAttribute, in window: AppElement, _ ui: AppInterface) -> AppElement? {
+        let sheets = (ui.value(window, .children)?.elements ?? []).prefix(100).filter { ui.value($0, .role)?.text == "AXSheet" }
+        return (sheets.reversed() + [window]).lazy.compactMap { ui.value($0, which)?.element }.first
+    }
+
     /// Esc, where a dialog has a button for it. Nil if only the key itself is left.
     static func pressEscape(window: AppElement, _ ui: AppInterface) -> ControlHand.Outcome? {
         button(.cancelButton, named: "Esc", in: window, ui)
@@ -211,8 +225,7 @@ enum ControlTyping {
 
     /// The button of a window, or of the dialog over it, that a key stands for.
     private static func button(_ which: ElementAttribute, named key: String, in window: AppElement, _ ui: AppInterface) -> ControlHand.Outcome? {
-        let sheets = (ui.value(window, .children)?.elements ?? []).prefix(100).filter { ui.value($0, .role)?.text == "AXSheet" }
-        guard let button = (sheets.reversed() + [window]).lazy.compactMap({ ui.value($0, which)?.element }).first else { return nil }
+        guard let button = standing(for: which, in: window, ui) else { return nil }
         guard ui.value(button, .isEnabled)?.flag != false else {
             return .cannot("\(key) stands for a button that is dimmed right now.")
         }

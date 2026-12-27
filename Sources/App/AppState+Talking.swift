@@ -31,7 +31,7 @@ extension AppState {
             await self?.takeKeyboardFromChat()
             return await handBack()
         }
-        session.hasMessagesClaudeHasNotRead = { [weak self] in self?.router.talk.additions.areUnread ?? false }
+        session.hasMessagesClaudeHasNotRead = { [weak self] in self.map { $0.router.talk.additions.areUnread || $0.reportsMessageID != nil } ?? false }
         session.onInterruptAnswered = { [weak self] answer in self?.interruptAnswered(answer) }
     }
 
@@ -303,12 +303,17 @@ extension AppState {
         case .sendWaiting:
             if sendAdditions() != nil { return awaitAnotherTurn(isSure: true) }
             // Claude Code has just ended. The report of that says so, in a moment.
-            let turn = turnCounter
-            Task {
-                await self.waitForExitReport()
-                guard self.phase == .working, self.turnCounter == turn else { return }
-                self.finishTurn(problem: "Claude Code stopped unexpectedly. Try again.")
-            }
+            failOnceClaudeCodeHasEnded()
+        }
+    }
+
+    /// Something could not be sent to Claude Code. Usually the report of its end comes first, and says why.
+    func failOnceClaudeCodeHasEnded() {
+        let turn = turnCounter
+        Task {
+            await self.waitForExitReport()
+            guard self.phase == .working, self.turnCounter == turn else { return }
+            self.finishTurn(problem: "Claude Code stopped unexpectedly. Try again.")
         }
     }
 
@@ -346,10 +351,11 @@ extension AppState {
     }
 
     /// Claude Code says what became of a stop. Pressed between two turns, there was nothing to stop, and what the user had
-    /// added no longer starts another: no more is coming.
+    /// added, or what helpers report, no longer starts another: no more is coming.
     func interruptAnswered(_ answer: ControlAnswer) {
-        guard phase == .stopping, awaitsAnotherTurn,
-              router.talk.additions.isAllHandedOver(answer.withdrawn ?? []) else { return }
+        let withdrawn = answer.withdrawn ?? []
+        guard phase == .stopping, awaitsAnotherTurn && router.talk.additions.isAllHandedOver(withdrawn)
+                || reportsMessageID.map({ id in withdrawn.contains { $0.caseInsensitiveCompare(id) == .orderedSame } }) == true else { return }
         session.nothingToInterrupt()
         finishTurn(stopped: true)
     }

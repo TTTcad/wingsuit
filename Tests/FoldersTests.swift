@@ -1156,8 +1156,8 @@ private func testToolsOnOffer() {
     section("Folders: the tools on offer")
     let files = ToolName.allCases.filter(\.worksWithFiles)
     expectEqual(files, [.listFiles, .readFile, .changeFiles, .newFile, .undoFiles])
-    expectEqual(ToolCatalog.offered(withFolders: true), ToolCatalog.tools)
-    expectEqual(Set(ToolCatalog.offered(withFolders: false).map(\.name)), Set(ToolName.allCases.filter { !$0.worksWithFiles }.map(\.rawValue)),
+    expectEqual(ToolCatalog.offered(withFolders: true, withHelpers: true), ToolCatalog.tools)
+    expectEqual(Set(ToolCatalog.offered(withFolders: false).map(\.name)), Set(ToolName.allCases.filter { !$0.worksWithFiles && !$0.managesHelpers }.map(\.rawValue)),
                 "without a folder, there are none for files")
     for tool in files {
         expect(!ActionBatch.tools.contains(tool), "\(tool.rawValue) is no part of a list of clicks")
@@ -1181,7 +1181,7 @@ private func testToolsOnOffer() {
     }
     let call = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_files","arguments":{}}}"#
     expectEqual(ask(call)?["error"]?["code"], .int(-32602), "a tool that isn't offered can't be called")
-    server.tools = ToolCatalog.offered(withFolders: true)
+    server.tools = ToolCatalog.offered(withFolders: true, withHelpers: true)
     expectEqual(ask(call)?["result"]?["content"]?.arrayValue?.first?["text"], "list_files", "once it is offered, it can")
     expectEqual(ask(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?["result"]?["tools"]?.arrayValue?.count, ToolName.allCases.count)
     expectEqual(ask(#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)?["result"]?["capabilities"]?["tools"]?["listChanged"],

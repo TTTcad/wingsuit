@@ -82,6 +82,19 @@ final class ToolRouter {
     }
     /// Carries out the learn_task tool (AppState+Teach.swift). Supplied by the app.
     var learnTask: () -> MCPToolResult = { .failure("Teaching isn't available.") }
+    /// Carries out start_helper and wait_for_helpers. This and the next three are supplied by HelperCenter.
+    var carryOutHelpers: (_ tool: ToolName, _ arguments: ToolArguments, _ useID: String?, _ stopped: @escaping () -> Bool) async -> MCPToolResult = { _, _, _, _ in
+        .failure("Helpers aren't available.")
+    }
+    /// Whether helpers are at work: the lead leaves the screen to the user then.
+    var helpersAreWorking: () -> Bool = { false }
+    /// What helpers report that have ended since the lead was last told, for the answer to its call. It counts as told from then on.
+    var takeHelperReports: () -> [MCPContent] = { [] }
+    /// Called as the user has said no to something, or hasn't answered, so that nothing more is done for this request. Before Claude
+    /// hears of it. If they said more than no, `talk.hasWordsForClaude` is true already.
+    var onRefused: () -> Void = {}
+    /// Called right before something is done at a place in a window in the background, with that place.
+    var onSpot: (HelperSpot) -> Void = { _ in }
     /// Counts the user's own clicks and key presses while Claude works.
     let userInput = UserInputWatch()
     /// What the user says or types while Claude works, which Claude gives way to (ToolRouter+Talking.swift).
@@ -112,7 +125,11 @@ final class ToolRouter {
     var frontBeforeAction: pid_t?
     var toldOfFullScreen: pid_t?
     /// Working in one app's window while the user goes on in another (ToolRouter+Background.swift).
-    let background = BackgroundWork()
+    let background: BackgroundWork
+    /// Set if this router is a helper's: what that may do, and where (ToolRouter+Helpers.swift).
+    let helper: HelperLimit?
+    /// Who else works in an app, or has just done so. Supplied by HelperCenter.
+    var occupant: (MenuApp) -> AppOccupant? = { _ in nil }
     var backgroundHooks = BackgroundHooks.current
     /// Called when Claude begins to work in an app in the background, and with nil once it no longer does.
     var onBackgroundChanged: (MenuApp?) -> Void = { _ in }
@@ -139,11 +156,18 @@ final class ToolRouter {
     /// Goes up with every request, so a tool call left over from an earlier
     /// request can tell that it no longer belongs.
     private(set) var turnSerial = 0
-    private var actionCount = 0
+    private(set) var actionCount = 0
     private var callCount = 0
+    /// How many of them there may be.
+    var maximumActions = ToolRouter.maximumActionsPerRequest
+    var maximumCalls = ToolRouter.maximumCallsPerRequest
+    /// How often Claude has read something more from the user.
+    private(set) var timesUserSaidMore = 0
     /// The user said no to something, or did not answer. Nothing more is done for this request, unless they
     /// say something more, and Claude has read that.
-    private(set) var wasRefused = false
+    private(set) var wasRefused = false {
+        didSet { if wasRefused, !oldValue { onRefused() } }
+    }
     /// The actions not done during this request because of that, by Claude Code's name for the call.
     private var refusedActions: Set<String> = []
     /// The actions that ended part-way during this request, such as a list of
@@ -174,10 +198,12 @@ final class ToolRouter {
     /// For Rewrite: during this request, keys go only to this app, where the text to type over is selected.
     private(set) var keysOnlyFor: SelectionSource?
 
-    init(capturer: ScreenCapturer, input: InputController, overlay: OverlayController) {
+    init(capturer: ScreenCapturer, input: InputController, overlay: OverlayController, background: BackgroundWork? = nil, helper: HelperLimit? = nil) {
         self.capturer = capturer
         self.input = input
         self.overlay = overlay
+        self.background = background ?? BackgroundWork()
+        self.helper = helper
         userInputCount = { [weak self] in self?.userInput.count ?? 0 }
         userTouchCount = { [weak self] in self?.userInput.touches ?? 0 }
         keyboardFocus = { [weak input] in KeyboardFocus.current(clicks: input?.mouse.presses.countOffChat ?? 0) }
@@ -193,7 +219,8 @@ final class ToolRouter {
     /// `display` is the one the floating bar is on: the one the user is looking at.
     func beginTurn(mode: AssistMode, ask: AskLevel = .standard, display: CGDirectDisplayID = CGMainDisplayID()) {
         self.mode = mode
-        if mode.mayOperate {
+        // A helper has neither the pointer nor the keyboard.
+        if mode.mayOperate, helper == nil {
             overlay.cursor.begin()    // ready before the first click needs it
             input.mouse.start()
             input.hand.start()
@@ -219,7 +246,7 @@ final class ToolRouter {
         frontBeforeAction = nil
         toldOfFullScreen = nil
         beginBackground()
-        userInput.start()
+        if helper == nil { userInput.start() }
         // The screen may have changed since the last request, so coordinates
         // must come from a screenshot taken during this one.
         lastMapping = mappingForTesting
@@ -294,6 +321,7 @@ final class ToolRouter {
     /// Claude has read something more from the user, which may change what it does next: an earlier no no longer
     /// keeps it from acting, and an earlier yes covers nothing more.
     func userSaidMore() {
+        timesUserSaidMore += 1
         wasRefused = false
         approvalCoversNextAction = false
         background.claudeHasRead()
@@ -350,9 +378,17 @@ final class ToolRouter {
         input.restoreInputSource()
     }
 
+    /// What has been done so far doesn't count any more, against how much may be.
+    func countAnew() { (actionCount, callCount) = (0, 0) }
+
     // MARK: Entry point
 
     func call(name: String, arguments: JSONValue, useID: String? = nil) async -> MCPToolResult {
+        guard let helper else { return await carryOut(name: name, arguments: arguments, useID: useID) }
+        return Self.withoutWaysOut(await carryOut(name: name, arguments: helper.inItsApp(name, arguments), useID: useID))
+    }
+
+    private func carryOut(name: String, arguments: JSONValue, useID: String?) async -> MCPToolResult {
         guard let tool = ToolName(rawValue: name) else {
             return .failure("Unknown tool \(name).")
         }
@@ -363,8 +399,9 @@ final class ToolRouter {
             return .failure(Self.stoppedMessage)
         }
         callCount += 1
-        if callCount > Self.maximumCallsPerRequest {
-            return .failure("This request has reached the limit of \(Self.maximumCallsPerRequest) steps. Stop and tell the user where things stand.")
+        if callCount > maximumCalls {
+            helper?.onOutOfSteps()
+            return .failure("This request has reached the limit of \(maximumCalls) steps. Stop and tell the user where things stand.")
         }
 
         // True once this call should go no further: the user pressed Stop, the
@@ -375,6 +412,11 @@ final class ToolRouter {
             return self.isCancelled || !self.isTurnActive || self.turnSerial != serial || self.stopIfAway()
         }
 
+        if let helper {
+            if let refusal = HelperRules.refusal(for: tool, hasPlace: background.isOn) { return .failure(refusal) }
+            await helper.giveWay(unless: stopped)
+            if stopped() { return .failure(Self.stoppedMessage) }
+        }
         // A list of nothing but waits goes by the rules for a wait.
         let operates = tool == .doActions ? ActionBatch.operatesComputer(arguments) : tool.operatesComputer
         // What the chosen mode does not allow (AssistModeRules.swift), whatever Claude tries.
@@ -394,6 +436,11 @@ final class ToolRouter {
             if !background.isOn, tool.usesScreen, let late = await offLimitsAppOpenedLate() { return .failure(late) }
             // The actions of a list count one by one, as each is done.
             if tool != .doActions, let limit = countAction() { return limit }
+        }
+        // Another Claude does the work, and this one goes on, or waits for it.
+        if tool.managesHelpers {
+            Log.write("Tool: \(name)")
+            return await carryOutHelpers(tool, ToolArguments(arguments), useID, stopped)
         }
         // In the background, everything goes a way of its own, which leaves the pointer, the keyboard and what is in
         // front to the user.
@@ -638,6 +685,10 @@ final class ToolRouter {
             return await changeFiles(tool, .object(arguments.members), useID: useID, stopped: stopped)
         case .learnTask:
             return learnTask()
+
+        case .startHelper, .waitForHelpers:
+            // They go their own way before (see `call`).
+            throw ToolFailure("\(tool.rawValue) can't be done here.")
         }
     }
 
@@ -1048,7 +1099,7 @@ final class ToolRouter {
         case .wait:
             _ = try WaitCall(arguments)
         case .screenshot, .highlight, .clearHighlights, .requestApproval, .useApp, .bringToFront, .doActions, .remember, .forget,
-             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
+             .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles, .startHelper, .waitForHelpers:
             break
         }
         if !background.isOn, arguments.has("control") { throw ToolFailure(BackgroundWording.noControls) }
@@ -1398,7 +1449,8 @@ extension ToolRouter {
             return await then(.done(waited, settle: .none), stopped)
 
         case .screenshot, .openApp, .openURL, .useApp, .bringToFront, .doActions, .highlight, .clearHighlights, .requestApproval,
-             .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles:
+             .remember, .forget, .watchFor, .setTimer, .stopWaiting, .learnTask, .listFiles, .readFile, .changeFiles, .newFile, .undoFiles,
+             .startHelper, .waitForHelpers:
             throw ToolFailure("\(tool.rawValue) cannot be part of a list.")
         }
     }
@@ -1438,7 +1490,8 @@ extension ToolRouter {
     /// Counts one more action. Returns what to tell Claude once there have been too many.
     func countAction() -> MCPToolResult? {
         actionCount += 1
-        guard actionCount > Self.maximumActionsPerRequest else { return nil }
-        return .failure("This request has reached the limit of \(Self.maximumActionsPerRequest) actions. Stop and tell the user where things stand.")
+        guard actionCount > maximumActions else { return nil }
+        helper?.onOutOfSteps()
+        return .failure("This request has reached the limit of \(maximumActions) actions. Stop and tell the user where things stand.")
     }
 }

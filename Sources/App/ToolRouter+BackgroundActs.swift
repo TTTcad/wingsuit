@@ -94,6 +94,7 @@ extension ToolRouter {
         try validate(step.tool, arguments)
         guard let place = background.place else { throw ToolFailure(BackgroundWording.needsPlace) }
         if OffLimits.contains(offLimitsApps(), place.app.bundleID) { throw ToolFailure(OffLimits.refusal(place.app.name)) }
+        if helper != nil, let refusal = try refusalForHelper(step.tool, arguments, in: place) { throw ToolFailure(refusal) }
         switch step.tool {
         case .click:
             let button = try arguments.optionalString("button")?.lowercased() ?? "left"
@@ -123,6 +124,16 @@ extension ToolRouter {
                 }
             }
         default: break
+        }
+    }
+
+    /// What a helper leaves to the lead, as far as the call itself tells.
+    private func refusalForHelper(_ tool: ToolName, _ arguments: ToolArguments, in place: BackgroundWork.Place) throws -> String? {
+        if let refusal = HelperRules.refusal(for: tool, hasPlace: true) { return refusal }
+        switch tool {
+        case .typeText: return HelperRules.refusal(toType: try textToType(arguments), pressesReturn: try arguments.optionalBool("press_enter") ?? false, in: place.app.bundleID)
+        case .pressKey: return try KeyPresses(arguments).combo.flatMap { HelperRules.refusal(for: $0, in: place.app.bundleID) }
+        default: return nil
         }
     }
 
@@ -242,16 +253,16 @@ extension ToolRouter {
             leaveBackground()
             return .notDone(OffLimits.refusal(place.app.name))
         }
-        if tool.operatesComputer || ActionLabel.given(in: arguments) != nil { onActing(ActionLabel.words(tool, arguments)) }
+        if tool.operatesComputer || ActionLabel.given(in: arguments) != nil { says(tool, arguments) }
         var presence = Presence.away
         if tool.operatesComputer {
             presence = await self.presence(in: place, stopped: stopped)
             // The user comes first in the window they are in: a click would take their caret, and another note their text.
             if presence == .here, background.front.moves.sinceAnything < Self.userComesFirstFor { return .cutShort(BackgroundWording.userIsHere) }
-            background.front.acting(in: place.app.processID)
+            background.front.acting(in: place.app.processID, by: background.worker)
             background.acted = (UsersMoves.now, backgroundHooks.openMenus(place.app.processID))
         }
-        defer { if tool.operatesComputer { background.front.acting(in: place.app.processID) } }
+        defer { if tool.operatesComputer { background.front.acting(in: place.app.processID, by: background.worker) } }
 
         switch tool {
         case .click:
@@ -263,6 +274,7 @@ extension ToolRouter {
                   case .success(let to) = try await pointNow(arguments, "to_x", "to_y", in: place) else { return .cutShort(BackgroundWording.changedSize) }
             if let said = await givingWayInBackground(place, stopped: stopped) { return said }
             if stopped() { return .notDone("Nothing was dragged. \(Self.stoppedMessage)") }
+            await pointOut(at: to, from: from, in: place)
             return await take(await place.ui.asking { ControlHand.selectText(from: from, to: to, in: window.element, $0) }, number: nil, settle: .light)
 
         case .scroll:
@@ -279,7 +291,7 @@ extension ToolRouter {
         case .wait:
             let call = try WaitCall(arguments)
             // In a list, the chat would go on saying what the action before it was.
-            if call.seconds > Self.shortWait { onActing(ActionLabel.words(tool, arguments)) }
+            if call.seconds > Self.shortWait { says(tool, arguments) }
             return .done(await waitInBackground(call, stopped: stopped), settle: .none)
 
         case .moveMouse: return .notDone(BackgroundWording.noPointer)
@@ -295,10 +307,12 @@ extension ToolRouter {
         }
         // Earlier actions of a list can have changed what is at that spot since the user allowed it.
         if let allowed, await place.ui.asking({ Self.controlAround(aim.element, in: aim.window, $0) })?.element != allowed { return .cutShort(BackgroundWording.changedWhileDeciding) }
+        if let refusal = await whyNotClicked(aim.element, in: aim.window, of: place) { return .notDone(refusal) }
         let sheet = aim.window == place.window?.element ? place.sheet : nil
         let click = ControlHand.Click(point: aim.point, times: min(max(try arguments.optionalInt("clicks") ?? 1, 1), 3), holding: try modifiers(arguments), sheet: sheet)
         if let said = await givingWayInBackground(place, stopped: stopped) { return said }
         if stopped() { return .notDone("Nothing was clicked. \(Self.stoppedMessage)") }
+        await pointOut(aim.element, at: aim.point, presses: click.times, in: place)
         let outcome = await working(place.ui, stopped: stopped, until: { await self.hasOpenMenu(place, from: aim.element) }) {
             ControlHand.click(aim.element, click, in: aim.window, $0)
         }
@@ -506,6 +520,7 @@ extension ToolRouter {
         let (vain, hasArrived) = await lastTry(in: field.element, text, chromes: chromes)
         if let said = await givingWayInBackground(place, stopped: stopped) { return said }
         if stopped() { return .notDone("Nothing was typed. \(Self.stoppedMessage)") }
+        await pointOut(field.element, in: place)
 
         var isSure = true
         let isLong = field.kind == .textArea, patience = place.engine.patience
@@ -547,6 +562,7 @@ extension ToolRouter {
         if stopped() { return .notDone("\(typed), but Return was not pressed. \(Self.stoppedMessage)") }
         // It sends what was typed, or starts a search: not once the user has said something else.
         if wordsEndKeys { return .cutShort("\(typed), but Return was not pressed: \(Self.userSpokeMidway)") }
+        if let refusal = await whyNotPressed(.returnKey, typingIn: field.kind, in: place) { return .cutShort("\(typed). Return was not pressed. \(refusal)") }
         switch await place.ui.asking({ ControlTyping.pressReturn(in: field.element, field.kind, window: window.element, $0) }) {
         case .done, .partly: return .done(typed + " and pressed Return.", settle: .pointer)
         case .cannot(let why): return .cutShort("\(typed). Return was not pressed: \(why)")
@@ -574,6 +590,8 @@ extension ToolRouter {
     private func sendText(_ text: String, into field: BackgroundWork.TypingPlace, _ name: String, _ place: BackgroundWork.Place,
                           stopped: @escaping () -> Bool) async -> ActOutcome? {
         let began = UsersMoves.now
+        // Return sends in a chat on a web page, and ⇧Return goes up a cell in a spreadsheet. Nothing tells one page from another, so the helper says which.
+        if helper != nil, text.contains(where: \.isNewline) { return .notDone(HelperRules.breaksAreKeys) }
         if let refusal = await whyNotNow(place, stopped: stopped) { return refusal }
         let userHasCome = userComes(to: place, since: began, stopped: stopped)
         let keys = BackgroundKeys(app: place.app.processID, post: backgroundHooks.post)
@@ -633,6 +651,9 @@ extension ToolRouter {
         }
         if let said = await givingWayInBackground(place, stopped: stopped) { return said }
         if stopped() { return .notDone("Nothing was pressed. \(Self.stoppedMessage)") }
+        if helper != nil, let refusal = HelperRules.refusal(for: combo, in: place.app.bundleID, isInField: field != nil) { return .notDone(refusal) }
+        if case .named(let key) = combo.key, let refusal = await whyNotPressed(key, typingIn: field?.kind, in: place) { return .notDone(refusal) }
+        await pointOut(field?.element, in: place)
         if let window = place.window, combo.modifiers.isEmpty, keys.times == 1 {
             var outcome: ControlHand.Outcome?
             if combo.key == .named(.returnKey) {
@@ -670,6 +691,7 @@ extension ToolRouter {
             guard let entry = way.last?.entry else { return nil }
             let titles = way.map(\.entry.title)
             if let refusal = BackgroundRules.refusal(action: entry.action) { return .notDone(BackgroundWording.cannot(refusal)) }
+            if helper != nil, let refusal = HelperRules.refusal(toChooseBy: titles) { return .notDone(refusal) }
             guard entry.isEnabled else {
                 return ended("\(MenuPath.shown(titles)) is dimmed now.", orElse: .notDone(BackgroundWording.cannot("\(keys) stands for \(MenuPath.shown(titles)), which is dimmed right now. Some of an app's menu items only work while it is in front.")))
             }
@@ -727,6 +749,10 @@ extension ToolRouter {
             if await userHasCome() { return .cutShort(time == 0 ? BackgroundWording.userIsHere : "Pressed \(combo.displayString) \(time) of \(times) times: \(BackgroundWording.userCameMidway)") }
             // Whether they come was waited for, for a moment perhaps.
             if stopped() { return wasStopped() }
+            // The one before can have brought up a dialog.
+            if time > 0, case .named(let named) = combo.key, let refusal = await whyNotPressed(named, typingIn: field?.kind, in: place) {
+                return .cutShort("Pressed \(combo.displayString) \(time) of \(times) times: \(refusal)")
+            }
             await sender.press(key.keyCode, key.flags)
             if time + 1 < times { await snooze(0.03) }
         }
@@ -770,6 +796,7 @@ extension ToolRouter {
         if let allowed, await place.ui.asking({ Self.controlAround(aim.element, in: aim.window, $0) })?.element != allowed { return .cutShort(BackgroundWording.changedWhileDeciding) }
         if let said = await givingWayInBackground(place, stopped: stopped) { return said }
         if stopped() { return .notDone("Nothing was scrolled. \(Self.stoppedMessage)") }
+        await pointOut(aim.element, at: aim.point, in: place)
         switch await place.ui.asking({ ControlScrolling.scroll(aim.element, way, notches: notches, in: aim.window, $0) }) {
         case .done(let words): return .done(words, settle: .light)
         case .gone: return .cutShort("Not done: that isn't in the window any more. Go by the new list.")
@@ -807,6 +834,7 @@ extension ToolRouter {
             case .found(let found): way = found
             }
             titles = way.map(\.entry.title)
+            if helper != nil, let refusal = HelperRules.refusal(toChooseBy: titles) { return .notDone(refusal) }
             // Reading the menus took a moment. Looked at once more right before the item is chosen.
             if let why = await whyNotNow(place, stopped: stopped) { return why }
             if stopped() { return .notDone("Nothing was chosen. \(Self.stoppedMessage)") }
@@ -831,13 +859,23 @@ extension ToolRouter {
         if let said = await givingWayInBackground(place, stopped: stopped) { return said }
         if stopped() { return .notDone("Nothing was chosen. \(Self.stoppedMessage)") }
         let name = ControlHand.words(control.kind, control.name)
-        let hooks = backgroundHooks, app = place.app.processID
-        background.lateMenu?.cancel()
-        let outcome = await place.ui.asking {
-            PopUpMenu.choose(path.titles[0], from: control.element, named: name, isOnPage: control.isInWebPage, openMenus: { hooks.openMenus(app) }, $0)
+        let hooks = backgroundHooks, app = place.app.processID, isHelper = helper != nil
+        await pointOut(control.element, presses: 1, in: place)
+        // Two of them open at once would take each other's keys.
+        let chosen = await background.front.turns.run { () -> PopUpMenu.Outcome? in
+            // The user can have gone on typing while somebody else had their turn.
+            let isQuiet: Bool? = await waiting(3, stopped, looking: 0.05) { moves.sinceKey >= pause ? true : nil }
+            guard isQuiet == true, !stopped() else { return nil }
+            background.lateMenu?.cancel()
+            let outcome = await place.ui.asking {
+                PopUpMenu.choose(path.titles[0], from: control.element, named: name, isOnPage: control.isInWebPage, refusal: { isHelper ? HelperRules.refusal(toChoose: $0) : nil },
+                                 openMenus: { hooks.openMenus(app) }, $0)
+            }
+            // Should it have stayed open all the same, whatever came of it.
+            if outcome != .opensNone { _ = await closeMenu(in: place, from: nil) }
+            return outcome
         }
-        // Should it have stayed open all the same, whatever came of it.
-        if outcome != .opensNone { _ = await closeMenu(in: place, from: nil) }
+        guard let outcome = chosen else { return stopped() ? .notDone("Nothing was chosen. \(Self.stoppedMessage)") : .cutShort(BackgroundWording.userTypesElsewhere) }
         switch outcome {
         case .chosen(let title): return .done("Chose “\(title)” in \(name).", settle: .pointer)
         case .problem(let problem): return .notDone(problem)
@@ -852,9 +890,11 @@ extension ToolRouter {
     /// Opens a web page in the user's browser, which stays where it is, and goes on there.
     private func openPageInBackground(_ arguments: ToolArguments, _ place: BackgroundWork.Place, stopped: @escaping () -> Bool) async throws -> ActOutcome {
         let (url, host) = try webAddress(arguments)
+        var hasOpened = false
         if let refusal = try offLimitsRefusal(.openURL, arguments, points: []) { return .notDone(refusal) }
         // Where the user is, the page would open over what they have in front of them.
         let opensIn = AppLookup.current.appForURL(url)
+        if let refusal = whyNotOpened(in: opensIn) { return .notDone(refusal) }
         if let opensIn, let front = backgroundHooks.frontApp(), front.bundleID == opensIn.bundleID, background.front.userIsIn(front.processID, backgroundHooks) {
             return .notDone(BackgroundWording.browserIsUsers(opensIn.name))
         }
@@ -862,12 +902,19 @@ extension ToolRouter {
         if let opensIn, opensIn.bundleID == place.app.bundleID { _ = await leadToWindow(place, .away) }
         if let said = await givingWayInBackground(place, stopped: stopped) { return said }
         if stopped() { return .notDone("Nothing was opened. \(Self.stoppedMessage)") }
-        background.front.acting(in: nil)
-        if SafeMode.isOn { openingRecorder?(.webPage(url)) }
         let hooks = backgroundHooks
         // macOS says which app took it once that has: one that hangs would keep Claude, and the next request, waiting for ever.
         let answer: MenuApp?
-        do { answer = try await inTime(15, stopped) { await hooks.openPage(url) } } catch {
+        do {
+            answer = try await background.front.turns.run {
+                if stopped() { throw CancellationError() }
+                hasOpened = true
+                background.front.acting(in: nil, by: background.worker)
+                if SafeMode.isOn { openingRecorder?(.webPage(url)) }
+                return try await inTime(15, stopped) { await hooks.openPage(url) }
+            }
+        } catch {
+            guard hasOpened else { return .notDone("Nothing was opened. \(Self.stoppedMessage)") }
             return stopped() ? .notDone("Opened \(host). \(Self.stoppedMessage)") : .cutShort("\(host) is slow to open and may still be on its way.")
         }
         guard let browser = answer else { return .notDone("The address could not be opened.") }
@@ -1010,7 +1057,7 @@ extension ToolRouter {
                     // Whatever it brings up gets a moment. Text is there as soon as it is put in.
                     if step.tool != .typeText, step.tool != .wait { await snooze(0.12) }
                     // An app the user keeps to themselves has come up because of it, and was hidden again.
-                    if background.front.broughtOffLimitsApp { return await stop("The rest was not done.", partly: true) }
+                    if background.front.broughtOffLimitsApp(for: background.worker) { return await stop("The rest was not done.", partly: true) }
                     // The rest was planned for the window that was there, with nothing over it.
                     if let followed = await followWindows(looksForDialog: true) {
                         return await stop("\(followed) The rest was not done: it was meant for the window before.", partly: true)

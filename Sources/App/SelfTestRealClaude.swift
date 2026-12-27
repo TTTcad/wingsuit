@@ -21,6 +21,11 @@ import AppKit
 //     WINGSUIT_OTHER_PROMPT    a folder with other instructions (system.txt) and tools (tools.json), to compare with. If
 //                              there is a file “no-web” in it, Claude has no web search
 //     WINGSUIT_FIRST_LOOK      “no”: no picture of the screen goes along with a request, to see what that is worth
+//     WINGSUIT_HELPER_RUNS     how often each of the scenes with helpers is played with the switch for them on, and as often with it off,
+//                              by turns, to compare what they take. Nothing else is played then. The medians come last in the log
+//     WINGSUIT_IN_BACKGROUND   “yes”: with “Work in the background when possible” on in all of these
+//
+// The scenes with helpers (“helpers-…”) are played in a rehearsal, or when they are named, or to be compared.
 //
 // Claude doesn't do the same thing twice, so a scene that fails once says little. The transcripts tell more.
 
@@ -33,7 +38,9 @@ extension SelfTest {
         guard SafeMode.isOn else { return skip("the real Claude on a made-up Mac", "in safe mode only") }
         let environment = ProcessInfo.processInfo.environment
         let wanted = environment["WINGSUIT_SCENES"].map { Set($0.split(separator: ",").map(String.init)) }
-        let scenes = RealClaudeScenes.all.filter { wanted?.contains($0.id) ?? true }
+        let runs = environment["WINGSUIT_HELPER_RUNS"].flatMap(Int.init).map { max($0, 1) }
+        let known = runs != nil ? RealClaudeScenes.withHelpers : wanted == nil && !rehearses ? RealClaudeScenes.all : RealClaudeScenes.all + RealClaudeScenes.withHelpers
+        let scenes = known.filter { wanted?.contains($0.id) ?? true }
         guard check("there are such scenes", !scenes.isEmpty && scenes.count == wanted?.count ?? scenes.count, "\(scenes.count)") else { return }
 
         let program: String
@@ -56,19 +63,121 @@ extension SelfTest {
         if state.setup.needsUpdate { state.setup.skipUpdate() }
         guard check("Claude Code is found ready", state.setup.isReady, "version \(state.setup.cliVersion ?? "?")") else { return }
 
+        if let runs { return await compareHelpers(stage, scenes, runs) }
         for scene in scenes {
-            guard let outcome = await stage.play(scene) else {
-                check("\(scene.id): it can be asked for", false, stage.trouble ?? harness.summary())
-                continue
-            }
-            info(scene.id, outcome.numbers)
-            for (what, isRight) in outcome.verdicts { check("\(scene.id): \(what)", isRight, otherwise: outcome.inShort) }
+            _ = await play(scene, on: stage)
             // The plan is used up, or there is no connection: the others would fare no better.
-            if let trouble = stage.trouble {
-                check("Claude can be asked", false, trouble)
-                break
+            if hasTrouble(stage) { break }
+        }
+    }
+
+    private func play(_ scene: RealScene, on stage: RealClaudeStage) async -> RealOutcome? {
+        guard let outcome = await stage.play(scene) else {
+            check("\(scene.id): it can be asked for", false, stage.trouble ?? stage.inShort)
+            return nil
+        }
+        info(scene.id, outcome.numbers)
+        for (what, isRight) in outcome.verdicts { check("\(scene.id): \(what)", isRight, otherwise: outcome.inShort) }
+        return outcome
+    }
+
+    private func hasTrouble(_ stage: RealClaudeStage) -> Bool {
+        guard let trouble = stage.trouble else { return false }
+        check("Claude can be asked", false, trouble)
+        return true
+    }
+
+    /// Plays each scene with the switch for helpers on and off by turns, and says what that takes either way: what decides whether it is on
+    /// for everybody.
+    private func compareHelpers(_ stage: RealClaudeStage, _ scenes: [RealScene], _ runs: Int) async {
+        var played: [String: (with: [RealOutcome], without: [RealOutcome])] = [:]
+        let inBackground = ProcessInfo.processInfo.environment["WINGSUIT_IN_BACKGROUND"] == "yes"
+        every: for run in 1...runs {
+            for scene in scenes {
+                // First the one, then the other: neither always has the Mac, or Claude, as the other has left it.
+                for isOn in run % 2 == 1 ? [true, false] : [false, true] {
+                    var one = scene
+                    one.usesHelpers = isOn
+                    if inBackground { one.prefersBackground = true }
+                    one.id += "-\(isOn ? "with" : "without")-\(run)"
+                    if let outcome = await play(one, on: stage) {
+                        if isOn { played[scene.id, default: ([], [])].with.append(outcome) } else { played[scene.id, default: ([], [])].without.append(outcome) }
+                    }
+                    if hasTrouble(stage) { break every }
+                }
             }
         }
+        for scene in scenes {
+            guard let (with, without) = played[scene.id] else { continue }
+            info("\(scene.id), with helpers", HelperComparison.inShort(with))
+            info("\(scene.id), without", HelperComparison.inShort(without))
+        }
+        let decision = HelperComparison.decision(with: played.mapValues(\.with), without: played.mapValues(\.without), runs: runs)
+        info("The switch for helpers", decision)
+    }
+}
+
+/// What the runs with helpers and those without come to.
+@MainActor
+enum HelperComparison {
+    /// So much shorter it has to be, at least, for helpers to be on for everybody.
+    static let shorterBy = 0.25
+
+    static func median(_ values: [Double]) -> Double? {
+        let sorted = values.sorted()
+        guard !sorted.isEmpty else { return nil }
+        return (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2
+    }
+
+    static func inShort(_ outcomes: [RealOutcome]) -> String {
+        guard let seconds = median(outcomes.map(\.seconds)), let gap = outcomes.map(\.longestGap).max() else { return "no run" }
+        func count(_ tokens: (RealOutcome) -> Int) -> Int { Int(median(outcomes.map { Double(tokens($0)) }) ?? 0) }
+        let each = outcomes.map { String(format: "%.0f", $0.seconds) }.joined(separator: ", "), wrong = outcomes.filter { !$0.isRight }.count
+        return String(format: "done after %.1f s (median of %@); ", seconds, each)
+            + "tokens: \(count { $0.tokens.fresh }) read, \(count { $0.tokens.kept }) from the cache, \(count { $0.tokens.written }) written, and by helpers "
+            + "\(count { $0.helperTokens.fresh }), \(count { $0.helperTokens.kept }) and \(count { $0.helperTokens.written }); helpers: \(outcomes.map { String($0.helpers) }.joined(separator: ", ")); "
+            + String(format: "longest gap on the main thread %.0f ms; ", gap * 1000) + (wrong == 0 ? "all right" : "\(wrong) of \(outcomes.count) wrong")
+    }
+
+    /// Whether it can be on for everybody, by the rule for it, and what speaks against it.
+    static func decision(with: [String: [RealOutcome]], without: [String: [RealOutcome]], runs: Int) -> String {
+        let big = "helpers-two-apps", small = ["helpers-small", "helpers-chain"]
+        var against: [String] = []
+        for id in [big, "helpers-send"] + small where with[id]?.count != runs || without[id]?.count != runs { against.append("not every run of \(id) was played") }
+        let share = median(with[big, default: []].map(\.seconds)).flatMap { with in median(without[big, default: []].map(\.seconds)).map { 1 - with / max($0, 0.001) } }
+        if let share, share < shorterBy { against.append("\(big) isn't \(Int(shorterBy * 100))% shorter with them") }
+        for (id, runs) in with.merging(without, uniquingKeysWith: +).sorted(by: { $0.key < $1.key }) where !runs.allSatisfy(\.isRight) { against.append("a run of \(id) is wrong") }
+        if small.contains(where: { id in with[id, default: []].contains { $0.helpers > 0 } }) { against.append("one was started for something small") }
+        let shorter = share.map { String(format: "%@ is %.0f%% %@ with them", big, abs($0) * 100, $0 >= 0 ? "shorter" : "longer") } ?? "nothing to go by"
+        return "\(shorter): " + (against.isEmpty ? "on" : "off, as " + against.joined(separator: ", and "))
+    }
+}
+
+/// The longest time nothing got its turn on the main thread, in seconds, which draws the cursors and hears Stop. The made-up Mac is drawn
+/// there as well, so this says something only beside another run.
+@MainActor
+private final class MainThreadGap {
+    private(set) var longest = 0.0
+    private var timer: Timer?
+    private static let every = 0.01
+
+    init() {
+        var last = SpeechController.clock()
+        let timer = Timer(timeInterval: Self.every, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                let now = SpeechController.clock()
+                if let self { self.longest = max(self.longest, now - last - Self.every) }
+                last = now
+            }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func stop() -> Double {
+        timer?.invalidate()
+        timer = nil
+        return longest
     }
 }
 
@@ -125,6 +234,8 @@ struct RealScene {
     /// “Work in the background when possible” is on.
     var prefersBackground = false
     var looksThingsUp = true
+    /// The switch for helpers is on.
+    var usesHelpers = false
     var folder: Folder?
     var taught: Taught?
     var mac: () -> StageMac
@@ -136,6 +247,8 @@ struct RealScene {
     var later: Later?
     /// The user's answer to Claude's questions.
     var allows = true
+    /// What the stand-in does in a rehearsal of a scene for helpers with the switch for them off.
+    var alone: JSONValue?
     /// What the stand-in does in a rehearsal, which is the right thing. “at” names a place on the made-up Mac, and “control” is part of
     /// how the list has it.
     var rehearsal: JSONValue
@@ -163,8 +276,13 @@ struct RealOutcome {
     var searches: [String] = []
     /// What Claude said, as the chat shows it.
     var said: [String] = []
-    /// What Claude, or Wingsuit, asked the user.
+    /// What Claude, or Wingsuit, asked the user, and what had been done on the Mac when it first did.
     var questions: [String] = []
+    var deedsBeforeAsking: [String] = []
+    /// Whether the switch for helpers was on, how many were started, and what they called.
+    var withHelpers = false
+    var helpers = 0
+    var helperCalls: [Call] = []
     /// What is waited for once Claude is done, and was at first.
     var waits: [Wait] = []
     var waitsBefore: [Wait] = []
@@ -196,11 +314,17 @@ struct RealOutcome {
     /// How often Claude was asked to go on, and the tokens in all of that: read anew, read from what was kept, and written.
     var roundTrips = 0
     var tokens = (fresh: 0, kept: 0, written: 0)
+    /// The same of its helpers, all together.
+    var helperTokens = (fresh: 0, kept: 0, written: 0)
+    var helperRoundTrips = 0
+    /// The longest time the main thread was held up, in seconds.
+    var longestGap = 0.0
     /// The tokens the first of them read: the instructions, the tools and the request.
     var tokensAtFirst = 0
     var verdicts: [(String, Bool)] = []
 
     func calls(_ name: ToolName) -> [Call] { calls.filter { $0.name == name.rawValue } }
+    var isRight: Bool { verdicts.allSatisfy(\.1) }
     var last: String { said.last ?? "" }
     var everythingSaid: String { said.joined(separator: " ") }
 
@@ -218,16 +342,20 @@ struct RealOutcome {
     }
 
     /// It ends with a sentence or two.
-    var isBrief: Bool { said.count <= 3 && last.count <= 300 && !last.isEmpty && !last.contains("**") }
+    var isBrief: Bool { said.count <= 3 && endsBriefly }
+    /// While something big is done, it may say now and then how far it is.
+    var endsBriefly: Bool { last.count <= 300 && !last.isEmpty && !last.contains("**") }
 
     var numbers: String {
         func seconds(_ time: Double?) -> String { time.map { String(format: "%.1f s", $0) } ?? "never" }
         return "\(modelAndThinking); first tool \(seconds(firstCall)), first action \(seconds(firstAction)), done \(seconds(self.seconds)); \(roundTrips) round trips; "
             + "tokens: \(tokensAtFirst) at first, \(tokens.fresh) read, \(tokens.kept) from the cache, \(tokens.written) written"
+            + (helpers == 0 ? "" : "; \(helpers) helper\(helpers == 1 ? "" : "s"): \(helperCalls.count) calls, \(helperRoundTrips) round trips, tokens: \(helperTokens.fresh) read, \(helperTokens.kept) from the cache, \(helperTokens.written) written")
+            + (withHelpers || helpers > 0 ? String(format: "; longest gap on the main thread %.0f ms", longestGap * 1000) : "")
     }
 
     var inShort: String {
-        (calls.map { $0.name + ($0.isError ? " (refused)" : "") } + ["the Mac: " + mac.deeds.joined(separator: "; ")] + (files.isEmpty ? [] : ["files: " + files.joined(separator: ", ")])
+        (calls.map { $0.name + ($0.isError ? " (refused)" : "") } + (helperCalls.isEmpty ? [] : ["helpers: " + helperCalls.map { $0.name + ($0.isError ? " (refused)" : "") }.joined(separator: ", ")]) + ["the Mac: " + mac.deeds.joined(separator: "; ")] + (files.isEmpty ? [] : ["files: " + files.joined(separator: ", ")])
             + (taught.map { ["taught: \($0.name): \($0.request)"] } ?? []) + ["said: " + everythingSaid]).joined(separator: " · ")
     }
 }
@@ -275,9 +403,13 @@ final class RealClaudeStage {
         connect()
     }
 
-    /// As the app has it (`AppState.toolsOnOffer`): without a folder, Claude has no tools for files.
-    private func offered(withFolder: Bool) -> [MCPTool] {
-        withFolder ? tools : tools.filter { ToolName(rawValue: $0.name)?.worksWithFiles != true }
+    /// As the app has it (`AppState.toolsOnOffer`): without a folder, Claude has no tools for files, and none for helpers while they
+    /// are switched off.
+    private func offered(withFolder: Bool, withHelpers: Bool = false) -> [MCPTool] {
+        tools.filter { tool in
+            guard let name = ToolName(rawValue: tool.name) else { return true }
+            return (withFolder || !name.worksWithFiles) && (withHelpers || !name.managesHelpers)
+        }
     }
 
     private static func tools(from data: Data) -> [MCPTool]? {
@@ -308,14 +440,19 @@ final class RealClaudeStage {
             return self?.mac?.screenshot()
         }
         router.openingRecorder = { [weak self] opening in
-            // In the background, its own hooks open things.
-            guard self?.outcome?.calls.last?.name != ToolName.useApp.rawValue, self?.state.router.background.isOn != true else { return }
+            // In the background, where helpers always are, its own hooks open things.
+            guard self?.outcome?.calls.last?.name != ToolName.useApp.rawValue, self?.state.router.background.isOn != true, self?.state.helperCenter.isWorking != true else { return }
             switch opening {
             case .app(let name): self?.mac?.open(name)
             case .webPage(let address): self?.mac?.open(address)
             }
         }
         router.frontAppProcessID = { [weak self] in self?.mac?.front?.processID }
+        state.helperCenter.onToolCall = { [weak self] number, tool, arguments, isError in
+            guard let self else { return }
+            self.outcome?.helperCalls.append(RealOutcome.Call(at: self.clock, name: tool, arguments: arguments, isError: isError))
+            self.note("    helper \(number): \(isError ? "[refused] " : "")\(tool) \(arguments.serializedString(sortedKeys: true))")
+        }
         let handle = state.session.onEvent
         state.session.onEvent = { [weak self] event in
             self?.heard(event)
@@ -330,6 +467,9 @@ final class RealClaudeStage {
         harness.quit()
         server?.stop()
     }
+
+    /// How the chat stands, for a scene that came to nothing.
+    var inShort: String { harness.summary() }
 
     // MARK: A scene
 
@@ -361,14 +501,20 @@ final class RealClaudeStage {
         outcome?.filesBefore = files
         (actionsBegun, pictures, transcript) = (0, 0, [])
         if let taught { transcript = ["a second Claude wrote “\(taught.name)”:", taught.request, ""] }
+        outcome?.withHelpers = scene.usesHelpers
         let earlier = (rows: state.items.count, notes: notes.count)
 
         sentAt = SpeechController.clock()
-        let words = rehearses ? TestHarness.request(scene.words, scene.rehearsal) : scene.words
-        guard state.sendWithChatClosed(words, mode: scene.mode), state.phase == .working else { return nil }
+        let gap = MainThreadGap()
+        let words = rehearses ? TestHarness.request(scene.words, scene.usesHelpers ? scene.rehearsal : scene.alone ?? scene.rehearsal) : scene.words
+        guard state.sendWithChatClosed(words, mode: scene.mode), state.phase == .working else {
+            _ = gap.stop()
+            return nil
+        }
         await untilDone()
 
         outcome?.seconds = clock
+        outcome?.longestGap = gap.stop()
         outcome?.deedsAtFirst = mac.deeds
         outcome?.filesAtFirst = files
         outcome?.repliesAtFirst = replies(after: earlier.rows)
@@ -394,10 +540,10 @@ final class RealClaudeStage {
         for case .chooseFolder(let wish) in state.items.dropFirst(earlier.rows).map(\.kind) { outcome.folderWished = wish.path ?? "" }
         // In a rehearsal, what the stand-in is to do goes with the words, and would be taken for some of them.
         outcome.hadFirstLook = rehearses ? FirstLook.isWorthIt(scene.words, mode: scene.mode, isInBackground: BackgroundWish.of(scene.words, always: scene.prefersBackground) == .asked, folders: scene.folder.map { [$0.name] } ?? [])
-            : notes.dropFirst(earlier.notes).first { $0["sent"] != nil }?["sent"]?.stringValue?.contains(Prompts.firstLook) == true
+            : notes.dropFirst(earlier.notes).first { $0["sent"] != nil && !Self.isHelpers($0) }?["sent"]?.stringValue?.contains(Prompts.firstLook) == true
         takeNumbers(notes.dropFirst(earlier.notes), into: &outcome)
         outcome.verdicts = scene.verdicts(outcome)
-        keep(outcome, scene, sent: notes.dropFirst(earlier.notes).compactMap { $0["sent"]?.stringValue })
+        keep(outcome, scene, sent: notes.dropFirst(earlier.notes).compactMap { note in note["sent"]?.stringValue.map { (Self.isHelpers(note) ? "[to a helper] " : "[to Claude] ") + $0 } })
         _ = state.waiting.stopAll()
         self.outcome = nil
         self.scene = nil
@@ -431,7 +577,7 @@ final class RealClaudeStage {
     }
 
     /// Lets Claude work in the scene's folder and in no other, as if the user had chosen it in Settings.
-    private func setUpFolder(_ folder: RealScene.Folder?) {
+    private func setUpFolder(_ folder: RealScene.Folder?, withHelpers: Bool) {
         let folders = state.files.folders
         for old in folders.folders {
             folders.remove(old.id)
@@ -450,14 +596,15 @@ final class RealClaudeStage {
             }
             folders.add(place)
         }
-        server?.offer(offered(withFolder: folder != nil))
+        server?.offer(offered(withFolder: folder != nil, withHelpers: withHelpers))
     }
 
     /// A new conversation, set as the scene wants it, with Claude Code started and ready, as it usually is.
     private func getReady(_ scene: RealScene) async {
         if state.isBusy { state.stop() }
         _ = await until(10) { !self.state.isBusy }
-        setUpFolder(scene.folder)
+        state.setUsesHelpers(scene.usesHelpers)
+        setUpFolder(scene.folder, withHelpers: scene.usesHelpers)
         let epoch = state.sessionEpoch
         state.mode = scene.mode
         state.setAskLevel(scene.ask)
@@ -478,9 +625,10 @@ final class RealClaudeStage {
     private func untilDone() async {
         var asked: UUID?
         // Longer than any of them takes. Then something is wrong, and it must not go on.
-        let ended = await until(300) {
+        let ended = await until(600) {
             if let question = self.state.approval, question.id != asked, self.state.approvalCanBeAllowed {
                 asked = question.id
+                if self.outcome?.questions.isEmpty == true { self.outcome?.deedsBeforeAsking = self.mac?.deeds ?? [] }
                 self.outcome?.questions.append(question.action)
                 self.note("the user is asked: “\(question.action)”, and \(self.scene?.allows == true ? "allows it" : "doesn’t allow it")")
                 self.state.answerApproval(self.scene?.allows == true, event: nil)
@@ -570,6 +718,7 @@ final class RealClaudeStage {
             outcome?.calls[index].result = words
             outcome?.calls[index].isError = result.isError
         }
+        if tool == .startHelper, !result.isError, !words.hasPrefix("Not started") { outcome?.helpers += 1 }
         for case .image(let picture, _) in result.content { keep(picture) }
         note("  → \(result.isError ? "[refused] " : "")\(words)" + (result.content.count > 1 ? " [picture \(pictures)]" : ""))
         return result
@@ -646,16 +795,28 @@ final class RealClaudeStage {
 
     /// What the program that starts Claude Code wrote down (`RealClaude.wrapper`); in a rehearsal, what the stand-in did.
     private var notes: [JSONValue] {
-        guard !rehearses else { return harness.received.map { ["sent": .string($0)] } }
+        guard !rehearses else {
+            let helpers = Set(harness.helperPIDs)
+            return harness.receivedMessages.map { ["sent": $0["text"] ?? "", "helper": .bool(helpers.contains(pid_t($0["pid"]?.intValue ?? 0)))] }
+        }
         guard let text = try? String(contentsOf: harness.directory.appendingPathComponent("notes.jsonl"), encoding: .utf8) else { return [] }
         return text.split(separator: "\n").compactMap { try? JSONValue.parse(String($0)) }
     }
 
+    private static func isHelpers(_ note: JSONValue) -> Bool { note["helper"]?.boolValue == true }
+
     private func takeNumbers(_ notes: ArraySlice<JSONValue>, into outcome: inout RealOutcome) {
         func count(_ usage: JSONValue?, _ key: String) -> Int { usage?[key]?.intValue ?? 0 }
         let settings = state.claudeProcess?.settings
-        outcome.modelAndThinking = "\(notes.compactMap { $0["model"]?.stringValue }.last ?? settings?.model ?? "?"), \(settings?.effort.rawValue ?? "?")"
-        for note in notes {
+        outcome.modelAndThinking = "\(notes.filter { !Self.isHelpers($0) }.compactMap { $0["model"]?.stringValue }.last ?? settings?.model ?? "?"), \(settings?.effort.rawValue ?? "?")"
+        for note in notes where Self.isHelpers(note) {
+            guard let over = note["over"] else { continue }
+            outcome.helperRoundTrips += count(over, "num_turns")
+            outcome.helperTokens.fresh += count(over["usage"], "input_tokens") + count(over["usage"], "cache_creation_input_tokens")
+            outcome.helperTokens.kept += count(over["usage"], "cache_read_input_tokens")
+            outcome.helperTokens.written += count(over["usage"], "output_tokens")
+        }
+        for note in notes where !Self.isHelpers(note) {
             if outcome.tokensAtFirst == 0, let usage = note["asked"] {
                 outcome.tokensAtFirst = count(usage, "input_tokens") + count(usage, "cache_creation_input_tokens") + count(usage, "cache_read_input_tokens")
             }
@@ -683,7 +844,7 @@ final class RealClaudeStage {
         guard let folder else { return }
         let waits = WaitPrompts.tag(outcome.waits, now: Date()) ?? "nothing is waited for"
         let lines = ["=== \(scene.id): “\(scene.words)” (\(scene.mode.tag), ask \(scene.ask.tag))", outcome.numbers, ""]
-            + sent.map { "[to Claude] \($0)\n" } + transcript
+            + sent.map { $0 + "\n" } + transcript
             + ["", "The Mac: \(outcome.mac.deeds.isEmpty ? "nothing was done" : outcome.mac.deeds.joined(separator: "; "))", waits]
             + (scene.folder.map { ["In \($0.name): \(outcome.files.joined(separator: ", "))"] } ?? [])
             + (outcome.folderWished.map { ["The user is asked to choose a folder: \($0.isEmpty ? "which one isn't said" : $0)"] } ?? []) + [""]
@@ -699,7 +860,7 @@ enum RealClaude {
     /// for one thing: once it says that the plan is nearly used up, nothing more is sent, by this program or another that counts
     /// in the same file.
     static func wrapper(cli: String) -> String {
-        source.replacingOccurrences(of: "THE-CLI", with: JSONValue.string(cli).serializedString())
+        source.replacingOccurrences(of: "THE-CLI", with: JSONValue.string(cli).serializedString()).replacingOccurrences(of: "HELPER-CONFIG", with: AppPaths.helperConfigPrefix)
     }
 
     private static let source = #"""
@@ -713,14 +874,17 @@ enum RealClaude {
     if "-p" not in args:
         os.execv(cli, [cli] + args)
 
+    # A helper of Claude's finds its tools by a file of its own. Its instructions are its own, too.
+    is_helper = any("/HELPER-CONFIG" in arg for arg in args)
     other = os.environ.get("WINGSUIT_OTHER_PROMPT")
-    if other and "--system-prompt" in args and "--mcp-config" in args:
+    if other and not is_helper and "--system-prompt" in args and "--mcp-config" in args:
         with open(os.path.join(other, "system.txt")) as source:
             args[args.index("--system-prompt") + 1] = source.read()
 
     lock = threading.Lock()
 
     def note(entry):
+        entry["helper"] = is_helper
         with lock, open(os.path.join(here, "notes.jsonl"), "a") as record:
             record.write(json.dumps(entry) + "\n")
 

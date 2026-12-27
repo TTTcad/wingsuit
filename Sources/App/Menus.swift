@@ -66,9 +66,9 @@ final class MenuController: NSObject, NSMenuDelegate {
             .sink { [weak self] activity in self?.show(activity) }
             .store(in: &watchers)
         // Where Claude is at work in the background is said too.
-        app.$backgroundApp.combineLatest(app.$leavesScreenToUser).sink { [weak self] name, isInBackground in
+        app.$backgroundApp.combineLatest(app.$leavesScreenToUser, app.$helpers).sink { [weak self] name, isInBackground, helpers in
             guard let self else { return }
-            self.background = isInBackground ? BackgroundWording.tip(name) : nil
+            self.background = Self.background(name, isInBackground: isInBackground, helpers)
             self.show(self.shown)
         }.store(in: &watchers)
     }
@@ -76,6 +76,11 @@ final class MenuController: NSObject, NSMenuDelegate {
     /// What the icon says now, and what it says instead while Claude works in the background.
     private var shown = Activity.resting
     private var background: String?
+
+    /// - Parameter name: the app Claude itself works in, if it is in one.
+    static func background(_ name: String?, isInBackground: Bool, _ helpers: [HelperOnShow]) -> String? {
+        isInBackground || !helpers.isEmpty ? HelperWording.tip(HelperOnShow.apps(name, helpers)) : nil
+    }
 
     /// What the menu bar icon can say.
     enum Activity: CaseIterable {
@@ -190,8 +195,10 @@ final class MenuController: NSObject, NSMenuDelegate {
         let busy = app.isBusy
 
         if app.phase == .working {
-            if app.leavesScreenToUser {
-                let place = NSMenuItem(title: BackgroundWording.menuLine(app.backgroundApp), action: nil, keyEquivalent: "")
+            let places = (app.leavesScreenToUser ? [BackgroundWording.menuLine(app.backgroundApp)] : [])
+                + app.helpers.map { HelperWording.row(app: $0.app, label: $0.label) }
+            for words in places {
+                let place = NSMenuItem(title: words, action: nil, keyEquivalent: "")
                 place.isEnabled = false
                 menu.addItem(place)
             }

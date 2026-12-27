@@ -232,6 +232,10 @@ final class AppState: ObservableObject {
     @Published private(set) var doesSimpleThingsInstantly: Bool
     /// Claude works in one app's window while the user goes on in another, whenever it can (Settings).
     @Published private(set) var worksInBackground: Bool
+    /// Claude can have helpers do parts of a big request (Settings); see HelperCenter.swift.
+    @Published private(set) var usesHelpers: Bool
+    /// The helpers at work, in the order they were started.
+    @Published private(set) var helpers: [HelperOnShow] = []
     /// The app Claude is working in that way right now, by name.
     @Published private(set) var backgroundApp: String?
     /// The user keeps the screen, the pointer and the keyboard during the request in progress, as far as is known:
@@ -314,6 +318,10 @@ final class AppState: ObservableObject {
     private let capturer = ScreenCapturer()
     private let input = InputController()
     private(set) lazy var router = ToolRouter(capturer: capturer, input: input, overlay: overlay)
+    /// Shows where Claude and its helpers are at work in the background.
+    let helperCursors = HelperCursorController()
+    /// The helpers of the request in progress; see AppState+Helpers.swift.
+    private(set) lazy var helperCenter = HelperCenter(lead: router, cursors: helperCursors)
     /// Does simple things right away; see AppState+Instant.swift.
     private(set) lazy var instant = InstantRunner(input: input)
     /// The chat had the keyboard when it was handed to the app in front, for keys pressed there instantly.
@@ -398,6 +406,7 @@ final class AppState: ObservableObject {
         static let looksThingsUp = "looksThingsUp"
         static let doesSimpleThingsInstantly = "doesSimpleThingsInstantly"
         static let worksInBackground = "worksInBackground"
+        static let usesHelpers = "usesHelpers"
     }
 
     // MARK: Bookkeeping
@@ -429,12 +438,19 @@ final class AppState: ObservableObject {
     private var turnAttachments: [Attachment] = []
     /// How much Claude had said by the time its latest turn began, as what the user adds can start another; and by the
     /// time it had last read something they added.
-    private var textsBeforeTurn = 0
+    var textsBeforeTurn = 0
     private var textsBeforeReading = 0
     /// What is in the text field was typed there during the request in progress, or said: it is for that.
     var draftIsForTurn = false
     /// Claude Code is about to start another turn for the request in progress, with what the user added to it.
     var awaitsAnotherTurn = false
+    /// A turn of Claude's is over and the request isn't, as helpers are still at work or Claude hasn't heard what they report. Until
+    /// Wingsuit has sent it the next message.
+    var isBetweenTurns = false
+    /// The message with what helpers report that Claude Code has just been sent, as long as nothing has come of it.
+    var reportsMessageID: String?
+    /// How the helpers of the request in progress ended, by the calls that started them.
+    var helperEnds: [String: TranscriptItem.ActionState] = [:]
     /// Go up whenever such a turn is awaited, or typing in the chat while Claude works begins or ends, so late timers can
     /// tell they are out of date.
     var anotherTurnSerial = 0
@@ -629,6 +645,7 @@ final class AppState: ObservableObject {
         looksThingsUp = defaults.object(forKey: Keys.looksThingsUp) as? Bool ?? true
         doesSimpleThingsInstantly = defaults.object(forKey: Keys.doesSimpleThingsInstantly) as? Bool ?? true
         worksInBackground = defaults.bool(forKey: Keys.worksInBackground)
+        usesHelpers = defaults.object(forKey: Keys.usesHelpers) as? Bool ?? Helpers.isOnByDefault
         chatSize = ChatSize(rawValue: defaults.string(forKey: Keys.chatSize) ?? "") ?? .standard
         glowStyle = GlowStyle(rawValue: defaults.string(forKey: Keys.glowStyle) ?? "") ?? .standard
         glowsWhileWorking = defaults.object(forKey: Keys.glowsWhileWorking) as? Bool ?? true
@@ -638,6 +655,9 @@ final class AppState: ObservableObject {
         overlay.cursor.showsLabel = showsWhatClaudeDoes
         overlay.allowsControlGlow = glowsWhileWorking
         overlay.cursor.labelScale = chatSize.scale
+        helperCursors.accent = accent
+        helperCursors.showsLabel = showsWhatClaudeDoes
+        helperCursors.labelScale = chatSize.scale
         setup.onVoiceChanged = { [weak self] in self?.updateVoiceProblem() }
         updateVoiceProblem()
     }
@@ -727,14 +747,17 @@ final class AppState: ObservableObject {
         router.onAway = { [weak self] absence in self?.userIsAway(absence) }
         // The status line says what is said beside Claude's cursor, for each action of a list as it is done.
         router.onActing = { [weak self] words in
-            guard let self, self.phase == .working, self.approval == nil else { return }
+            guard let self else { return }
+            self.helperCenter.leadSays(words)
+            guard self.phase == .working, self.approval == nil else { return }
             let line = self.status(ActionLabel.status(words))
             // As a rule it says so already: drawn once more for nothing, the chat could get in the way of a click.
             if self.statusLine != line { self.statusLine = line }
         }
         router.onBackgroundChanged = { [weak self] app in
-            guard let self, self.backgroundApp != app?.name else { return }
-            self.backgroundApp = app?.name
+            guard let self else { return }
+            self.helperCenter.leadWorks(in: app)
+            if self.backgroundApp != app?.name { self.backgroundApp = app?.name }
         }
         router.onTakingScreen = { [weak self] takes in self?.leaveScreenToUser(!takes) }
         router.onNeedingScreen = { [weak self] needs in self?.needsScreen = needs }
@@ -753,6 +776,7 @@ final class AppState: ObservableObject {
             self.circlesChanged()
         }
 
+        connectHelpers()
         startBridge()
         connectTalking()
         setUpStepWatcher()
@@ -872,10 +896,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Claude has tools for files only while there is a folder for them to work in.
-    private var toolsOnOffer: [MCPTool] { ToolCatalog.offered(withFolders: !files.folders.isEmpty) }
+    /// Claude has tools for files only while there is a folder for them to work in, and for helpers only while it may have any.
+    private var toolsOnOffer: [MCPTool] { ToolCatalog.offered(withFolders: !files.folders.isEmpty, withHelpers: offersHelpers) }
 
-    /// The folders have changed. A Claude Code that is running hears of it at once, and keeps its conversation.
+    /// The folders have changed, or whether Claude may have helpers. A Claude Code that is running hears of it at once, and keeps its
+    /// conversation.
     func updateToolsOnOffer() {
         bridge?.offer(toolsOnOffer)
     }
@@ -914,6 +939,7 @@ final class AppState: ObservableObject {
         speech.cancel()
         wakeListener.pause()
         router.cancelTurn()
+        helperCenter.stopNow()
         router.background.switches.turnOffAtQuit()
         resolveApproval(.cancelled)
         files.finishForQuitting()
@@ -1198,6 +1224,9 @@ final class AppState: ObservableObject {
         textsBeforeReading = 0
         draftIsForTurn = false
         awaitsAnotherTurn = false
+        isBetweenTurns = false
+        reportsMessageID = nil
+        helperEnds = [:]
         questionMessageID = nil
         phase = .working
         statusLine = "Thinking…"
@@ -1215,6 +1244,7 @@ final class AppState: ObservableObject {
         }
 
         router.beginTurn(mode: requestMode, ask: askLevel, display: display)
+        helperCenter.requestBegan()
         let messageID = ClaudeStream.newMessageID()
         router.talk.requestBegins(messageID: messageID)
         // Rewrite: keys may go only to the app where the text to type over is selected.
@@ -1382,6 +1412,7 @@ final class AppState: ObservableObject {
 
     private func handle(_ event: ClaudeEvent) {
         if noteForAdditions(event) { textsBeforeReading = turnTexts.count }
+        noteForReports(event)
         switch event {
         case .sessionStarted(_, let model, let bridgeConnected, let tools):
             if !model.isEmpty, resolvedModel != model { resolvedModel = model }
@@ -1446,6 +1477,7 @@ final class AppState: ObservableObject {
                 // This one asks the user as well. Whatever comes with it was decided without the answer.
                 if tool == .bringToFront { questionMessageID = messageID }
             }
+            if let tool, tool.managesHelpers { return helpersCalled(tool, id: id, name: name, input: input) }
             let description = ActionDescriber.describe(toolName: name, input: input)
             append(.action(title: description.title, symbol: description.symbol, state: .running), toolUseID: id)
             showFileChange(ofCall: id)    // made already, before it was announced
@@ -1453,6 +1485,8 @@ final class AppState: ObservableObject {
             statusLine = status(ActionLabel.status(toolName: name, input: input))
 
         case .toolResult(let toolUseID, let isError):
+            // That a helper has begun is no end of anything: see `helperEnded`.
+            if helperCenter.isAtWork(useID: toolUseID) { return showStatus(status("Thinking…")) }
             // What Stop cut short, or the user did not allow, did not fail. Nor did
             // what ended part-way, but it was not done either.
             let state: TranscriptItem.ActionState = router.didRefuse(toolUseID) || router.didEndEarly(toolUseID) ? .stopped
@@ -1516,6 +1550,8 @@ final class AppState: ObservableObject {
                     textsBeforeTurn = turnTexts.count
                     return goOn(after)
                 }
+                // After a no there is nothing to go on with: Claude has heard what helpers did along with it.
+                if helperCenter.hasSomethingToTell, !router.wasRefused { return goOnOnceHelpersAreDone() }
                 finishTurn()
                 retireIfFull()
             }
@@ -1603,6 +1639,7 @@ final class AppState: ObservableObject {
     /// came to nothing, without anything having gone wrong.
     func finishTurn(stopped: Bool = false, problem: String? = nil, note: String? = nil) {
         guard phase != .idle else { return }
+        helperCenter.requestIsOver()
         let wasAsking = approval != nil
         // What the user added and Claude has not read goes back into the text field, unless they stopped Claude themselves.
         var unread = stopped && stopNote == Self.plainStopNote ? [] : router.talk.additions.unanswered
@@ -1634,7 +1671,10 @@ final class AppState: ObservableObject {
         needsScreen = false
         panel?.allowKeyboard()
         awaitsAnotherTurn = false
+        isBetweenTurns = false
+        reportsMessageID = nil
         phase = .idle
+        updateToolsOnOffer()    // for helpers may have been kept for this request only
         typesWhileWorking = false    // the chat keeps the keyboard, if the user is typing there
         statusLine = ""
         lastActivity = Date()
@@ -1792,10 +1832,12 @@ final class AppState: ObservableObject {
         phase = .stopping
         statusLine = "Stopping…"
         router.cancelTurn()
+        helperCenter.stopAll(.byUser)
         resolveApproval(.cancelled)
 
-        guard turnWasSent else {
-            finishTurn(stopped: true)    // nothing had reached Claude yet
+        // Nothing had reached Claude yet, or its turn is over and only helpers were at work: there is none to interrupt.
+        guard turnWasSent, !isBetweenTurns else {
+            finishTurn(stopped: true)
             return
         }
         session.interrupt()
@@ -2797,6 +2839,7 @@ final class AppState: ObservableObject {
     func setAccent(_ choice: AccentColor) {
         accent = choice
         overlay.model.accent = choice
+        helperCursors.accent = choice
         defaults.set(choice.rawValue, forKey: Keys.accent)
     }
 
@@ -2884,6 +2927,9 @@ final class AppState: ObservableObject {
         defaults.set(level.rawValue, forKey: Keys.askLevel)
         Log.write("Ask before acting: \(level.rawValue)")
         if router.isTurnActive { router.changeAskLevel(level) }
+        // They want to see each change first from now on, and a helper can't ask.
+        if !level.allowsHelpers { helperCenter.stopAll(.asksMoreOften) }
+        updateToolsOnOffer()
     }
 
     /// Under "Ask before acting" in Settings, when the level was changed while Claude works.
@@ -2906,11 +2952,13 @@ final class AppState: ObservableObject {
         defaults.set(size.rawValue, forKey: Keys.chatSize)
         panel?.setWidth(chatWidth, keepingCentre: true)
         overlay.cursor.labelScale = size.scale
+        helperCursors.labelScale = size.scale
     }
 
     func setShowsWhatClaudeDoes(_ on: Bool) {
         showsWhatClaudeDoes = on
         overlay.cursor.showsLabel = on
+        helperCursors.showsLabel = on
         defaults.set(on, forKey: Keys.showsWhatClaudeDoes)
     }
 
@@ -3127,6 +3175,23 @@ final class AppState: ObservableObject {
         worksInBackground = on
         defaults.set(on, forKey: Keys.worksInBackground)
         Log.write("Work in the background when possible: \(on ? "on" : "off")")
+    }
+
+    /// Holds at once. Helpers at work finish their part.
+    func setUsesHelpers(_ on: Bool) {
+        guard on != usesHelpers else { return }
+        usesHelpers = on
+        defaults.set(on, forKey: Keys.usesHelpers)
+        Log.write("Helpers for big requests: \(on ? "on" : "off")")
+        updateToolsOnOffer()
+    }
+
+    /// The helpers at work are these now, or do something else.
+    func showHelpers(_ now: [HelperOnShow]) {
+        guard helpers != now else { return }
+        // Of two that Claude waits for, one is done.
+        if !now.isEmpty, statusLine == HelperWording.waiting(helpers.count) { showStatus(HelperWording.waiting(now.count)) }
+        helpers = now
     }
 
     func setVoiceLanguage(_ language: VoiceLanguage) {

@@ -554,7 +554,7 @@ struct HistoryDraft: Equatable {
 enum HistoryWording {
     /// A line for what a tool did, in the past tense, such as "Opened Safari" or "Pressed ⌘T".
     /// Nil for tools that are not worth a line: looking at the screen, waiting, clearing circles,
-    /// what Claude remembers or forgets; and for a list of actions, whose actions have a line
+    /// what Claude remembers or forgets, waiting for helpers; and for a list of actions, whose actions have a line
     /// each (see `HistoryDraft.actionStarted`). Typed text is never part of it, only how long it was.
     /// `typed`: what Claude has typed in the same request. No words of its own are in the line then, nor a menu item
     /// whose title has a word of it.
@@ -566,7 +566,7 @@ enum HistoryWording {
         let symbol = ActionDescriber.describe(toolName: toolName, input: input).symbol
 
         switch tool {
-        case .screenshot, .wait, .clearHighlights, .requestApproval, .doActions, .remember, .forget:
+        case .screenshot, .wait, .clearHighlights, .requestApproval, .doActions, .remember, .forget, .waitForHelpers:
             return nil
 
         case .click:
@@ -661,6 +661,10 @@ enum HistoryWording {
 
         case .learnTask:
             return ("Got ready to watch you do a task", symbol)
+
+        case .startHelper:
+            let name = ActionDescriber.preview(((try? arguments.optionalString("app")) ?? nil) ?? "", limit: 40)
+            return (HelperWording.historyLine(app: name.isEmpty ? "an app" : name), symbol)
         }
     }
 
@@ -684,10 +688,15 @@ enum HistoryWording {
         }
     }
 
-    /// What an action types, only to keep it out of the lines.
+    /// What an action types, only to keep it out of the lines. A helper's task can hold what that is to type.
     static func typedText(toolName: String, input: JSONValue) -> String? {
-        guard ToolName(rawValue: ActionDescriber.shortName(toolName)) == .typeText else { return nil }
-        return ((try? ToolArguments(input).optionalString("text")) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        let argument: String
+        switch ToolName(rawValue: ActionDescriber.shortName(toolName)) {
+        case .typeText: argument = "text"
+        case .startHelper: argument = "task"
+        default: return nil
+        }
+        return ((try? ToolArguments(input).optionalString(argument)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// "Typed text (12 characters)", never the text itself.

@@ -257,9 +257,14 @@ final class ClaudeCursorView: NSView {
         label.layOut()
     }
 
+    /// The part of the view that the label keeps to, if that isn't all of it.
+    var labelRoom: CGRect?
+
     /// Where the label goes for a place of the tip.
     private func labelFrame(at tip: CGPoint) -> CGRect {
-        LabelPlace.frame(tip: tip, size: label.picture?.size ?? .zero, display: bounds.size)
+        let room = labelRoom ?? bounds
+        return LabelPlace.frame(tip: CGPoint(x: tip.x - room.minX, y: tip.y - room.minY), size: label.picture?.size ?? .zero, display: room.size)
+            .offsetBy(dx: room.minX, dy: room.minY)
     }
 
     /// Shows the label with these words, or none. It lies beside the arrow wherever that is going, and gets

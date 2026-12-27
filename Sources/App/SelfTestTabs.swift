@@ -341,9 +341,9 @@ extension SelfTest {
         // and what Claude is doing beside its cursor.
         // Voice: press once to talk, the closest voice, the chat while talking, “Hey Wingsuit”, listening on, listening
         // sounds. Claude: Show me how moving on, thinking less, and three that came later too: looking
-        // things up on the web, doing simple things instantly, and working in the background. Memory: remembering.
+        // things up on the web, doing simple things instantly, and working in the background; then helpers. Memory: remembering.
         // Privacy: the history. Saved: none.
-        let wanted: [SettingsTab: Int] = [.general: 7, .voice: 7, .claude: 5, .memory: 1, .privacy: 1, .saved: 0]
+        let wanted: [SettingsTab: Int] = [.general: 7, .voice: 7, .claude: 6, .memory: 1, .privacy: 1, .saved: 0]
         var found: [String] = []
         var addFields: [SettingsTab] = []
         for tab in SettingsTab.allCases {
@@ -355,7 +355,7 @@ extension SelfTest {
             if field("Something Claude should always know, like “I use Chrome”", in: window) != nil { addFields.append(tab) }
         }
         let expected = SettingsTab.allCases.map { "\($0.title) \(wanted[$0] ?? -1)" }
-        check("every switch is on the tab it belongs to: the 13 from before there were tabs, updates, web lookups, what Claude is doing, simple things, working in the background, the closest voice, the glow and sending sooner", found == expected,
+        check("every switch is on the tab it belongs to: the 13 from before there were tabs, updates, web lookups, what Claude is doing, simple things, working in the background, helpers, the closest voice, the glow and sending sooner", found == expected,
               otherwise: found.joined(separator: ", "))
         check("what is remembered can be added to on Memory, and nowhere else", addFields == [.memory],
               otherwise: addFields.map(\.title).joined(separator: ", "))

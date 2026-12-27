@@ -372,7 +372,7 @@ private func testUndoCloseRules() {
         expect(InstantRules.allows(one, in: Situation()), "\(one.commands)")
         // Right after Claude's reply, too, as this was done since: `InstantLastDone.meant` sees to that.
         expect(InstantRules.allows(one, in: Situation(claudeJustReplied: true)) && InstantRules.allows(one, in: Situation(undoKeyIsForSomethingElse: true)))
-        for (name, situation) in [("Claude works", Situation(isWorking: true)), ("Claude works in the background", Situation(isWorking: true, claudesPlace: ClaudesPlace(app: "com.apple.Notes"))),
+        for (name, situation) in [("Claude works", Situation(isWorking: true)), ("Claude works in the background", Situation(isWorking: true, claudesPlaces: [ClaudesPlace(app: "com.apple.Notes")])),
                                   ("a question is on the screen", Situation(isWorking: true, isWaitingForUser: true)), ("a step is", Situation(isWaitingForUser: true)),
                                   ("something is attached", Situation(hasAttachments: true)), ("“Show me how”", Situation(mode: .guide)), ("“Just answer”", Situation(mode: .answer)),
                                   ("“Before every action”", Situation(ask: .everyAction))] {

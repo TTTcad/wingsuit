@@ -57,6 +57,7 @@ enum Snapshots {
         renderFolders(into: folder, defaults: defaults)
         renderTogether14(into: folder, defaults: defaults)
         renderTeaching(into: folder, defaults: defaults)
+        renderHelpers(into: folder, defaults: defaults)
     }
 
     // MARK: The floating bar

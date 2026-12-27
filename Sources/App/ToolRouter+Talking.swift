@@ -21,6 +21,8 @@ extension ToolRouter {
     static let wordsFollow = "The user has just said something more. \(itFollows) Take it into account before you go on."
     /// Added when the user said no to something, and more than that.
     static let wordsFollowNo = "But the user said more than no. \(itFollows) Go by that instead of ending your turn: once you have read it, you can act again."
+    /// Added after what helpers report who were stopped because the user said no.
+    static let tellWhatIsDone = "Tell the user what is done and what isn't."
 
     /// A tool call from Claude. It waits while the user is saying something; and just before it is answered, what they
     /// said goes to Claude Code, which gives it to Claude along with the answer.
@@ -33,8 +35,20 @@ extension ToolRouter {
         }
         let answer: MCPToolResult
         if let result { answer = result } else { answer = await call(name: name, arguments: arguments, useID: useID) }
-        guard talk.hasWordsForClaude, !over() else { return answer }
-        return await withWords(answer, useID: useID)
+        guard !over() else { return answer }
+        let whole = withReports(answer)
+        guard talk.hasWordsForClaude else { return whole }
+        return await withWords(whole, useID: useID)
+    }
+
+    /// The answer to a tool call, with what helpers report that have ended meanwhile.
+    private func withReports(_ result: MCPToolResult) -> MCPToolResult {
+        // Of something that failed, Claude Code may pass on the first words alone. The reports wait for the next answer then.
+        guard !result.isError else { return result }
+        let reports = takeHelperReports()
+        guard !reports.isEmpty else { return result }
+        let goesOn = !wasRefused || talk.hasWordsForClaude
+        return MCPToolResult(content: result.content + reports + (goesOn ? [] : [.text(Self.tellWhatIsDone)]), isError: false)
     }
 
     /// Waits while the user is saying something. Returns what to tell Claude if the call is not to be carried out: Claude
@@ -78,7 +92,7 @@ extension ToolRouter {
     func leavesUserAlone(_ tool: ToolName) -> Bool {
         switch tool {
         case .bringToFront, .requestApproval: return false
-        case .useApp: return true
+        case .useApp, .startHelper, .waitForHelpers: return true
         default:
             if let place = background.place, goesToBackground(tool) { return !background.front.userIsIn(place.app.processID, backgroundHooks) }
             return background.isBeside && !tool.usesScreen
@@ -89,6 +103,11 @@ extension ToolRouter {
     /// Likewise right before what an action has been getting ready for, such as a menu item, by itself or in a list.
     /// `leavingUserAlone`: see `leavesUserAlone`.
     func givingWayInList(leavingUserAlone: Bool = false, stopped: () -> Bool) async -> String? {
+        // What they say is for the lead. A helper only waits until that has read it.
+        if let helper {
+            await helper.giveWay(unless: stopped)
+            return nil
+        }
         guard !talk.isQuiet(sharingKeyboard: !leavingUserAlone) else { return nil }
         let verdict = await talk.waitForUser(sharingKeyboard: !leavingUserAlone, unless: stopped)
         if stopped() { return nil }

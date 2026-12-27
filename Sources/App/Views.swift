@@ -227,7 +227,7 @@ struct PanelRootView: View {
                 if app.items.isEmpty {
                     WelcomeView(app: app)
                 } else {
-                    TranscriptView(items: app.items, leavesRoom: app.approval?.files != nil)
+                    TranscriptView(items: app.items, leavesRoom: app.approval?.files != nil, helpers: app.helpers.count)
                 }
                 FooterView(app: app)
             }
@@ -433,13 +433,15 @@ struct TranscriptView: View {
     let items: [TranscriptItem]
     /// The question below has a list to open: both together must fit on a small display, at the Large chat size too.
     var leavesRoom = false
+    /// How many have a line below: a long conversation makes room for them, so the chat doesn't grow and shrink as they come and go.
+    var helpers = 0
     @Environment(\.chatScale) private var scale
     @LocalState private var contentHeight: CGFloat = 40
 
     /// At the Standard chat size.
     static let maximumHeight: CGFloat = 290
     private static let bottomID = "bottom"
-    private var maximumHeight: CGFloat { (leavesRoom ? 200 : Self.maximumHeight) * scale }
+    private var maximumHeight: CGFloat { ((leavesRoom ? 200 : Self.maximumHeight) - HelperLines.height(helpers)) * scale }
 
     /// When there is more conversation than fits, rows fade out under the
     /// header instead of being cut off sharply.
@@ -664,8 +666,12 @@ struct FooterView: View {
     @ObservedObject var app: AppState
     @Environment(\.chatScale) private var scale
 
+    /// Between its parts, at the Standard chat size.
+    static let spacing: CGFloat = 10
+
     var body: some View {
-        VStack(spacing: 10 * scale) {
+        VStack(spacing: Self.spacing * scale) {
+            HelperLines(helpers: app.helpers)
             if let approval = app.approval {
                 ApprovalCard(request: approval, canBeAllowed: app.approvalCanBeAllowed, spokenAnswer: app.spokenAnswer,
                              escapeStops: app.escapeStopsClaude) {

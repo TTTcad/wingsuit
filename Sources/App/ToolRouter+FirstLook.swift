@@ -21,12 +21,7 @@ extension ToolRouter {
             return []
         }
         Log.write("The request goes with a picture of the screen, ready after \(Int(Date().timeIntervalSince(began) * 1000)) ms")
-        return result.content.map { block in
-            switch block {
-            case .text(let text): return AttachmentMessage.textBlock(text)
-            case .image(let base64, let kind): return ["type": "image", "source": ["type": "base64", "media_type": .string(kind), "data": .string(base64)]]
-            }
-        }
+        return result.content.map(AttachmentMessage.block)
     }
 
     /// The picture has gone to Claude with the request. It counts among those the conversation can hold. It is no permission: after a request in the

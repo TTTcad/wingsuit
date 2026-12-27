@@ -67,12 +67,15 @@ extension AppState {
         askedAt.map { Date().timeIntervalSince($0) + secondsAhead < Self.secondsToAnswerClaude } ?? false
     }
 
-    /// Where Claude works in the background, while the user has the screen.
-    private var claudesPlace: ClaudesPlace? {
-        guard phase == .working, leavesScreenToUser, !needsScreen else { return nil }
-        guard let app = router.background.place?.app else { return ClaudesPlace() }
-        return ClaudesPlace(app: app.bundleID, isUsualBrowser: app.bundleID?.lowercased() == instant.hands.usualBrowser?.bundleID.lowercased(),
-                            hasUser: router.background.front.userIsIn(app.processID, router.backgroundHooks))
+    /// Where Claude and its helpers work in the background, while the user has the screen.
+    private var claudesPlaces: [ClaudesPlace] {
+        guard phase == .working, leavesScreenToUser, !needsScreen else { return [] }
+        func place(_ bundleID: String?, _ processID: pid_t?) -> ClaudesPlace {
+            ClaudesPlace(app: bundleID, isUsualBrowser: bundleID?.lowercased() == instant.hands.usualBrowser?.bundleID.lowercased(),
+                         hasUser: processID.map { router.background.front.userIsIn($0, router.backgroundHooks) } ?? false)
+        }
+        let own = router.background.place.map { place($0.app.bundleID, $0.app.processID) } ?? ClaudesPlace()
+        return [own] + helperCenter.apps.map { place($0.bundleID, $0.processID) }
     }
 
     /// The change to files that “undo that” may be about: when Claude made it, and when it was done with that request.
@@ -104,7 +107,7 @@ extension AppState {
         let change = filesChange
         let undo = change.map { InstantRules.undoIsForFiles(changedAt: $0, endedAt: $1, undoKeyAt: undoKeyAt,
                                                             now: Date().addingTimeInterval(secondsAhead), seconds: Self.secondsClaudeIsMeant) }
-        return InstantRules.Situation(mode: requestMode, ask: askLevel, isWorking: phase != .idle, claudesPlace: claudesPlace,
+        return InstantRules.Situation(mode: requestMode, ask: askLevel, isWorking: phase != .idle, claudesPlaces: claudesPlaces,
                                isWaitingForUser: isWaiting, claudeAsked: question != nil,
                                asksToUndo: question.map(InstantAfterwards.isAsked) ?? false, talk: talk,
                                choseModelLast: justDone?.steps.first == [.model], claudeJustReplied: hasJustReplied,

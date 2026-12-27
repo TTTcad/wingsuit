@@ -34,6 +34,12 @@ final class InputController {
 
     static var hasPermission: Bool { !SafeMode.isOn && AXIsProcessTrusted() }
 
+    /// A helper's: the pointer and the keys in front are the user's, and none of it is ever for a helper. Should something of it get this far all
+    /// the same, it ends here.
+    var isMuted = false
+    /// What was held back, for the self-test.
+    private(set) var mutedForTesting = 0
+
     private let source: CGEventSource? = {
         let source = CGEventSource(stateID: .hidSystemState)
         // The user's own mouse and keys are never held up for what Claude does.
@@ -134,7 +140,7 @@ final class InputController {
     /// `movement`: how far the event says the mouse has moved. By itself, as far as the pointer goes with it:
     /// games that have taken over the mouse look at that alone, and not at where the pointer is.
     private func post(_ event: CGEvent?, moving movement: MouseSteps.Step? = nil) {
-        guard let event else { return }
+        guard let event, !holdsBack("an event") else { return }
         keepTrack(of: event)
         if Self.movesPointer.contains(event.type) {
             if let movement = movement ?? (lastPut ?? pointerIfKnown()).map({ MouseSteps.moved(from: $0, to: event.location) }) {
@@ -153,6 +159,13 @@ final class InputController {
         } else {
             event.post(tap: .cghidEventTap)
         }
+    }
+
+    private func holdsBack(_ what: String) -> Bool {
+        guard isMuted else { return false }
+        mutedForTesting += 1
+        Log.write("Held back \(what) from a helper, which has the background only")
+        return true
     }
 
     private func keepTrack(of event: CGEvent) {
@@ -265,6 +278,7 @@ final class InputController {
     /// Puts the pointer somewhere without an event: no app hears of it, so a menu or a tip that
     /// Claude has just opened stays as it is.
     private func warpPointer(to point: CGPoint) {
+        guard !holdsBack("a pointer move") else { return }
         guard !SafeMode.isOn else {
             warpsForTesting.append(point)
             pointerForTesting = point
@@ -833,6 +847,7 @@ final class InputController {
 
     /// An input method would rewrite the keys: with one in use, a plain keyboard layout takes its place for now.
     private func usePlainLayout() async {
+        guard !isMuted else { return }
         inputSources.prepareForTyping()
         if inputSources.didSwitch { await snooze(0.15) }
     }

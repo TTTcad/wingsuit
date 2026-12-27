@@ -84,8 +84,10 @@ final class BridgeServer {
     private(set) var port: UInt16 = 0
 
     private let core: MCPServerCore
-    private var listenDescriptor: Int32 = -1
-    /// Those that are open, to tell them when the tools change.
+    private let isStopped = Locked(false)
+    /// Closing it wakes the thread that waits for somebody to connect.
+    private var wakeUp: Int32 = -1
+    /// Those that are open, to tell them when the tools change, and to end them.
     private let connections = Locked([BridgeConnection]())
 
     init(core: MCPServerCore) {
@@ -147,29 +149,57 @@ final class BridgeServer {
             throw StartError(description: "getsockname: \(reason)")
         }
 
+        var ends: [Int32] = [-1, -1]
+        guard pipe(&ends) == 0 else {
+            let reason = String(cString: strerror(errno))
+            close(descriptor)
+            throw StartError(description: "pipe: \(reason)")
+        }
+        // Not for the programs Wingsuit starts: with one of them holding on to it, closing it here would wake nobody.
+        for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
+        // Whoever knocked may be gone by the time they are let in: that mustn't leave the thread waiting for the next.
+        _ = fcntl(descriptor, F_SETFL, O_NONBLOCK)
+        let wokenBy = ends[0]
+        wakeUp = ends[1]
         port = UInt16(bigEndian: actual.sin_port)
-        listenDescriptor = descriptor
 
         let core = self.core
         let token = self.token
         let connections = self.connections
+        let isStopped = self.isStopped
         let thread = Thread {
+            // Nobody else closes it: its number could be somebody else's by the time this thread went back to waiting on it.
+            defer {
+                close(descriptor)
+                close(wokenBy)
+            }
             while true {
+                var waitingFor = [pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0), pollfd(fd: wokenBy, events: Int16(POLLIN), revents: 0)]
+                _ = poll(&waitingFor, 2, -1)
                 let client = accept(descriptor, nil, nil)
+                if isStopped.withValue({ $0 }) {
+                    if client >= 0 { close(client) }
+                    return
+                }
                 if client < 0 {
                     switch errno {
-                    case EINTR, ECONNABORTED:
+                    case EINTR, ECONNABORTED, EAGAIN:
                         continue    // that one caller gave up; keep listening
                     case EMFILE, ENFILE, ENOBUFS, ENOMEM:
                         usleep(200_000)    // short of resources for the moment
                         continue
                     default:
-                        return    // the listening socket was closed
+                        Log.write("Bridge: no longer listening: \(String(cString: strerror(errno)))")
+                        return
                     }
                 }
+                // It has that from the one it came in by, and its own thread is to wait.
+                _ = fcntl(client, F_SETFL, 0)
                 let connection = BridgeConnection(descriptor: client, core: core, token: token)
                 let worker = Thread {
                     connections.withValue { $0.append(connection) }
+                    // Stopped at this very moment, it may have been overlooked.
+                    if isStopped.withValue({ $0 }) { connection.hangUp() }
                     connection.run()
                     connections.withValue { $0.removeAll { $0 === connection } }
                 }
@@ -181,11 +211,15 @@ final class BridgeServer {
         thread.start()
     }
 
+    /// Nobody gets in any more, and whoever is connected is hung up on. Each thread closes what it was waiting on itself. Returns at once.
     func stop() {
-        if listenDescriptor >= 0 {
-            close(listenDescriptor)
-            listenDescriptor = -1
+        let wasRunning = isStopped.withValue { isStopped -> Bool in
+            defer { isStopped = true }
+            return !isStopped && port > 0
         }
+        guard wasRunning else { return }
+        for connection in connections.withValue({ $0 }) { connection.hangUp() }
+        close(wakeUp)
     }
 }
 
@@ -194,8 +228,10 @@ final class BridgeConnection {
     private let descriptor: Int32
     private let core: MCPServerCore
     private let token: String
+    /// Held for as long as something is written, which can take as long as the other side takes to read.
     private let writeLock = NSLock()
-    private var isClosed = false
+    /// Once it is, its descriptor may be somebody else's.
+    private let isClosed = Locked(false)
     /// How often the tools have changed since it first asked for them, and how many of those changes it has been sent.
     private struct ToolList {
         var isAskedFor = false
@@ -312,17 +348,24 @@ final class BridgeConnection {
     private func send(_ data: Data) {
         writeLock.lock()
         defer { writeLock.unlock() }
-        guard !isClosed else { return }
+        guard !isClosed.withValue({ $0 }) else { return }
         var framed = data
         framed.append(0x0A)
         _ = SocketIO.writeAll(descriptor, framed)
     }
 
+    /// Ends it from this side: reading and writing come to an end on both, and `run` closes it. Never waits.
+    func hangUp() {
+        isClosed.withValue { if !$0 { shutdown(descriptor, SHUT_RDWR) } }
+    }
+
     private func shut() {
         writeLock.lock()
         defer { writeLock.unlock() }
-        guard !isClosed else { return }
-        isClosed = true
-        close(descriptor)
+        isClosed.withValue { isClosed in
+            guard !isClosed else { return }
+            isClosed = true
+            close(descriptor)
+        }
     }
 }

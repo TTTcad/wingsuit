@@ -165,6 +165,8 @@ struct AppInterface: Sendable {
     /// Nil once it is done.
     var set: @Sendable (AppElement, ElementAttribute, ElementValue) -> ElementTrouble?
     var actions: @Sendable (AppElement) -> [ElementAction]
+    /// Called when there was more to ask than there was time for, so that the answer isn't the whole one.
+    var ranOutOfTime: @Sendable () -> Void = {}
     var perform: @Sendable (AppElement, ElementAction) -> ElementTrouble?
     /// Asks about a part of an element, such as which character is at a point.
     var ask: @Sendable (AppElement, ElementAttribute, ElementValue) -> ElementValue?
@@ -214,6 +216,28 @@ struct AppInterface: Sendable {
             Thread.sleep(forTimeInterval: 0.03)
         }
     }
+
+    /// The answer to something that isn't to be guessed at: nil if the app left a question without one on the way there.
+    func surely<Answer>(_ question: (AppInterface) -> Answer) -> Answer? {
+        let silence = Silence(), (values, actions) = (self.values, self.actions)
+        var asked = self
+        asked.values = { element, attributes in
+            let answer = values(element, attributes)
+            if case .failure(.noAnswer) = answer { silence.isThere = true }
+            return answer
+        }
+        // One that can do nothing may only not have said what it can.
+        asked.actions = { element in
+            let found = actions(element)
+            if found.isEmpty, case .failure(.noAnswer) = values(element, [.role]) { silence.isThere = true }
+            return found
+        }
+        asked.ranOutOfTime = { silence.isThere = true }
+        let answer = question(asked)
+        return silence.isThere ? nil : answer
+    }
+    /// Only ever used by one thread at a time.
+    private final class Silence: @unchecked Sendable { var isThere = false }
 
     /// Whether Chrome's engine draws an element, whatever the app is called.
     func isChromes(_ element: AppElement) -> Bool { value(element, .chromeNode) != nil }

@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Settings › Claude: how Claude asks and helps, in the background too, and looks things up on the web; what Wingsuit does
-// without it (InstantViews.swift); the model, how much it thinks, and how much of the user's plan is used (PlanUsageViews.swift).
+// Settings › Claude: how Claude asks and helps, in the background and with helpers too, and looks things up on the web; what Wingsuit
+// does without it (InstantViews.swift); the model, how much it thinks, and how much of the user's plan is used (PlanUsageViews.swift).
 
 struct ClaudeSettingsTab: View {
     @ObservedObject var app: AppState
@@ -28,6 +28,10 @@ struct ClaudeSettingsTab: View {
                 Toggle(isOn: Binding(get: { app.worksInBackground }, set: { app.setWorksInBackground($0) })) {
                     Text("Work in the background when possible")
                     Text(Self.backgroundDetail)
+                }
+                Toggle(isOn: Binding(get: { app.usesHelpers }, set: { app.setUsesHelpers($0) })) {
+                    Text(HelperWording.settingTitle)
+                    Text(HelperWording.settingDetail(app.askLevel))
                 }
                 Toggle(isOn: Binding(get: { app.advancesStepsByItself }, set: { app.setAdvancesStepsByItself($0) })) {
                     Text("Show me how: move on by itself")

@@ -172,6 +172,12 @@ enum WindowReader {
         return clip.flatMap(look) ?? look(.infinite)
     }
 
+    /// The first few words in an element, whether it is a control or not: what it says that it does, if nothing else does.
+    static func words(in element: AppElement, of ui: AppInterface) -> String {
+        var reading = Reading(ui: ui, limits: Limits(seconds: 0.6, elements: 200), now: { ProcessInfo.processInfo.systemUptime })
+        return reading.words(in: element)
+    }
+
     /// The sheet over a window, if it has one: the last one, should there be several.
     static func sheet(on window: AppElement, of ui: AppInterface) -> AppElement? {
         let parts = ui.value(window, .children)?.elements ?? []
@@ -316,6 +322,12 @@ private struct Reading {
         return controls.first { $0.element == element }
     }
 
+    mutating func words(in element: AppElement) -> String {
+        var place = Place(clip: .infinite)
+        place.wordsOnly = true
+        return Self.joined(visit(element, in: place, depth: 1).words)
+    }
+
     // MARK: Going through it
 
     private mutating func visit(_ element: AppElement, in place: Place, depth: Int) -> Found {
@@ -323,6 +335,8 @@ private struct Reading {
         looked += 1
         if looked > limits.elements || now() > deadline {
             ranOut = true
+            // With so many parts, what the first ones say is known.
+            if looked <= limits.elements { ui.ranOutOfTime() }
             return Found()
         }
         let facts: AppInterface.Values

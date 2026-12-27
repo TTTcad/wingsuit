@@ -143,6 +143,8 @@ final class BackgroundRig {
     var menus = RigMenus([])
     var opened: [String] = []
     var pagesOpened: [URL] = []
+    /// The app that web pages open in, or nil if macOS doesn't say.
+    var pagesOpenIn: MenuApp? = BackgroundRig.browser
     var givenFront: [pid_t] = []
     /// macOS turns Wingsuit down when it puts an app in front: at first, or whatever it does.
     var refusesGently = false
@@ -257,13 +259,14 @@ final class BackgroundRig {
             isOrdinary: { [unowned self] in !self.ofMacOS.contains($0.processID) },
             ownWindowIsOpen: { [unowned self] in self.ownWindowIsOpen },
             openMenus: openMenus.places,
-            isInstalled: { [unowned self] name in self.installed.contains { OffLimits.namesMatch(name, $0.name) } })
+            isInstalled: { [unowned self] name in self.installed.contains { OffLimits.namesMatch(name, $0.name) } },
+            installedID: { [unowned self] name in self.installed.first { OffLimits.namesMatch(name, $0.name) }?.app.bundleID })
         AppLookup.override = AppLookup(
             appAtPoint: { [unowned self] in self.appAtPlace($0).map { AppIdentity(bundleID: $0.bundleID ?? "", name: $0.name) } },
             frontmostApp: { [unowned self] in AppIdentity(bundleID: self.front.bundleID ?? "", name: self.front.name) },
             keyboardApp: { [unowned self] in AppIdentity(bundleID: self.front.bundleID ?? "", name: self.front.name) },
             namesOf: { [unowned self] id in self.running.filter { $0.bundleID == id }.map(\.name) },
-            appForURL: { _ in AppIdentity(bundleID: Self.browser.bundleID ?? "", name: Self.browser.name) }, isInstalled: { _ in false },
+            appForURL: { [unowned self] _ in self.pagesOpenIn.map { AppIdentity(bundleID: $0.bundleID ?? "", name: $0.name) } }, isInstalled: { _ in false },
             name: { [unowned self] id in self.running.first { $0.bundleID == id }?.name },
             icon: { _ in nil }, runningApps: { [] }, anyRunning: { _ in false }, chooseApp: { done in done(nil) })
     }
@@ -400,6 +403,7 @@ final class BackgroundRig {
         router.endTurn()
         running = [Self.notes, Self.pages, Self.mail]
         installed = []
+        pagesOpenIn = Self.browser
         front = Self.pages
         interfaces = [Self.notes.processID: makeNotes(), Self.pages.processID: PracticeInterface([Self.window("Letter", [Self.button("Print", 300, 200)])])]
         menus = makeMenus()
@@ -446,8 +450,8 @@ final class BackgroundRig {
     }
 
     /// A place of the window's in its latest picture.
-    func spot(_ x: CGFloat, _ y: CGFloat, _ names: (String, String) = ("x", "y")) -> [String: JSONValue] {
-        guard let mapping = router.background.place?.mapping else { return [:] }
+    func spot(_ x: CGFloat, _ y: CGFloat, _ names: (String, String) = ("x", "y"), for helper: ToolRouter? = nil) -> [String: JSONValue] {
+        guard let mapping = (helper ?? router).background.place?.mapping else { return [:] }
         let place = mapping.imagePoint(screenX: Double(x), screenY: Double(y))
         return [names.0: .double(place.x), names.1: .double(place.y)]
     }

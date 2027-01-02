@@ -627,6 +627,8 @@ struct RequestWords: Equatable, Sendable {
     var context: String?
     /// Made again from a saved request or the history: they are no answer to what Claude has just asked.
     var areMadeAgain = false
+    /// They were spoken, all or in part: some may be misheard, and Claude is told so.
+    var spoken: SpokenWords?
 
     /// The user's own words.
     init(_ text: String, madeAgain: Bool = false) {

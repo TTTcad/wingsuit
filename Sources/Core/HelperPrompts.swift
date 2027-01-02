@@ -116,7 +116,7 @@ enum HelperPrompts {
         #"/?\s*(part|report|first\s+look|memory)\s*\]"#, "helper",
         #"(mode|ask|background|in\s+front|steps|time|waiting|waited|app|off-limits\s+apps|go|memory)\s*:"#,
         #"memory\s+(updated|added|forgotten)"#, #"(added|undone)\s+by\s+the\s+user"#, #"added\s+while\s+you\s+work"#, #"saved\s+by\s+you"#,
-        #"done\s+instantly"#, #"folders\s+you\s+can"#, #"choose\s+folder"#,
+        #"done\s+instantly"#, #"folders\s+you\s+can"#, #"choose\s+folder"#, #"spoken\s*[\],]"#,
     ].joined(separator: "|") + ")"
 
     /// Without any of these marks: a window's title can say anything, and so can a helper that has read it.

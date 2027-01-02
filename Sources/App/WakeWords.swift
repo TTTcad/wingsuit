@@ -26,10 +26,16 @@ protocol VoiceInput: AnyObject {
     var finishesAsSoonAsStarted: Bool { get }
     /// What was known of the closest voice, if Wingsuit followed that and somebody near was heard.
     var voiceHeard: VoiceHeard? { get }
+    /// Another reading of what was heard last, if there is one: see `HeardTwice`.
+    var otherReading: String? { get }
+    /// What was heard last is as one recognition alone has it: the other heard something else, or nothing.
+    var isDisputed: Bool { get }
 }
 
 extension VoiceInput {
     func finish() { finish(cutShort: false) }
+    var otherReading: String? { nil }
+    var isDisputed: Bool { false }
 }
 
 extension SpeechController: VoiceInput {}

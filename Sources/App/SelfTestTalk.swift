@@ -240,7 +240,7 @@ extension SelfTest {
                   done && harness.lastAssistantText == "Clicked the other one" && world.clicks == [600] && clickResults.first == ToolRouter.userSpokeMessage && world.alerts == [.done],
                   "clicks \(world.clicks); \(clickResults.map { $0.prefix(60) }); \(harness.summary())")
             check("Claude Code gets the words once, as the user's own, to read as soon as it can",
-                  messages.count == 2 && messages.last?["text"] == .string(Prompts.addition(["no, the other one"], background: false))
+                  messages.count == 2 && messages.last?["text"] == .string(Prompts.addition(["no, the other one"], background: false, spoken: SpokenWords()))
                       && messages.last?["priority"] == "next" && messages.last?["origin"]?["kind"] == "human"
                       && messages.last?["mid_turn"] == .bool(!leaves) && messages.last?["uuid"]?.stringValue?.isEmpty == false
                       && messages.first?["uuid"]?.stringValue?.isEmpty == false && messages.first?["priority"] == .null,
@@ -829,7 +829,7 @@ extension SelfTest {
         check("anything else means Don’t Allow, and goes to Claude", asked
               && world.rows.contains(.approval(action: "Send it", answer: .denied)) && world.additions == ["no, send it to Sam instead"]
               && answer.hasPrefix("DENIED.") && answer.hasSuffix(ToolRouter.wordsFollowNo)
-              && harness.received.last == Prompts.addition(["no, send it to Sam instead"], background: false), "\(answer.suffix(120)); \(harness.summary())")
+              && harness.received.last == Prompts.addition(["no, send it to Sam instead"], background: false, spoken: SpokenWords()), "\(answer.suffix(120)); \(harness.summary())")
         check("which can act again once it has read them", world.clicks == [300] && (harness.lastAssistantText ?? "").hasPrefix("RESULT Clicked."),
               harness.lastAssistantText ?? "")
 

@@ -123,7 +123,7 @@ final class SettingsWindow: NSWindow {
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// The most the tabs and what is in them take, title bar not included. Each tab makes the
     /// window as tall as it needs, up to this, or less on a small screen; what doesn't fit scrolls.
-    static let size = NSSize(width: 520, height: 760)
+    static let size = NSSize(width: 520, height: 790)
     /// On a small screen the window is shorter, and its contents scroll; a tab with little in it
     /// makes it short too. Never shorter than this.
     static let minimumHeight: CGFloat = 220

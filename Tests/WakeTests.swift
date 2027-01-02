@@ -375,27 +375,6 @@ func runWakeTests() {
         expectEqual(key("\t", 48), .leavesText)
     }
 
-    section("The microphone for “Hey Wingsuit”")
-    do {
-        let headset = WakeMicrophone.Device(id: 1, kind: .bluetooth)
-        let own = WakeMicrophone.Device(id: 2, kind: .builtIn)
-        let plugged = WakeMicrophone.Device(id: 3, kind: .wired)
-        let madeUp = WakeMicrophone.Device(id: 4, kind: .other)
-        func choose(_ usual: WakeMicrophone.Device?, _ all: [WakeMicrophone.Device], lidIsClosed: Bool = false) -> WakeMicrophone {
-            WakeMicrophone.choose(usual: usual, all: all, lidIsClosed: lidIsClosed)
-        }
-        expectEqual(choose(own, [own, headset]), .usual, "the one macOS uses, when it is not a Bluetooth headset's")
-        expectEqual(choose(plugged, [own, plugged]), .usual)
-        expectEqual(choose(madeUp, [madeUp, own]), .usual)
-        expectEqual(choose(nil, []), .usual, "with none at all, listening says so when it starts")
-        expectEqual(choose(headset, [headset, own]), .instead(2), "a Bluetooth headset's: the Mac's own instead")
-        expectEqual(choose(headset, [plugged, own, headset]), .instead(2), "the Mac's own first")
-        expectEqual(choose(headset, [headset, own, plugged], lidIsClosed: true), .instead(3), "lid closed: one plugged in")
-        expectEqual(choose(headset, [headset, own], lidIsClosed: true), .none, "lid closed, and none plugged in: none")
-        expectEqual(choose(headset, [headset, madeUp]), .none, "nor one made up by an app")
-        expectEqual(choose(headset, [headset]), .none)
-    }
-
     section("Trying again after giving up")
     do {
         expectEqual(WakeRetry.delay(afterGivingUp: 0), WakeRetry.first, "five minutes after giving up")

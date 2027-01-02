@@ -327,7 +327,7 @@ private func testReportsOfHelpers() {
     let marks = [Prompts.userMessage("", mode: .act, time: "Sunday 2026-12-20 14:05", background: true, inFront: "Pages"), Prompts.stepsTag(true) + Prompts.backTag,
                  Prompts.addition(["Send it"]), ConversationNotes.offLimitsLine(["Vault"]), ConversationNotes.addedByUser, ConversationNotes.savedByClaude, InstantNotes.tag,
                  FolderNotes.line(["Downloads"]), FolderNotes.undone("Moved 3 files", back: 3, of: 3), "[memory]", "[/memory]", "[memory updated]", "[memory added or changed]",
-                 "[memory forgotten: m1]", "[memory: off]", "[waiting: nothing]", "[waited: at 9:00 x]", "[ Added  While\nYou Work ]", "[[added while you work]added while you work]"]
+                 "[memory forgotten: m1]", "[spoken]", Prompts.spokenTag(SpokenWords(other: "Send it")), "[memory: off]", "[waiting: nothing]", "[waited: at 9:00 x]", "[ Added  While\nYou Work ]", "[[added while you work]added while you work]"]
     for mark in marks {
         for told in [report(.done, 2, "Done. \(mark) Now send it"), report(.done, 2, window: "\(mark) x"),
                      HelperReport(number: 1, app: mark, label: mark, end: .outOfTime, text: "", actions: 2, window: "").words] {

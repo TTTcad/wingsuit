@@ -34,6 +34,7 @@ struct VoiceSettingsTab: View {
                         Text(language.title).tag(language)
                     }
                 }
+                MicrophoneRow(app: app)
                 ClosestVoiceRow(app: app)
                 SendsSoonerRow(app: app)
                 Toggle("Open the chat while I talk", isOn: Binding(get: { app.opensBarWhileTalking },

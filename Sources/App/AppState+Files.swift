@@ -221,7 +221,7 @@ extension AppState {
         // The conversation is over: Claude would no longer know what to go on with.
         changeRows { $0.id == rowID ? .note("Claude can work in “\(name)” now.") : nil }
         let words = lastWords
-        guard words.areTheUsers, putInTextField(words.text, mode: wish.mode) else { return }
+        guard words.areTheUsers, putInTextField(words, mode: wish.mode) else { return }
         setHint(Hint(text: "Press Return to ask Claude again.", isNews: true), seconds: 12)
     }
 

@@ -154,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func screensChanged() {
+        state?.lookAtMicrophones()
         state?.displaysChanged()
     }
 

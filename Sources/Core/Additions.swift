@@ -17,6 +17,8 @@ struct Addition: Equatable, Sendable {
     var areTheUsersWords = true
     /// What Wingsuit did of it itself, before the rest turned out to be for Claude.
     var alreadyDone: InstantNotes.Thing?
+    /// As in `RequestWords`.
+    var spoken: SpokenWords?
 }
 
 /// The additions to the request in progress: which wait, which Claude Code has, and which Claude has read.
@@ -245,9 +247,9 @@ extension Prompts {
     static let additionTag = "[added while you work]"
 
     /// Several, said one after another, are joined in order. `background`: as with the request itself, see `userMessage`.
-    static func addition(_ texts: [String], background: Bool? = nil) -> String {
+    static func addition(_ texts: [String], background: Bool? = nil, spoken: SpokenWords? = nil) -> String {
         let texts = texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        return ([additionTag + (background.map { " " + backgroundTag($0) } ?? "")] + texts).joined(separator: "\n")
+        return ([additionTag + (background.map { " " + backgroundTag($0) } ?? "") + (spoken.map { " " + spokenTag($0) } ?? "")] + texts).joined(separator: "\n")
     }
 
     /// What Wingsuit says when Claude has ended its turn without having heard all that its helpers report. The reports follow, each as
@@ -282,6 +284,7 @@ extension AdditionQueue {
         var done = done
         for thing in additions.compactMap(\.alreadyDone) { done.add(thing) }
         let lines = [waiting, done.line(now: now)].compactMap { $0 }.joined(separator: "\n")
-        return ConversationNotes.inserting(lines, into: Prompts.addition(additions.map(\.text), background: background))
+        return ConversationNotes.inserting(lines, into: Prompts.addition(additions.map(\.text), background: background,
+                                                                         spoken: SpokenWords.together(additions.compactMap(\.spoken))))
     }
 }

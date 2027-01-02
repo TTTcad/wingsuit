@@ -45,7 +45,7 @@ final class WakeWordListener: ObservableObject {
     /// As the speech controller's: with “Focus on the closest voice” on, how loud the user usually is; which microphone that is; and what was known of the
     /// closest voice in the request taken down last.
     var closestVoice: () -> UsualLoudness? = { nil }
-    var microphoneName: (WakeMicrophone) -> String? = { SafeMode.isOn ? "self-test" : Microphones.nameNow($0) }
+    var microphoneName: @MainActor (MicrophoneChoice) -> String? = { SafeMode.isOn ? "self-test" : Microphones.nameNow($0) }
     private(set) var voiceHeard: VoiceHeard?
     /// “Hey Wingsuit, stop”, while Claude works. `saidAt`: when it was heard, on `clock`: a while ago for “cancel”.
     var onStopWord: ((_ saidAt: Double) -> Void)?
@@ -91,10 +91,10 @@ final class WakeWordListener: ObservableObject {
     } {
         didSet { onDeviceChecks = [:] }
     }
-    /// Which microphone to listen with: see `WakeMicrophone`. Cheap: asked every second.
-    var chooseMicrophone: @MainActor () -> WakeMicrophone = {
-        SafeMode.isOn ? .usual : Microphones.choiceForWakeWord()
-    }
+    /// Which microphone to listen with: see `MicrophoneChoice`. Cheap: asked every second.
+    var chooseMicrophone: @MainActor () -> MicrophoneChoice = { .usual }
+    /// This one delivers no sound: another is to be picked from now on.
+    var noteMicrophone: @MainActor (Microphones.Finding, MicrophoneChoice) -> Void = { if !SafeMode.isOn { Microphones.note($0, about: $1, byWakeWord: true) } }
     /// In the self-test's safe mode it runs without a microphone, played by the test: see `rehearse`.
     var rehearses = false
     /// What goes wrong when the microphone is turned on, in the self-test's safe mode.
@@ -155,8 +155,9 @@ final class WakeWordListener: ObservableObject {
     private(set) var language: VoiceLanguage?
     /// The microphone is on, or the self-test's stand-in for it.
     private var isOn = false
-    private var engine: AVAudioEngine?
-    private var engineWatcher: NSObjectProtocol?
+    private var open: OpenMicrophone?
+    /// Whether it has delivered anything but silence; nil while none is on.
+    private var silence: SilentMicrophone?
     private var relay: SoundRelay<AVAudioPCMBuffer>?
     /// In its place, with “Focus on the closest voice” on. That was so when the microphone was turned on, if `isFocused`.
     private var focus: FocusedMicrophone?
@@ -216,7 +217,7 @@ final class WakeWordListener: ObservableObject {
     /// It tries again by itself this long after giving up the first time, in seconds; then longer. See `WakeRetry`.
     var firstRetryAfterGivingUp = WakeRetry.first
     /// The microphone it listens with, while it does.
-    private(set) var microphone: WakeMicrophone?
+    private(set) var microphone: MicrophoneChoice?
     /// When the microphone changed lately.
     private var microphoneChanges: [Double] = []
     private var onDeviceChecks: [VoiceLanguage: (supported: Bool, at: Double)] = [:]
@@ -307,7 +308,7 @@ final class WakeWordListener: ObservableObject {
 
     /// The microphone stopped without a word, as it can when the Mac wakes up: it is started again.
     func checkMicrophone() {
-        guard isOn, let engine, !engine.isRunning else { return }
+        guard isOn, let open, !open.isRunning else { return }
         microphoneChanged(id: microphoneID)
     }
 
@@ -356,7 +357,7 @@ final class WakeWordListener: ObservableObject {
         startFailures = 0
         self.microphone = microphone
         Log.write("Listening for “Hey Wingsuit” (\(recognizer?.locale.identifier ?? "rehearsal")"
-                  + "\(microphone == .usual ? "" : ", not with the Bluetooth headset's microphone"))")
+                  + "\(microphone == .usual ? "" : ", with another microphone than macOS"))")
     }
 
     private func tryAgain(after seconds: Double) {
@@ -402,7 +403,7 @@ final class WakeWordListener: ObservableObject {
     }
 
     /// Turns the microphone on and starts telling speech-like sound from the room. Returns what went wrong, if anything did.
-    private func openMicrophone(in language: VoiceLanguage, with microphone: WakeMicrophone) -> String? {
+    private func openMicrophone(in language: VoiceLanguage, with microphone: MicrophoneChoice) -> String? {
         microphoneID += 1
         let id = microphoneID
         gate = WakeGate()
@@ -435,34 +436,22 @@ final class WakeWordListener: ObservableObject {
         }
         guard recognizer.isAvailable else { return "Speech recognition isn’t available right now." }
 
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        // Not a Bluetooth headset's microphone, which would make everything the headset plays sound worse.
-        if case .instead(let device) = microphone, !Microphones.use(device, for: inputNode) {
-            return "Your Mac’s microphone couldn’t be used instead of your Bluetooth headset’s."
-        }
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { return "No microphone was found." }
-
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil, block: tap)
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            return "The microphone couldn’t be started. \(error.localizedDescription)"
-        }
-
-        self.engine = engine
-        (self.relay, self.focus) = (relay, focus)
-        self.recognizer = recognizer
-        isOn = true
-        engineWatcher = Self.watch(engine) { [weak self] in
-            // The engine must not be taken down from inside its own message.
+        switch OpenMicrophone.open(microphone, tap: tap, changed: { [weak self] in
+            // It must not be closed from inside its own message.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.microphoneChanged(id: id) }
             }
+        }) {
+        case .success(let opened):
+            open = opened
+        case .failure(let problem):
+            noteMicrophone(.didNotStart, microphone)    // another may work, when it is tried again
+            return problem.message
         }
+        silence = SilentMicrophone()
+        (self.relay, self.focus) = (relay, focus)
+        self.recognizer = recognizer
+        isOn = true
         return nil
     }
 
@@ -470,13 +459,9 @@ final class WakeWordListener: ObservableObject {
         endFollowing()
         isOn = false
         microphoneID += 1
-        if let engineWatcher { NotificationCenter.default.removeObserver(engineWatcher) }
-        engineWatcher = nil
-        if let engine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-        }
-        engine = nil
+        open?.close()
+        open = nil
+        silence = nil
         (relay, focus, near) = (nil, nil, nil)
         recognizer = nil
         microphone = nil
@@ -521,6 +506,8 @@ final class WakeWordListener: ObservableObject {
     private func heard(_ piece: SpeechController.HeardPiece, id: Int) {
         guard id == microphoneID, isOn else { return }
         lastPieceAt = piece.time
+        // Nothing is plugged into it, say. Another is found within a second, as that is asked all the time; see `listen`.
+        if let microphone, let finding = silence?.hear(piece.decibels, at: piece.time) { noteMicrophone(.heard(finding), microphone) }
         if focus?.hasGivenUp == false { near = piece.near }
         let decision = gate.hear(piece.decibels, voicedFor: piece.voicedFor, stillVoicedFor: piece.stillVoicedFor, near: near, at: piece.time)
         // It hears somebody else, and another is to take over.
@@ -1051,7 +1038,7 @@ final class WakeWordListener: ObservableObject {
     /// ends at once.
     func finish(cutShort: Bool = false) {
         guard case .request(let request) = following, !request.isFinishing else { return }
-        let soundIsComing = engine != nil || soundIsMadeUpForTesting
+        let soundIsComing = open != nil || soundIsMadeUpForTesting
         guard !cutShort, request.letGoAt == nil, soundIsComing else { return endRequest(cutShort: cutShort) }
         updateRequest { $0.letGoAt = Self.clock() }
         checkWhetherDone()
@@ -1359,12 +1346,6 @@ final class WakeWordListener: ObservableObject {
     // The system calls the closures below on its own threads, so they are
     // built outside the main actor and hand their results back to it explicitly.
 
-    nonisolated private static func watch(_ engine: AVAudioEngine, _ report: @escaping @Sendable () -> Void) -> NSObjectProtocol {
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
-            report()
-        }
-    }
-
     nonisolated private static func makeResultHandler(
         _ report: @escaping @Sendable (_ text: String?, _ endsPhrase: Bool, _ isFinal: Bool, _ trouble: SpeechController.Trouble?) -> Void
     ) -> (SFSpeechRecognitionResult?, Error?) -> Void {
@@ -1430,7 +1411,7 @@ enum WakePause: Equatable {
     case away
     /// Wingsuit isn't set up yet.
     case setup
-    /// The only microphone is a Bluetooth headset's, which would sound worse all the while: see `WakeMicrophone`.
+    /// The only microphone is a Bluetooth headset's, which would sound worse all the while: see `MicrophoneChoice`.
     case bluetooth
     /// The self-test leaves the microphone alone.
     case selfTest

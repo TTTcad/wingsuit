@@ -64,6 +64,21 @@ extension AppState {
         return false
     }
 
+    /// Whether what was heard is no request, and nothing for Claude: “yes” or “no” to a question, “stop” while it works, or “never mind”.
+    func isForWingsuitItself(_ heard: String) -> Bool {
+        let words = spokenRequest(heard, from: voiceSource).words
+        if WakePhrase.asksNothing(words, saidWords: false, secondsAfterTurn: nil) { return true }
+        guard phase == .working else { return false }
+        if case .addition = SaidWhileWorking.of(words, question: approval?.action) { return ApprovalPhrase.answer(in: words) != nil }
+        return true
+    }
+
+    /// Whether what was heard says yes to Claude's question.
+    func allowsWhatClaudeAsks(_ heard: String) -> Bool {
+        guard phase == .working, let approval, case .allow = SaidWhileWorking.of(spokenRequest(heard, from: voiceSource).words, question: approval.action) else { return false }
+        return true
+    }
+
     /// What “stop” comes to after “Hey Wingsuit”: with simple things done instantly, it may be the start of “stop the music”.
     func stopHeard(_ words: String) -> StopHeard? {
         StopHeard.of(words, knowing: doesSimpleThingsInstantly ? instantContext(spoken: true) : nil)
@@ -112,7 +127,9 @@ extension AppState {
         case .almostAllow:
             setHint(Hint(text: Self.plainAnswerHint), seconds: 8)
         case .allow:
-            guard isComplete else { return setHint(Hint(text: Self.sayItAgainHint), seconds: 8) }
+            // Only one of the two recognitions heard a “yes”: that allows nothing. A mumble can sound like one.
+            let isCertain = !voiceInput.isDisputed || voiceInput.otherReading.flatMap { ApprovalPhrase.answer(in: spokenRequest($0, from: voiceSource).words) } == true
+            guard isComplete, isCertain else { return setHint(Hint(text: Self.sayItAgainHint), seconds: 8) }
             Log.write("The user said yes to the question")
             resolveApproval(.allowed)
         case .dontAllow:
@@ -130,8 +147,9 @@ extension AppState {
                 typeWhileWorking()
                 return
             }
+            var words = RequestWords(alone ? said : Self.joined(typedBefore, said))
+            words.spoken = (alone ? nil : spokenWords(in: words.text)) ?? wordsJustSpoken
             if !alone { editDraft("") }
-            let words = RequestWords(alone ? said : Self.joined(typedBefore, said))
             // “Volume down” is done right here, and is nothing for Claude to take into account.
             if doInstantly(words, mode: alone ? mode : chatMode, takesAttachments: true, spoken: true) { return typingEndedUnlessMoreIsWritten() }
             if approval != nil { resolveApproval(.denied) }
@@ -160,6 +178,7 @@ extension AppState {
             resolveApproval(.denied)
             router.talk.typingEnded()
         case .addition:
+            words.spoken = spokenWords(in: words.text)
             guard panel?.isVisible != true || !tray.isLoading else {
                 return setHint(Hint(text: AttachmentTray.stillLoadingHint), seconds: 3)
             }
@@ -184,7 +203,7 @@ extension AppState {
             placeSaid = BackgroundWish.place(in: words.text) ?? placeSaid
         }
         router.talk.additions.add(Addition(rowID: row, text: words.text, attachments: attached, areTheUsersWords: words.areTheUsers,
-                                              alreadyDone: alreadyDone))
+                                              alreadyDone: alreadyDone, spoken: words.spoken))
         showStatus(Self.takingInLine)
         setHint(nil)
         Log.write("The user added something while Claude works (\(words.text.count) characters, \(attached.count) attachment(s))")
@@ -367,6 +386,7 @@ extension AppState {
         tray.putBack(unread.flatMap(\.attachments))
         for done in unread.compactMap(\.alreadyDone) { instant.notes.add(done) }
         draft = Self.lines(Self.usersWords(unread) + [draft])
+        for one in unread where one.areTheUsersWords { noteSpoken(one.text, one.spoken) }
         setHint(Hint(text: Self.notReadHint), seconds: 12)
     }
 

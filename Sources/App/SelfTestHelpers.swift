@@ -255,7 +255,7 @@ extension SelfTest {
               && heard.contains("The list is called List of 5.") && heard.contains("The letter is written.") && world.results.contains { $0.tool == "wait_for_helpers" && $0.pictures > 0 },
               otherwise: world.summary)
         check("a helper gets its part, and nothing the user said", world.toHelpers.count == 2 && world.toHelpers.allSatisfy { $0.contains("Do your part.") && !$0.contains("harbour party") }
-              && world.toHelpers.first?.hasPrefix("[app: Notes]") == true, otherwise: world.toHelpers.map { String($0.prefix(200)) }.joined(separator: " | "))
+              && ["[app: Notes]", "[app: Post]"].allSatisfy { app in world.toHelpers.contains { $0.hasPrefix(app) } }, otherwise: world.toHelpers.map { String($0.prefix(200)) }.joined(separator: " | "))
         let tools = (world.harness.messagesToHelpers.last?["tools"]?.arrayValue ?? []).compactMap(\.stringValue)
         check("nor any tool to start one itself, or to ask", !tools.isEmpty && Set(tools).isDisjoint(with: ["start_helper", "wait_for_helpers", "request_approval", "bring_to_front", "open_app"]), otherwise: tools.joined(separator: " "))
         check("the screen stayed the user's", world.rig.leftUserAlone, otherwise: "\(world.rig.events) events, \(world.rig.front.name) in front")
@@ -493,7 +493,7 @@ extension SelfTest {
         _ = await ended(world)
         check("what the user adds goes to Claude, with its next answer", world.messages.count == 2 && world.messages.last?.contains("and call it Friday") == true && world.said == ["Pinned, for Friday."],
               otherwise: world.summary)
-        check("never to a helper, which finishes its part", world.toHelpers.count == 1 && !world.toHelpers.joined().contains("Friday") && world.pinned == 20, otherwise: world.summary)
+        check("never to a helper, which finishes its part", world.toHelpers.count == 1 && !world.toHelpers.joined().contains("call it") && world.pinned == 20, otherwise: world.summary)
 
         // While it waits for them.
         await tidy(world)

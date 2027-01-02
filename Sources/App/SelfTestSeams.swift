@@ -724,7 +724,7 @@ extension SelfTest {
         _ = await ended(world)
         let told = "\(InstantNotes.tag) \"volume 30 and pause the music\" - Volume 30%. (The volume was 50% before.)]"
         check("Claude hears how much of something added is done already", world.hands.done == ["volume 30"] && harness.lastAssistantText == "Right."
-              && harness.received.last == Prompts.addition([told, "volume 30 and pause the music"], background: false), otherwise: "\(world.hands.done); \(harness.received.last ?? "")")
+              && harness.received.last == Prompts.addition([told, "volume 30 and pause the music"], background: false, spoken: SpokenWords()), otherwise: "\(world.hands.done); \(harness.received.last ?? "")")
         world.hands.playing = []
         _ = await turn(harness, "Next", [["say": "Next done."]])
         check("and not once more with the next request", harness.received.last?.contains(InstantNotes.tag) == false, otherwise: harness.received.last ?? "")
@@ -738,7 +738,7 @@ extension SelfTest {
         _ = await say("actually make the timer 10 minutes", world)
         _ = await ended(world)
         let heard = harness.received.last ?? ""
-        check("Claude knows of a timer set while it works, when something added is about that", isSet && heard.hasPrefix("\(Prompts.addition([], background: false))\n[waiting: \(id) ")
+        check("Claude knows of a timer set while it works, when something added is about that", isSet && heard.hasPrefix("\(Prompts.addition([], background: false, spoken: SpokenWords()))\n[waiting: \(id) ")
               && heard.contains("\(InstantNotes.tag) \"set a timer for 5 minutes\"") && heard.hasSuffix("\nactually make the timer 10 minutes"), otherwise: heard)
         await tidy(world)
         _ = await turn(harness, "Next", [["say": "Next done."]])
@@ -746,7 +746,7 @@ extension SelfTest {
         _ = await begin(world, "Long job", steps)
         _ = await say("the blue one", world)
         _ = await ended(world)
-        check("with nothing to tell, only the words go", harness.received.last == Prompts.addition(["the blue one"], background: false), otherwise: harness.received.last ?? "")
+        check("with nothing to tell, only the words go", harness.received.last == Prompts.addition(["the blue one"], background: false, spoken: SpokenWords()), otherwise: harness.received.last ?? "")
     }
 
     // MARK: Giving way

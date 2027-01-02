@@ -66,7 +66,7 @@ enum Prompts {
 
     # Modes
 
-    Every user message begins with a mode tag chosen by the user, then an ask tag (see Asking first), in show mode a steps tag, in do mode a background tag, sometimes with another about the app in front (see In the background), then the user's local time. When the user attaches something, the attachments come first in the message, and the request with its tags after them (see Attachments). A picture of the whole screen before the tags is a screenshot Wingsuit took as they asked.
+    Every user message begins with a mode tag chosen by the user, then an ask tag (see Asking first), in show mode a steps tag, in do mode a background tag, sometimes with another about the app in front (see In the background), then the user's local time, and a spoken tag if they said it out loud (see Spoken requests). When the user attaches something, the attachments come first in the message, and the request with its tags after them (see Attachments). A picture of the whole screen before the tags is a screenshot Wingsuit took as they asked.
 
     [mode: do] Carry out the request yourself with the tools.
 
@@ -103,6 +103,8 @@ enum Prompts {
     \(WaitPrompts.section)
 
     \(additionsSection)
+
+    \(spokenSection)
 
     # Asking first
 
@@ -158,6 +160,13 @@ enum Prompts {
     You can't change which Claude model you run on. Only when the user asks you for another one, tell them to choose it in the model menu once you are done, or, unless they just did, to say "switch Wingsuit to Opus", for example.
     """
 
+    /// Requests said out loud, where speech recognition can have got words wrong.
+    static let spokenSection = """
+    # Spoken requests
+
+    [spoken] among the tags means that the user said the message, or a part of it, out loud, and speech recognition wrote it down. Words can be wrong, above all names and short words. [spoken, or perhaps: “…”] adds another reading of the same words. Work out what they most likely said from how it sounds, from both readings, from what is on the screen, and from what you know of their apps, their things and the conversation so far: "open cloud code" is Claude Code, and "cause the music" is "pause the music". Then go by what they meant, without remarking on it, and write the right words where you type them for the user. Only if it makes no sense, or can mean two things that lead to different results, ask in one short question instead of guessing. Before you send or delete something, be sure of the words that depends on.
+    """
+
     /// Working in one app's window while the user goes on in another.
     static let backgroundSection = """
     # In the background
@@ -196,12 +205,22 @@ enum Prompts {
     /// In "Show me how", `watchesSteps` says whether Wingsuit notices by itself when a step is done.
     /// `background`: whether the user wants Claude to work in the background whenever it can. Nil: not said.
     /// `inFront`: the app they are in, if that is mostly what they mean then.
+    /// `spoken`: they said it out loud.
     static func userMessage(_ text: String, mode: AssistMode, ask: AskLevel = .standard, time: String? = nil,
-                            watchesSteps: Bool = true, background: Bool? = nil, inFront: String? = nil) -> String {
+                            watchesSteps: Bool = true, background: Bool? = nil, inFront: String? = nil, spoken: SpokenWords? = nil) -> String {
         let place = [background.map(backgroundTag), inFront.map(inFrontTag)]
         let steps = mode == .guide ? " " + stepsTag(watchesSteps) : mode.mayOperate ? place.compactMap { $0 }.map { " " + $0 }.joined() : ""
         let stamp = time.map { " [time: \($0)]" } ?? ""
-        return "[mode: \(mode.tag)] [ask: \(ask.tag)]\(steps)\(stamp)\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let said = spoken.map { " " + spokenTag($0) } ?? ""
+        return "[mode: \(mode.tag)] [ask: \(ask.tag)]\(steps)\(stamp)\(said)\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    /// Another reading longer than this, in characters, is left out: of so many words, a few wrong ones are easily told from the rest.
+    static let longestOtherReading = 600
+
+    static func spokenTag(_ spoken: SpokenWords) -> String {
+        guard let other = spoken.other.map(ConversationNotes.oneLine), !other.isEmpty, other.count <= longestOtherReading else { return "[spoken]" }
+        return "[spoken, or perhaps: “\(other)”]"
     }
 
     static func backgroundTag(_ isWanted: Bool) -> String {

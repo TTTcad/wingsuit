@@ -14,6 +14,7 @@ struct InstantRow: Equatable {
     struct Handover: Equatable {
         var words: String
         var mode: AssistMode
+        var spoken: SpokenWords?
     }
 
     /// While it takes longer than a moment, such as for a large app to open.

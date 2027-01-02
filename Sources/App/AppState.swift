@@ -207,6 +207,8 @@ final class AppState: ObservableObject {
     @Published private(set) var sendsSoonerWhenFinished: Bool
     /// Only the closest voice counts while Wingsuit listens; see AppState+ClosestVoice.swift. And how loud that usually is.
     @Published private(set) var focusesOnClosestVoice: Bool
+    /// Which microphone it listens with; see `setWantedMicrophone`.
+    @Published private(set) var wantedMicrophone: MicrophoneChoice.Wanted
     var usualLoudness: UsualLoudness { didSet { defaults.set(usualLoudness.saved, forKey: Keys.usualLoudness) } }
     /// What was known of the user's voice in what they said last, for what they say after the reply; and until when the done sound can be heard.
     var voiceHeardLast: VoiceHeard?
@@ -392,6 +394,7 @@ final class AppState: ObservableObject {
         static let playsListeningSounds = "playsListeningSounds"
         static let sendsSoonerWhenFinished = "sendsSoonerWhenFinished"
         static let focusesOnClosestVoice = "focusesOnClosestVoice"
+        static let wantedMicrophone = "wantedMicrophone"
         static let usualLoudness = "usualLoudness"
         static let listensForWakeWord = "listensForWakeWord"
         static let keepsListeningAfterReplies = "keepsListeningAfterReplies"
@@ -589,6 +592,18 @@ final class AppState: ObservableObject {
     var turnWasSpoken = false
     /// Set while such a request is being sent.
     private var sendingSpoken = false
+    /// What is known of the words being sent then.
+    var wordsJustSpoken: SpokenWords { SpokenWords(other: voiceInput.otherReading) }
+    /// What was spoken of the words that wait in the text field, or may come back there: Claude is told when they go. Words the user has changed since are as
+    /// good as typed.
+    private var spokenInDraft: [(text: String, words: SpokenWords)] = []
+    func noteSpoken(_ text: String, _ words: SpokenWords?) {
+        guard let words, !text.trimmed.isEmpty else { return }
+        spokenInDraft = spokenInDraft.suffix(9).filter { $0.text != text.trimmed } + [(text.trimmed, words)]
+    }
+    func spokenWords(in text: String) -> SpokenWords? { SpokenWords.together(spokenInDraft.filter { SpokenWords.holds(text, $0.text) }.map(\.words)) }
+    /// Those that have gone, or that the user has changed or taken away.
+    private func forgetSpokenWords(notIn text: String) { spokenInDraft.removeAll { !SpokenWords.holds(text, $0.text) } }
     /// When Claude last finished a request, however it ended, and when listening last began; on the speech controller's clock.
     private var turnEndedAt: Double?
     private var voiceStartedAt = 0.0
@@ -634,6 +649,7 @@ final class AppState: ObservableObject {
         playsListeningSounds = defaults.object(forKey: Keys.playsListeningSounds) as? Bool ?? true
         sendsSoonerWhenFinished = defaults.object(forKey: Keys.sendsSoonerWhenFinished) as? Bool ?? true
         focusesOnClosestVoice = defaults.object(forKey: Keys.focusesOnClosestVoice) as? Bool ?? true
+        wantedMicrophone = MicrophoneChoice.Wanted(saved: defaults.string(forKey: Keys.wantedMicrophone))
         usualLoudness = UsualLoudness(saved: defaults.stringArray(forKey: Keys.usualLoudness) ?? [])
         listensForWakeWord = defaults.bool(forKey: Keys.listensForWakeWord)
         keepsListeningAfterReplies = defaults.object(forKey: Keys.keepsListeningAfterReplies) as? Bool ?? true
@@ -727,6 +743,7 @@ final class AppState: ObservableObject {
         capturer.offLimitsApps = { [weak self] in self?.offLimits.bundleIDs ?? [] }
         connectMemoryAndOffLimits()
         connectInstantCommands()
+        connectMicrophone()
         connectClosestVoice()
         connectFiles()
 
@@ -823,6 +840,8 @@ final class AppState: ObservableObject {
             self.voiceLevel = self.voiceState == .listening ? level : 0
         }
         speech.onFinished = { [weak self] text, isComplete in self?.voiceFinished(text, isComplete: isComplete) }
+        speech.meansSomethingItself = { [weak self] text in self?.isForWingsuitItself(text) ?? false }
+        speech.allowsSomething = { [weak self] text in self?.allowsWhatClaudeAsks(text) ?? false }
         speech.onFailure = { [weak self] message, remedy in self?.voiceFailed(message, remedy: remedy) }
         listeningDot.follow(self)
         connectTeaching()
@@ -967,6 +986,7 @@ final class AppState: ObservableObject {
         if router.input.usesInputMethod { panel?.finishComposing() }
         if phase == .working { return submitWhileWorking() }
         var words = RequestWords(draft.trimmed)
+        words.spoken = spokenWords(in: words.text) ?? (sendingSpoken ? wordsJustSpoken : nil)
         // Attachments can go on their own, with words Wingsuit makes up for them.
         if words.text.isEmpty, !tray.isEmpty, panel?.isVisible == true {
             words = .madeUp(AttachmentRequests.standard(for: tray.attachments))
@@ -977,7 +997,7 @@ final class AppState: ObservableObject {
         if send(words, mode: chatMode) {
             draft = ""
             // That was the request its mode was for.
-            draftMode = nil
+            (draftMode, spokenInDraft) = (nil, [])
         }
     }
 
@@ -1086,6 +1106,14 @@ final class AppState: ObservableObject {
         return true
     }
 
+    /// The same for the user's own words, which may have been spoken.
+    @discardableResult
+    func putInTextField(_ words: RequestWords, mode requestMode: AssistMode) -> Bool {
+        guard putInTextField(words.text, mode: requestMode) else { return false }
+        noteSpoken(words.text, words.spoken)
+        return true
+    }
+
     /// The user typed in the text field, or cleared it. Words of a request made again that the user
     /// clears away take their mode with them: what is written next goes in the mode chosen. Voice and
     /// Wingsuit itself change `draft` directly, and leave the mode alone.
@@ -1093,6 +1121,7 @@ final class AppState: ObservableObject {
         draft = text
         if phase == .working { draftIsForTurn = true }
         if typesWhileWorking { router.talk.typed() }
+        forgetSpokenWords(notIn: text)
         if draftMode != nil, text.trimmed.isEmpty { draftMode = nil }
     }
 
@@ -1162,7 +1191,7 @@ final class AppState: ObservableObject {
             message = ConversationNotes.inserting(words.context, into:
                 Prompts.userMessage(words.text, mode: requestMode, ask: askLevel, time: Prompts.timeStamp(Date()),
                                     watchesSteps: advancesStepsByItself, background: alwaysInBackground(typesOver: words.keysOnlyFor != nil),
-                                    inFront: here?.name))
+                                    inFront: here?.name, spoken: words.spoken))
             // Claude works on the display a marked part of the screen is on.
             if let area = attached.last(where: { $0.area != nil })?.area { display = Displays.connected(area.displayID) }
         case .nextStep(let how):
@@ -1725,11 +1754,12 @@ final class AppState: ObservableObject {
                 if cameToNothing, hasMore { draft = "" }
                 if cameToNothing, draft.isEmpty {
                     if words.areTheUsers {
-                        putInTextField(words.text, mode: turnMode)
+                        putInTextField(words, mode: turnMode)
                     } else if words.quickAction == nil, !turnAttachments.isEmpty {
                         putInTextField(nil, mode: turnMode)
                     }
                     if hasMore { draft = Self.lines([draft] + Self.usersWords(added) + [since]) }
+                    for one in added where one.areTheUsersWords { noteSpoken(one.text, one.spoken) }
                 }
                 if cameToNothing {
                     unread = []
@@ -2468,6 +2498,13 @@ final class AppState: ObservableObject {
         }
         voiceHeardLast = voiceInput.voiceHeard
         if isComplete { learnLoudness() }
+        // It may have to wait in the text field. Where that is as it was before, what was said has gone, even if the same words stand there.
+        let (typedBefore, spokenBefore) = (draftBeforeVoice, spokenInDraft)
+        noteSpoken(text, wordsJustSpoken)
+        defer {
+            if draft == typedBefore { spokenInDraft = spokenBefore }
+            forgetSpokenWords(notIn: draft)
+        }
         if phase == .working {
             return finishedTalkingWhileWorking(text, isComplete: isComplete, alone: sendsOnlyWhatWasSaid,
                                                typedBefore: draftBeforeVoice, question: question)
@@ -2488,7 +2525,9 @@ final class AppState: ObservableObject {
             draft = draftBeforeVoice
             sendingInBackground = inBackground
             sendingSpoken = true
-            let sent = send(text, mode: spokenMode)
+            var words = RequestWords(text)
+            words.spoken = wordsJustSpoken
+            let sent = send(words, mode: spokenMode)
             sendingInBackground = false
             sendingSpoken = false
             if !sent {
@@ -2538,6 +2577,7 @@ final class AppState: ObservableObject {
         cancelVoice()
         // Without any words, the text field is as it was before.
         guard shown != draft, !shown.trimmed.isEmpty else { return false }
+        noteSpoken(isAlone ? shown : String(shown.dropFirst(shown.hasPrefix(draft) ? draft.count : 0)), SpokenWords())
         draft = isAlone ? Self.joined(draft, shown) : shown
         return true
     }
@@ -2893,6 +2933,12 @@ final class AppState: ObservableObject {
         defaults.set(on, forKey: Keys.focusesOnClosestVoice)
     }
 
+    /// See `setWantedMicrophone`.
+    func keepWantedMicrophone(_ wanted: MicrophoneChoice.Wanted) {
+        wantedMicrophone = wanted
+        defaults.set(wanted.saved, forKey: Keys.wantedMicrophone)
+    }
+
     /// Turning it on asks macOS about the microphone and Speech Recognition if it never has. Should they
     /// be turned off, the switch goes back off, and Settings says what to do.
     func setListensForWakeWord(_ on: Bool) {
@@ -3197,6 +3243,7 @@ final class AppState: ObservableObject {
     func setVoiceLanguage(_ language: VoiceLanguage) {
         voiceLanguage = language
         defaults.set(language.rawValue, forKey: Keys.voiceLanguage)
+        prepareToHear()
         wakeLanguageChanged()
     }
 

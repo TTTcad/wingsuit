@@ -234,7 +234,7 @@ extension AppState {
             if phase == .working { return addToRequest(words, spoken: spoken, alreadyDone: done) }
             if let done { instant.notes.add(done) }
             if !sendToClaude(words, mode: requestMode, spoken: spoken, chatWasClosed: !chatIsOpen) {
-                putInTextField(words.text, mode: requestMode)
+                putInTextField(words, mode: requestMode)
                 showPanel(focus: true)
             }
             return
@@ -258,7 +258,7 @@ extension AppState {
         }
         let offers = report.isForClaude || report.failures.contains(where: \.isForClaude)
         let line = InstantRow(text: text, state: hasFailed ? .failed : .done,
-                              forClaude: offers ? InstantRow.Handover(words: words.text, mode: requestMode) : nil)
+                              forClaude: offers ? InstantRow.Handover(words: words.text, mode: requestMode, spoken: words.spoken) : nil)
         if let row { changeInstantRow(row, to: .instant(line)) } else { addInstantRow(.instant(line), under: wordsRow) }
 
         let answers = request.commands.contains { $0.kind == .answer }
@@ -293,8 +293,10 @@ extension AppState {
               let handover = line.forClaude else { return }
         line.forClaude = nil
         changeInstantRow(rowID, to: .instant(line))
-        if !sendToClaude(RequestWords(handover.words), mode: handover.mode, spoken: false, chatWasClosed: false) {
-            putInTextField(handover.words, mode: handover.mode)
+        var words = RequestWords(handover.words)
+        words.spoken = handover.spoken
+        if !sendToClaude(words, mode: handover.mode, spoken: false, chatWasClosed: false) {
+            putInTextField(words, mode: handover.mode)
         }
     }
 
